@@ -63,7 +63,6 @@ own. Noop operates no server, account or telemetry service.
 |---|---|
 | **Noop Ridge** | Restored in full. |
 | **Original Noop** (Android, v11.8 and v12.0) | Restored, then upgraded to the current database on open. The daily energy figure there ("Active Energy") is the figure Ridge shows as **Calories**. |
-| **Noop Forge** | **Merged** into what you have: its readings, sleep, workouts and daily figures are added; anything already in this app is kept. Importing the same file twice adds nothing the second time. |
 | A backup from a **newer** version than this app | Refused with a message; nothing changes. Update the app first. |
 | Anything else | Refused. Use the WHOOP-format CSV export from that app instead. |
 
@@ -199,21 +198,6 @@ Noop is an independent, **experimental** project: capable, but a work in progres
 > the WHOOP app or another device.
 
 The app always tells you what is live now versus still building, both in onboarding and on each screen.
-
-### Oura ring support
-
-Noop has **experimental, clean-room** support for the **Oura Ring**. It is not a supported strap and it is not on the
-same footing as a WHOOP 4.0: it lives behind the experimental-device path in the pairing wizard, and parts of it are
-permanently limited by what the ring will hand over. It reads real data from a ring you own, over Bluetooth, with no
-Oura account and no Oura cloud.
-
-**Which ring.** Every row below was measured on a **Gen 3**. A **Ring 5** has been reported working over the same path
-(pairing/auth, live HR and inter-beat intervals, skin temperature, battery), marked *Ring 5 ✓*. Nothing has been run on
-a **Ring 4** yet.
-
-> **Not affiliated with Oura.** Independent interoperability work with hardware you own. "Oura" is used only to
-> identify that hardware. Noop does not use, decompile or redistribute any Oura app code, and does not bypass any
-> login, paywall or DRM.
 
 | Input / output | Status |
 |---|---|
