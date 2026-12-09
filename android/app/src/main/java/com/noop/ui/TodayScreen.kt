@@ -40,6 +40,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -1000,7 +1001,11 @@ fun TodayScreen(
     val effortForDay = ui.effortForDay
     // C-06: the day's main sleep + workouts for the Activities section, from the loader the HR chart uses.
     var dayActivity by remember { mutableStateOf<DayActivity?>(null) }
-    LaunchedEffect(days, selectedDay, todayDate, live.lastSyncAt, live.syncChunksThisSession, dayCycleMode) {
+    // RS-5a: the nap open in the editor, and a counter that reloads the activities right after a nap edit is saved.
+    var editingNap by remember { mutableStateOf<com.noop.data.SleepSession?>(null) }
+    var napEdits by remember { mutableIntStateOf(0) }
+    val napScope = rememberCoroutineScope()
+    LaunchedEffect(days, selectedDay, todayDate, live.lastSyncAt, live.syncChunksThisSession, dayCycleMode, napEdits) {
         dayActivity = runCatching { loadDayActivity(viewModel, selectedDay, todayDate, dayCycleMode) }.getOrNull()
     }
 
@@ -1744,6 +1749,7 @@ fun TodayScreen(
                                 onSelect = { selectedWorkoutRow = it },
                                 onOpenSleep = onOpenSleep,
                                 onOpenWorkouts = onOpenWorkouts,
+                                onEditNap = { editingNap = it },
                             )
                         }
                         // HEART RATE, the live HR thread / trend card. #991: header + card in a Column.
@@ -1929,6 +1935,21 @@ fun TodayScreen(
                 } else null,
             )
         }
+    }
+
+    // RS-5a: the nap editor, opened from a nap in Activities.
+    editingNap?.let { nap ->
+        NapEditSheet(
+            nap = nap,
+            loadHr = { from, to -> viewModel.repo.hrSamplesUnion(viewModel.activeStrapId, from, to, limit = 200_000) },
+            onDismiss = { editingNap = null },
+            onSave = { n, start, end ->
+                napScope.launch {
+                    viewModel.updateSleepSessionTimes(n, start, end)
+                    napEdits++
+                }
+            },
+        )
     }
 
     // #1694: the tapped Latest-Workouts session, in the same read-only sheet the Workouts list opens.

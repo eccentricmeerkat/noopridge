@@ -41,8 +41,8 @@ internal object RidgeReleaseNotes {
     /** The same title on one line, for the changelog entry and the Updates inbox. */
     const val TITLE_ONE_LINE = "Welcome to Noop Ridge"
     /** The version string the changelog, the auto-shown sheet and the Updates inbox stamp. */
-    const val VERSION = "12.2.3"
-    const val DATE = "November 2026"
+    const val VERSION = "12.2.4"
+    const val DATE = "December 2026"
     const val ENTRY_SUBTITLE = "Ridge v1.0"
     /** This project's home, and the project Ridge is built on (credited in the About footer). */
     const val PROJECT_URL = "https://github.com/eccentricmeerkat/noopridge"
@@ -56,6 +56,17 @@ internal object RidgeReleaseNotes {
      * grouped as 12.0 (owner, 26 Nov).
      */
     val releases: List<RidgeRelease> = listOf(
+        RidgeRelease(
+            "12.2.4",
+            listOf(
+                "**Time zones handled.** After a move to a new time zone, earlier days were worked out on the new clock: a night could vanish and Effort and Calories went blank for the days before. Each day now uses the zone you were in that day. Your phone records a zone change as it happens, and Health Connect fills in earlier ones.",
+                "**Naps from 10 minutes.** A daytime nap registers when your heart rate falls to within 10% of your night-time resting rate, even if it lasts only 10 minutes. A short night of 2 h 45 min or more now starts a new day.",
+                "**Calories that follow your day.** Calories now counts your resting burn for the whole day, worn or not, plus the larger of Noop's heart-rate estimate and your phone's Active Energy. Walking days now show up. On Trends, the bar's base is your resting burn.",
+                "**Body age chart.** Body age is filled in for the last six months of your history, so the body age vs calendar age chart on Baseline appears without waiting two months.",
+                "**Edit a nap.** Tap a nap on Today or Sleep and drag its start and end on the heart-rate chart. Editing a nap's times on Sleep could move your main night; it no longer does.",
+                "**Older readings are dated.** When Today shows an HRV, resting heart rate, breathing rate or blood oxygen from an earlier day, the tile says which day, such as \"From 6 Jun\".",
+            ),
+        ),
         RidgeRelease(
             "12.2.3",
             listOf(

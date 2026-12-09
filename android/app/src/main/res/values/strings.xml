@@ -3639,4 +3639,18 @@
     <string name="sleep_score_needs">No score for this night. It needs that night’s sleep and at least 2 of the 3 nights before.</string>
     <string name="sleep_score_info_a11y">How the sleep score works</string>
     <string name="sleep_score_a11y">Sleep score %1$s</string>
+    <!-- RS-5a: the nap editor (English-only Ridge copy, like the other *_ridge_ screens). -->
+    <string name="nap_ridge_edit_title" translatable="false">Edit nap</string>
+    <string name="nap_ridge_start_end" translatable="false">Start and end</string>
+    <string name="nap_ridge_drag" translatable="false">Drag the handles</string>
+    <string name="nap_ridge_start" translatable="false">Start</string>
+    <string name="nap_ridge_end" translatable="false">End</string>
+    <string name="nap_ridge_duration" translatable="false">Duration</string>
+    <string name="nap_ridge_recalc" translatable="false">The day is recalculated for the new times. The recorded heart rate is kept.</string>
+    <string name="nap_ridge_cancel" translatable="false">Cancel</string>
+    <string name="nap_ridge_save" translatable="false">Save changes</string>
+    <string name="nap_ridge_cant_save" translatable="false">That time can\'t be saved: it ends in the future or before it starts.</string>
+    <string name="nap_ridge_open" translatable="false">Edit nap</string>
+    <!-- RS-5b: under a vital tile whose value was carried from an earlier day. %1$s is a short date, e.g. 6 Jun. -->
+    <string name="tile_ridge_carried_from" translatable="false">From %1$s</string>
 </resources>

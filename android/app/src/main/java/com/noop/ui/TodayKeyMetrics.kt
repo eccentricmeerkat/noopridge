@@ -105,7 +105,19 @@ internal data class VitalTileValues(
     val spo2: Double?,
     /** Blood Oxygen shows the strap estimate, not a measured reading. */
     val spo2IsEstimate: Boolean,
+    /** RS-5b: the day each value was measured on (null when there is no value, or it is the strap estimate). */
+    val hrvDay: String? = null,
+    val restingHrDay: String? = null,
+    val respDay: String? = null,
+    val spo2Day: String? = null,
 )
+
+/** RS-5b: "From 6 Jun" when a tile's value was carried from [sourceDay], not measured on [shownDay]; null otherwise. */
+internal fun carriedFromLabel(sourceDay: String?, shownDay: String?, from: (String) -> String): String? {
+    if (sourceDay == null || sourceDay == shownDay) return null
+    val date = runCatching { java.time.LocalDate.parse(sourceDay) }.getOrNull() ?: return null
+    return from(date.format(java.time.format.DateTimeFormatter.ofPattern("d MMM", Locale.getDefault())))
+}
 
 /**
  * The vitals tiles' rule (R9b), pulled out of [MetricGrid] so `TodayRegistryIdentityTest` can hold it equal to the
@@ -121,12 +133,18 @@ internal fun vitalTileValues(
 ): VitalTileValues {
     val calibratedSpo2 = d?.spo2Pct ?: carriedDay?.spo2Pct ?: spo2CarryDay?.spo2Pct
     val candidateToday = d?.day?.let { spo2CandidateByDay[it] }
+    // The same precedence as the values, read back as the day the value came from.
+    fun dayOf(vararg rows: DailyMetric?, has: (DailyMetric) -> Boolean) = rows.firstOrNull { it != null && has(it) }?.day
     return VitalTileValues(
         hrv = d?.avgHrv ?: carriedDay?.avgHrv,
         restingHr = d?.restingHr ?: carriedDay?.restingHr,
         resp = d?.respRateBpm ?: carriedDay?.respRateBpm ?: respCarryDay?.respRateBpm,
         spo2 = calibratedSpo2 ?: candidateToday,
         spo2IsEstimate = spo2UsingCandidate(calibratedSpo2, candidateToday),
+        hrvDay = dayOf(d, carriedDay) { it.avgHrv != null },
+        restingHrDay = dayOf(d, carriedDay) { it.restingHr != null },
+        respDay = dayOf(d, carriedDay, respCarryDay) { it.respRateBpm != null },
+        spo2Day = dayOf(d, carriedDay, spo2CarryDay) { it.spo2Pct != null },
     )
 }
 
@@ -224,6 +242,9 @@ internal fun MetricGrid(
     onOpenStepsCalibration: () -> Unit = {},
 ) {
     val vitals = vitalTileValues(d, carriedDay, respCarryDay, spo2CarryDay, spo2CandidateByDay)
+    // RS-5b: a value carried from an earlier day says which day.
+    val fromFmt = uiString(R.string.tile_ridge_carried_from)
+    fun carried(sourceDay: String?) = carriedFromLabel(sourceDay, d?.day ?: logicalDayNow().toString()) { fromFmt.format(it) }
     val realStepsForDay = d?.steps ?: importedStepsForDay
     val stepsOpenCalibration = stepsTileShouldOpenCalibration(
         realSteps = realStepsForDay,
@@ -296,6 +317,7 @@ internal fun MetricGrid(
                 unit = if (v != null) "ms" else "",
                 tint = Palette.metricCyan,
                 frac = v?.let { (it / 120.0).coerceIn(0.0, 1.0) },
+                caption = carried(vitals.hrvDay),
                 spark = w.hrv,
             )
         },
@@ -307,6 +329,7 @@ internal fun MetricGrid(
                 unit = if (v != null) "bpm" else "",
                 tint = Palette.metricRose,
                 frac = v?.let { (it / 100.0).coerceIn(0.0, 1.0) },
+                caption = carried(vitals.restingHrDay),
                 spark = w.rhr,
             )
         },
@@ -329,7 +352,7 @@ internal fun MetricGrid(
                 // showed an unlabelled figure, which is the harder of the two to argue with.
                 caption = when {
                     onCandidate -> uiString(R.string.spo2_strap_estimate_caption)
-                    v != null -> null
+                    v != null -> carried(vitals.spo2Day)
                     spo2Missing == com.noop.metrics.MissingReason.DEVICE_UNSUPPORTED -> uiString(R.string.today_spo2_not_from_whoop4)
                     spo2Missing == com.noop.metrics.MissingReason.ESTIMATOR_OFF -> uiString(R.string.today_spo2_estimate_off)
                     else -> null
@@ -345,6 +368,7 @@ internal fun MetricGrid(
                 unit = if (v != null) "rpm" else "",
                 tint = Palette.accent,
                 frac = v?.let { (it / 24.0).coerceIn(0.0, 1.0) },
+                caption = carried(vitals.respDay),
                 spark = w.resp,
             )
         },

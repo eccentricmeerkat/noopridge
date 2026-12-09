@@ -341,6 +341,9 @@ object AnalyticsEngine {
         // Default 0 keeps pure-function callers/tests on UTC; IntelligenceEngine passes the device's
         // real offset.
         tzOffsetSeconds: Long = 0L,
+        // RS-4c: the present moment, so TODAY's resting energy runs to now rather than to midnight. null (pure-function
+        // callers) credits the whole day.
+        nowSeconds: Long? = null,
         // Off-wrist [start, end) intervals (unix seconds) for the off-wrist sleep backstop (#500),
         // paired from WRIST_OFF/WRIST_ON events by [offWristIntervals]. The HR-gap proxy in detectSleep
         // is the always-on guard; these explicit intervals sharpen it under the FRACTIONAL rule (#504) —
@@ -886,16 +889,21 @@ object AnalyticsEngine {
         // night-window hr for pure-function callers that don't supply dayHr. Strain keeps the full
         // window (bounded log).
         val dayHrFiltered = (dayHr ?: hr).filter { tsInDay(it.ts) }
-        val activeKcalEst: Double? = if (dayHrFiltered.isEmpty()) {
+        // RS-4c: resting energy over the WHOLE local day (to now, for today), worn or not; active energy from HR.
+        val dayEnergy: Calories.DayEnergyEstimate? = if (dayHrFiltered.isEmpty()) {
             null
         } else {
-            Calories.estimateDayCalories(
+            val dayStartLocal = dayStartUtc - tzOffsetSeconds
+            val windowS = nowSeconds?.let { (it - dayStartLocal).coerceIn(0L, 86_400L) } ?: 86_400L
+            Calories.estimateWindowEnergy(
                 hrSamples = dayHrFiltered,
                 profile = profile,
                 hrmax = effMaxHR,
                 restingHR = restingHRDaily?.toDouble(),
+                windowSeconds = windowS.toDouble(),
             )
         }
+        val activeKcalEst: Double? = dayEnergy?.totalKcal
 
         // ── Assemble DailyMetric ──────────────────────────────────────────────
         // deviceId is stamped by the caller (IntelligenceEngine persists under
@@ -999,6 +1007,7 @@ object AnalyticsEngine {
             sessionSleepStateByStart = sessionSleepStateByStart,
             gravitySparse = gravitySparse,
             detectionFunnel = detectionFunnel,
+            restingKcal = dayEnergy?.restingKcal,
         )
     }
 

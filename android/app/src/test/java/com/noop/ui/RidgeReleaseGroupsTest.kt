@@ -21,7 +21,7 @@ class RidgeReleaseGroupsTest {
     @Test
     fun onlyASharedCardShowsPatchHeadings() {
         val groups = groupReleases(RidgeReleaseNotes.releases)
-        assertEquals(listOf("12.2.3", "12.2.2", "12.2.0"), groups[0].releases.map { it.version })
+        assertEquals(listOf("12.2.4", "12.2.3", "12.2.2", "12.2.0"), groups[0].releases.map { it.version })
         assertTrue(groups[0].showsPatchHeadings)
         assertTrue(groups[1].showsPatchHeadings)
         assertFalse(groups[2].showsPatchHeadings)

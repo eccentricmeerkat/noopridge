@@ -374,6 +374,16 @@
             </intent-filter>
         </receiver>
 
+        <!-- RS-4a: logs a time-zone change as it happens, so past days are scored in the zone the user was in.
+             TIMEZONE_CHANGED is exempt from the implicit-broadcast limits. Not exported. -->
+        <receiver
+            android:name="com.noop.data.ZoneChangeReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            </intent-filter>
+        </receiver>
+
         <!-- Wind-down nudge (non-critical): the daily evening reminder fires this receiver, which
              raises a low-key notification. Not exported. -->
         <receiver

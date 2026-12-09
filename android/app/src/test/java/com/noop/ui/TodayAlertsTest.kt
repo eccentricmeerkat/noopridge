@@ -23,7 +23,7 @@ class TodayAlertsTest {
     )
 
     /** A reported screen: Resp out, no calibrated SpO₂ (a strap estimate in the registry), RHR in, no HRV, Skin out. */
-    private fun paulsLatestDay() = listOf(
+    private fun reportedLatestDay() = listOf(
         vital("resp", "Resp Rate", 12.3, VitalBands.Band.OUT_OF_RANGE),
         vital("spo2", "Blood O₂", null, VitalBands.Band.NO_DATA),
         vital("rhr", "Resting HR", 55.0, VitalBands.Band.IN_RANGE),
@@ -33,14 +33,14 @@ class TodayAlertsTest {
 
     @Test
     fun bodyMonitorWithoutTheRegistrySpo2WasTheOneOfThreeBug() {
-        val s = summariseVitals(paulsLatestDay())
+        val s = summariseVitals(reportedLatestDay())
         assertEquals(1, s.inRange)
         assertEquals(3, s.read)
     }
 
     @Test
     fun withTheRegistrySpo2BodyMonitorReadsTwoOfFourLikeThePage() {
-        val vitals = withRegistrySpo2(paulsLatestDay(), LatestSpo2(96.0, LocalDate.of(2026, 6, 6), estimate = true), "Strap estimate")
+        val vitals = withRegistrySpo2(reportedLatestDay(), LatestSpo2(96.0, LocalDate.of(2026, 6, 6), estimate = true), "Strap estimate")
         val s = summariseVitals(vitals)
         assertEquals(2, s.inRange)
         assertEquals(4, s.read)
@@ -52,27 +52,27 @@ class TodayAlertsTest {
 
     @Test
     fun aCalibratedSpo2IsNeverReplaced() {
-        val withCal = paulsLatestDay().map { if (it.key == "spo2") vital("spo2", "Blood O₂", 91.0, VitalBands.Band.OUT_OF_RANGE) else it }
+        val withCal = reportedLatestDay().map { if (it.key == "spo2") vital("spo2", "Blood O₂", 91.0, VitalBands.Band.OUT_OF_RANGE) else it }
         val out = withRegistrySpo2(withCal, LatestSpo2(98.0, LocalDate.of(2026, 6, 6), estimate = true), "Strap estimate")
         assertEquals(91.0, out.first { it.key == "spo2" }.value!!, 0.0)
     }
 
     @Test
     fun allInRangeAndQuietShowsNothing() {
-        val calm = paulsLatestDay().map { it.copy(banding = it.banding.copy(band = if (it.value == null) VitalBands.Band.NO_DATA else VitalBands.Band.IN_RANGE)) }
+        val calm = reportedLatestDay().map { it.copy(banding = it.banding.copy(band = if (it.value == null) VitalBands.Band.NO_DATA else VitalBands.Band.IN_RANGE)) }
         val state = todayAlertsState(calm, null)
         assertTrue(state.isEmpty)
     }
 
     @Test
     fun missingVitalsAreNeverCountedAsOutside() {
-        val allMissing = paulsLatestDay().map { it.copy(value = null, banding = it.banding.copy(band = VitalBands.Band.NO_DATA)) }
+        val allMissing = reportedLatestDay().map { it.copy(value = null, banding = it.banding.copy(band = VitalBands.Band.NO_DATA)) }
         assertTrue(todayAlertsState(allMissing, null).isEmpty)
     }
 
     @Test
     fun twoOutsideShowsTheVitalsCardAloneFullWidth() {
-        val state = todayAlertsState(paulsLatestDay(), null)
+        val state = todayAlertsState(reportedLatestDay(), null)
         assertTrue(state.showVitals)
         assertFalse(state.showIllness)
         assertFalse(state.sideBySide)
@@ -81,20 +81,20 @@ class TodayAlertsTest {
 
     @Test
     fun fiveOutsideCountsAllFive() {
-        val all = paulsLatestDay().map { it.copy(value = 1.0, banding = it.banding.copy(band = VitalBands.Band.OUT_OF_RANGE)) }
+        val all = reportedLatestDay().map { it.copy(value = 1.0, banding = it.banding.copy(band = VitalBands.Band.OUT_OF_RANGE)) }
         assertEquals(RIDGE_VITALS_TOTAL, todayAlertsState(all, null).vitalsOut.size)
     }
 
     @Test
     fun bothFiringSitSideBySide() {
-        val state = todayAlertsState(paulsLatestDay(), "Your body looks strained - resting HR +6 bpm, HRV −24%. Consider taking it easy.")
+        val state = todayAlertsState(reportedLatestDay(), "Your body looks strained - resting HR +6 bpm, HRV −24%. Consider taking it easy.")
         assertTrue(state.sideBySide)
         assertEquals("Resting HR +6 bpm, HRV −24%", state.illnessSignals)
     }
 
     @Test
     fun theHeadsUpAloneShowsWithNoVitalsOutside() {
-        val calm = paulsLatestDay().map { if (it.banding.band == VitalBands.Band.OUT_OF_RANGE) it.copy(banding = it.banding.copy(band = VitalBands.Band.IN_RANGE)) else it }
+        val calm = reportedLatestDay().map { if (it.banding.band == VitalBands.Band.OUT_OF_RANGE) it.copy(banding = it.banding.copy(band = VitalBands.Band.IN_RANGE)) else it }
         val state = todayAlertsState(calm, "Your body looks strained - skin temp +0.7°C, respiration up. Consider taking it easy.")
         assertTrue(state.showIllness)
         assertFalse(state.showVitals)

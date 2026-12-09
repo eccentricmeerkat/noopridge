@@ -53,6 +53,8 @@ internal fun TodayWorkoutsSection(
     onSelect: (WorkoutRow) -> Unit,
     onOpenSleep: () -> Unit,
     onOpenWorkouts: () -> Unit,
+    /** RS-5a: a tapped nap opens the nap editor (the main sleep still opens Sleep). */
+    onEditNap: (com.noop.data.SleepSession) -> Unit = {},
 ) {
     // C-06 (Main.dc.html "Today · Activities"): the selected day's activities only, product owner C06-1.
     // Sleep counts as an activity, so a day with a night is never empty. Chronological, sleep first.
@@ -90,7 +92,7 @@ internal fun TodayWorkoutsSection(
             val workout = (activity as? TodayActivity.Workout)?.row
             if (workout == null) {
                 when (activity) {
-                    is TodayActivity.Nap -> ActivitySleepRow(activity.session, onOpenSleep, nap = true)
+                    is TodayActivity.Nap -> ActivitySleepRow(activity.session, { onEditNap(activity.session) }, nap = true)
                     is TodayActivity.Sleep -> ActivitySleepRow(activity.session, onOpenSleep)
                     is TodayActivity.Workout -> Unit
                 }
@@ -384,7 +386,10 @@ private fun ActivitySleepRow(sleep: SleepSession, onOpenSleep: () -> Unit, nap: 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClickLabel = stringResource(R.string.nav_sleep), onClick = onOpenSleep)
+            .clickable(
+                onClickLabel = stringResource(if (nap) R.string.nap_ridge_open else R.string.nav_sleep),
+                onClick = onOpenSleep,
+            )
             .padding(vertical = ACTIVITY_ROW_PAD),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Ridge.space4),

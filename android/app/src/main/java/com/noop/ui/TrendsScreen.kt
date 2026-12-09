@@ -185,6 +185,8 @@ fun TrendsScreen(vm: AppViewModel, onOpenMetric: (String) -> Unit = {}) {
     // The logged workouts' recorded energy per logical day (every source, deduplicated, as Today's Activities read
     // them), the active part of a strap-only day.
     var calWorkoutKcalByDay by remember { mutableStateOf<Map<String, Double>>(emptyMap()) }
+    // RS-4c: the resting part of each day's Calories, as the engine stored it, for the bar's base.
+    var calRestingByDay by remember { mutableStateOf<Map<String, Double>>(emptyMap()) }
     // B2-2b-3: the Sleep card's "regularity" stat reads the imported sleep_consistency (0–100), the same
     // imported-wins series the Sleep screen's consistency tile prefers, keyed by day.
     var sleepConsistencyByDay by remember { mutableStateOf<Map<String, Double>>(emptyMap()) }
@@ -203,6 +205,11 @@ fun TrendsScreen(vm: AppViewModel, onOpenMetric: (String) -> Unit = {}) {
                 .groupBy { logicalDay(java.time.Instant.ofEpochSecond(it.startTs).atZone(zone)).toString() }
                 .mapValues { (_, ws) -> ws.sumOf { it.energyKcal ?: 0.0 } }
         }.getOrDefault(emptyMap())
+        calRestingByDay = runCatching {
+            vm.repo.metricSeries(vm.repo.computedDeviceId(vm.deviceId),
+                com.noop.analytics.DayCycleIntelligenceIntegration.KCAL_RESTING_KEY, "0000-01-01", "9999-12-31")
+                .associate { it.day to it.value }
+        }.getOrDefault(emptyMap())
         sleepConsistencyByDay = runCatching {
             vm.repo.resolvedSeries("sleep_consistency", "my-whoop", "0000-00-00", "9999-99-99",
                 strapDeviceId = vm.activeStrapId)
@@ -210,12 +217,13 @@ fun TrendsScreen(vm: AppViewModel, onOpenMetric: (String) -> Unit = {}) {
         }.getOrDefault(emptyMap())
     }
     val ridgeModel = if (ridgeShell) {
-        remember(days, sleepPerfByDay, ridgeRange, calBasalByDay, calActiveByDay, calWorkoutKcalByDay, sleepConsistencyByDay) {
+        remember(days, sleepPerfByDay, ridgeRange, calBasalByDay, calActiveByDay, calWorkoutKcalByDay, sleepConsistencyByDay, calRestingByDay) {
             val today = logicalDayNow()
             buildTrendsRidge(
                 // R9b: the one need (the sleep card's need line) reads the entered age, as everywhere (#27).
                 V10MetricRegistry(V10MetricInputs(days = days, restByDay = sleepPerfByDay, today = today, age = knownAge)),
                 days.associateBy { it.day }, today, ridgeRange, calBasalByDay, calActiveByDay, calWorkoutKcalByDay, sleepConsistencyByDay,
+                restingKcalByDay = calRestingByDay,
             )
         }
     } else {

@@ -763,6 +763,7 @@ fun SleepScreen(
                 onNavigate = { nightOffset = it },
                 session = night?.session,
                 heroGroup = night?.heroGroup.orEmpty(),
+                loadHr = { from, to -> vm.repo.hrSamplesUnion(vm.activeStrapId, from, to, limit = 200_000) },
                 onUpdateTimes = { s, start, end ->
                     // #940 belt-and-braces: never apply (optimistically OR durably) a future-ending
                     // or inverted window, whatever the pickers produced. The editor's own guards
@@ -783,7 +784,9 @@ fun SleepScreen(
                         // fragment) left the fragments defining the displayed bedtime and wake exactly
                         // where they were, so a corrected night looked unchanged. ONE plan drives both the
                         // optimistic copy and the durable write, so they cannot disagree.
-                        val group = night?.heroGroup.orEmpty().ifEmpty { listOf(s) }
+                        // RS-5a: the main night's group only when the edited session belongs to it. A nap edit
+                        // passed through here used to apply the nap's times to the main night.
+                        val group = sleepEditGroup(night?.heroGroup.orEmpty(), s)
                         val plan = SleepGroupEdit.plan(group, safeStart, safeEnd)
                         if (plan.clipped.isNotEmpty()) {
                             val edited = plan.clipped.associateBy { it.deviceId to it.startTs }
@@ -1303,6 +1306,8 @@ private fun Hero(
     heroGroup: List<SleepSession> = emptyList(),
     onUpdateTimes: (SleepSession, Long, Long) -> Unit = { _, _, _ -> },
     onDeleteSession: (SleepSession) -> Unit = {},
+    /** RS-5a: the day's heart rate for the nap editor. */
+    loadHr: suspend (Long, Long) -> List<com.noop.data.HrSample> = { _, _ -> emptyList() },
     onAddNap: (Long, Long) -> Unit = { _, _ -> },
     onPickNightDate: ((LocalDate) -> Unit)? = null,
     napBlocks: List<SleepSession> = emptyList(),
@@ -1551,6 +1556,7 @@ private fun Hero(
                 naps = napBlocks,
                 onEditNapTimes = onUpdateTimes,
                 onDeleteNap = onDeleteSession,
+                loadHr = loadHr,
                 habitualMidsleepSec = habitualMidsleepSec,
                 activeIsOura = activeIsOura,
             )
@@ -1576,6 +1582,7 @@ private fun NapsCard(
     naps: List<SleepSession>,
     onEditNapTimes: (SleepSession, Long, Long) -> Unit,
     onDeleteNap: (SleepSession) -> Unit,
+    loadHr: suspend (Long, Long) -> List<com.noop.data.HrSample>,
     // The LEARNED habitual midsleep, fed to the main-night selector so the "why this is your main sleep"
     // reason matches the block the hero shows. null = cold-start band. Mirrors iOS SleepView. (C1)
     habitualMidsleepSec: Long? = null,
@@ -1603,7 +1610,7 @@ private fun NapsCard(
                 )
             } else {
                 naps.forEachIndexed { i, nap ->
-                    NapRow(nap, onEditNapTimes, onDeleteNap)
+                    NapRow(nap, onEditNapTimes, onDeleteNap, loadHr)
                     if (i < naps.lastIndex) {
                         Box(Modifier.fillMaxWidth().height(Metrics.divider).background(Palette.hairline))
                     }
@@ -1912,11 +1919,9 @@ private fun NapRow(
     nap: SleepSession,
     onEditNapTimes: (SleepSession, Long, Long) -> Unit,
     onDeleteNap: (SleepSession) -> Unit,
+    loadHr: suspend (Long, Long) -> List<com.noop.data.HrSample>,
 ) {
-    val context = LocalContext.current
-    var editingStart by remember(nap.startTs) { mutableStateOf(false) }
-    var editingEnd by remember(nap.startTs) { mutableStateOf(false) }
-    var pendingStart by remember(nap.startTs) { mutableStateOf(0L) }
+    var editing by remember(nap.startTs) { mutableStateOf(false) }
     // C1 — "why this is a nap" explainer: everything other than the chosen main block is logged as a nap,
     // with the Edit next-step. Inline disclosure (Compose has no anchored popover here); the COPY matches
     // iOS SleepView.whyPopover(napSuffix:) exactly. (spec 2026-06-20)
@@ -1935,6 +1940,8 @@ private fun NapRow(
             Row(
                 modifier = Modifier
                     .weight(1f)
+                    // RS-5a: tapping the nap opens its editor.
+                    .clickable(onClickLabel = uiString(R.string.nap_ridge_open)) { editing = true }
                     .semantics(mergeDescendants = true) {
                         contentDescription = uiString(R.string.l10n_sleep_screen_nap_window_durationtext_durmin_bbc35167, window, durationText(durMin))
                     },
@@ -1956,7 +1963,7 @@ private fun NapRow(
                     modifier = Modifier.size(18.dp),
                 )
             }
-            IconButton(onClick = { editingStart = true }) {
+            IconButton(onClick = { editing = true }) {
                 Icon(
                     Icons.Filled.Edit,
                     contentDescription = if (nap.userEdited) "Edit nap times (edited)" else "Edit nap times",
@@ -1983,66 +1990,16 @@ private fun NapRow(
         }
     }
 
-    // Edit step 1 — nap START time-of-day, kept on the nap's own calendar day (only the hour/minute move).
-    if (editingStart) {
-        val startCal = Calendar.getInstance().apply { timeInMillis = nap.effectiveStartTs * 1000L }
-        DisposableEffect(Unit) {
-            val dialog = TimePickerDialog(
-                context,
-                { _, h, m ->
-                    val cal = Calendar.getInstance().apply {
-                        timeInMillis = nap.effectiveStartTs * 1000L
-                        set(Calendar.HOUR_OF_DAY, h); set(Calendar.MINUTE, m)
-                        set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
-                    }
-                    // #940 guard 1: the time-only picker keeps the nap's own calendar day, so rolling the
-                    // start EARLIER across midnight (00:20 -> 23:50) lands it in the future. Snap the date
-                    // back a day for the previous evening, exactly like the Add-nap path (no wake rule:
-                    // a nap start after the night's wake is normal). Without this the future window was
-                    // clamped to null downstream and the whole edit was silently dropped.
-                    pendingStart = SleepEditGuard.autoCorrectedBed(
-                        previousBedTs = nap.effectiveStartTs,
-                        candidateBedTs = cal.timeInMillis / 1000L,
-                        originalWakeTs = null,
-                        nowTs = System.currentTimeMillis() / 1000L,
-                    )
-                    editingStart = false
-                    editingEnd = true
-                },
-                startCal.get(Calendar.HOUR_OF_DAY), startCal.get(Calendar.MINUTE), true,
-            ).apply { setTitle("Nap started") }
-            dialog.setOnDismissListener { editingStart = false }
-            dialog.show()
-            onDispose { runCatching { dialog.dismiss() } }
-        }
-    }
-
-    // Edit step 2 — nap END time-only; its day DERIVED as the first instant strictly after the chosen
-    // start (within 24h), mirroring the wake-edit cross-day constraint so a nap stays on the right day.
-    if (editingEnd && pendingStart > 0L) {
-        val endCal = Calendar.getInstance().apply { timeInMillis = nap.endTs * 1000L }
-        DisposableEffect(Unit) {
-            val dialog = TimePickerDialog(
-                context,
-                { _, h, m ->
-                    val cal = Calendar.getInstance().apply {
-                        timeInMillis = pendingStart * 1000L
-                        set(Calendar.HOUR_OF_DAY, h); set(Calendar.MINUTE, m)
-                        set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
-                        if (timeInMillis / 1000L <= pendingStart) add(Calendar.DAY_OF_MONTH, 1)
-                    }
-                    onEditNapTimes(nap, pendingStart, cal.timeInMillis / 1000L)
-                    editingEnd = false
-                    pendingStart = 0L
-                },
-                endCal.get(Calendar.HOUR_OF_DAY), endCal.get(Calendar.MINUTE), true,
-            ).apply { setTitle("Nap ended") }
-            dialog.setOnDismissListener { editingEnd = false }
-            dialog.show()
-            onDispose { runCatching { dialog.dismiss() } }
-        }
+    // RS-5a: the nap editor (drag start and end on the day's heart rate) replaces the two clock pickers.
+    if (editing) {
+        NapEditSheet(nap = nap, loadHr = loadHr, onDismiss = { editing = false }, onSave = onEditNapTimes)
     }
 }
+
+/** RS-5a: the sessions a bed/wake edit of [edited] applies to: the main night's whole bridged group when [edited] is one
+ *  of its fragments (#1492), otherwise [edited] alone. A nap edit used to fall through to the main night's group. */
+internal fun sleepEditGroup(hero: List<SleepSession>, edited: SleepSession): List<SleepSession> =
+    if (hero.any { it.deviceId == edited.deviceId && it.startTs == edited.startTs }) hero else listOf(edited)
 
 /** 90 s display floor for the stage rows — rows tolerate fine texture, so 90 s, not the staircase's 300 s. */
 private const val STAGE_ROW_SMOOTH_SEC = 90.0

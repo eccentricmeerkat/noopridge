@@ -300,6 +300,7 @@ class IntelligenceEngineJacocoBudgetTest {
             diag,
             0L,
             0L,
+            LocalClock.fixed(0L),
             null,
             listOf("strap" to 0),
             "strap",

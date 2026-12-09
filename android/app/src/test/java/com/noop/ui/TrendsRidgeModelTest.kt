@@ -25,10 +25,12 @@ class TrendsRidgeModelTest {
         activeByDay: Map<String, Double> = emptyMap(),
         consistencyByDay: Map<String, Double> = emptyMap(),
         workoutKcalByDay: Map<String, Double> = emptyMap(),
+        restingByDay: Map<String, Double> = emptyMap(),
     ): TrendsRidgeModel {
         val sorted = rows.sortedBy { it.day }
         val registry = V10MetricRegistry(V10MetricInputs(days = sorted, today = today))
-        return buildTrendsRidge(registry, sorted.associateBy { it.day }, today, range, basalByDay, activeByDay, workoutKcalByDay, consistencyByDay)
+        return buildTrendsRidge(registry, sorted.associateBy { it.day }, today, range, basalByDay, activeByDay, workoutKcalByDay,
+            consistencyByDay, restingKcalByDay = restingByDay)
     }
 
     @Test
@@ -174,6 +176,18 @@ class TrendsRidgeModelTest {
     }
 
     /** A strap-only day has no import, so the whole-day estimate is base and there is no split. */
+    @Test
+    fun caloriesStrapDayWithStoredRestingSplitsBaseAndActive() {
+        // RS-4c: a strap day whose resting part the engine stored draws resting as base and the rest as active,
+        // whatever workouts were logged.
+        val rows = listOf(DailyMetric("d", day(2), activeKcalEst = 2_700.0))
+        val c = model(rows, RidgeTrendsRange.D14, workoutKcalByDay = mapOf(day(2) to 300.0),
+            restingByDay = mapOf(day(2) to 1_800.0)).calories
+        val d = c.days.single { it.date.toString() == day(2) }
+        assertEquals(1_800.0, d.base!!, 1e-9)
+        assertEquals(900.0, d.active!!, 1e-9)
+    }
+
     @Test
     fun caloriesStrapDayIsWholeDayBase() {
         val rows = (0 until 14).map { DailyMetric("d", day(it), activeKcalEst = 1800.0) }

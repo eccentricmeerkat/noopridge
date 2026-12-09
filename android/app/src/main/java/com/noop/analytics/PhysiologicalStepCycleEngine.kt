@@ -19,6 +19,10 @@ internal object PhysiologicalStepCycleEngine {
         val boundaryOnsetByWakeDay: Map<String, Long>,
         val firstCycleWakeDay: String?,
         val recoveredOwnerMarkerRows: List<MetricSeriesRow>,
+        /** RS-4c: the resting part of [cycleCaloriesByWakeDay] (resting burn over the whole cycle). */
+        val cycleRestingKcalByWakeDay: Map<String, Double> = emptyMap(),
+        /** RS-4c: the phone's own Active Energy per day (Health Connect), for [Calories.dayTotal]. */
+        val phoneActiveKcalByDay: Map<String, Double> = emptyMap(),
     )
 
     private data class CachedCycleSteps(
@@ -39,7 +43,7 @@ internal object PhysiologicalStepCycleEngine {
         candidatePriorities: List<Pair<String, Int>>,
         stepWitnessByDay: Map<String, String>,
         repo: WhoopRepository,
-        tzOffsetSeconds: Long,
+        clock: LocalClock,
         habitualMidsleepSec: Long?,
         windowStart: Long,
         nowSeconds: Long,
@@ -53,9 +57,10 @@ internal object PhysiologicalStepCycleEngine {
         if (dayCycleMode == DayCycleMode.MIDNIGHT) {
             return Result(emptyMap(), emptyMap(), emptyMap(), emptyMap(), emptyMap(), null, emptyList())
         }
-        val editedRowsByDay = editedRows.groupBy {
-            AnalyticsEngine.dayString(it.endTs, tzOffsetSeconds)
-        }
+        // RS-4a: an edit belongs to the day its night ends on, in the zone the user was in then.
+        val editedRowsByDay = editedRows.groupBy { clock.dayOf(it.endTs) }
+        // The current offset, for the open tail and the marker read range (both end now).
+        val tzOffsetSeconds = clock.offsetAt(nowSeconds)
         val boundaries = ArrayList<PhysiologicalSteps.CycleBoundary>()
         val dayBySleepId = LinkedHashMap<String, String>()
         val ownerBySleepId = LinkedHashMap<String, String>()
@@ -63,6 +68,8 @@ internal object PhysiologicalStepCycleEngine {
         val recovered = ArrayList<DayCycleIntelligenceIntegration.PersistedBoundary>()
 
         for (res in scoredNights) {
+            // A night is judged in the zone it was slept in (the day's own zone can differ on the day of a move).
+            val nightTz = res.sleepSessions.minOfOrNull { it.start }?.let(clock::offsetAt) ?: clock.dayOffset(res.daily.day)
             val dayEdits = editedRowsByDay[res.daily.day].orEmpty()
             val editsByDetectedStart = dayEdits.associateBy { it.startTs }
             val detectedStarts = res.sleepSessions.mapTo(HashSet()) { it.start }
@@ -106,10 +113,10 @@ internal object PhysiologicalStepCycleEngine {
                 }
             }
             val classified = PhysiologicalSteps.classifyForCycle(
-                blocks, tzOffsetSeconds, habitualMidsleepSec,
+                blocks, nightTz, habitualMidsleepSec,
             )
             PhysiologicalSteps.mainSleepOnset(
-                classified, tzOffsetSeconds, habitualMidsleepSec,
+                classified, nightTz, habitualMidsleepSec,
             )?.let { onset ->
                 val winner = classified.firstOrNull {
                     it.kind == PhysiologicalSteps.SleepKind.MAIN_SLEEP && it.effectiveOnset == onset
@@ -121,7 +128,7 @@ internal object PhysiologicalStepCycleEngine {
         }
 
         if (candidatePriorities.isNotEmpty()) {
-            val markerFromDay = AnalyticsEngine.dayString(windowStart, tzOffsetSeconds)
+            val markerFromDay = clock.dayOf(windowStart)
             val markerToDay = AnalyticsEngine.dayString(nowSeconds, tzOffsetSeconds)
             val sessionsByOwner = LinkedHashMap<String, List<SleepSession>>()
             val markersByOwner = LinkedHashMap<String, Map<String, Long>>()
@@ -145,7 +152,7 @@ internal object PhysiologicalStepCycleEngine {
                 sessionsByOwner = sessionsByOwner,
                 markerOnsetByOwnerAndDay = markersByOwner,
                 currentBoundaryWakeDays = dayBySleepId.values.toHashSet(),
-                tzOffsetSeconds = tzOffsetSeconds,
+                clock = clock,
                 habitualMidsleepSec = habitualMidsleepSec,
             )) {
                 recovered += item
@@ -187,6 +194,7 @@ internal object PhysiologicalStepCycleEngine {
         val stepsByWakeDay = HashMap<String, Int>()
         val strainByWakeDay = HashMap<String, Double>()
         val caloriesByWakeDay = HashMap<String, Double>()
+        val restingKcalByWakeDay = HashMap<String, Double>()
         val workoutCountByWakeDay = HashMap<String, Int>()
         val windows = PhysiologicalSteps.cycleWindows(boundaries, nowSeconds)
         val allDetectedSleep = sleepContext.distinctBy { it.start to it.end }
@@ -205,9 +213,12 @@ internal object PhysiologicalStepCycleEngine {
             StrainScorer.strain(cycleHr, effectiveMaxHr, restingHr, effortMethod, profile.sex)
                 ?.let { strainByWakeDay[wakeDay] = it }
             if (cycleHr.isNotEmpty()) {
-                caloriesByWakeDay[wakeDay] = Calories.estimateDayCalories(
-                    cycleHr, profile, effectiveMaxHr, restingHr,
+                // RS-4c: resting burn for every second of the cycle (to now, while it is open), worn or not.
+                val energy = Calories.estimateWindowEnergy(
+                    cycleHr, profile, effectiveMaxHr, restingHr, (window.endExclusive - window.onset).toDouble(),
                 )
+                caloriesByWakeDay[wakeDay] = energy.totalKcal
+                restingKcalByWakeDay[wakeDay] = energy.restingKcal
             }
             // Count the persisted all-source workout union, not only analyzer-detected bouts. Repository
             // reads are inclusive, while ownership is [onset, nextOnset).
@@ -257,10 +268,8 @@ internal object PhysiologicalStepCycleEngine {
             val contextSignature = SleepAwareStepCounter.contextSignature(
                 allDetectedSleep, window.onset, window.endExclusive,
             )
-            val firstDay = AnalyticsEngine.dayString(window.onset, tzOffsetSeconds)
-            val lastDay = AnalyticsEngine.dayString(
-                (window.endExclusive - 1L).coerceAtLeast(window.onset), tzOffsetSeconds,
-            )
+            val firstDay = clock.dayOf(window.onset)
+            val lastDay = clock.dayOf((window.endExclusive - 1L).coerceAtLeast(window.onset))
             val witnesses = stepWitnessByDay.entries.asSequence()
                 .filter { it.key >= firstDay && it.key <= lastDay }
                 .map { it.key to it.value }
@@ -354,6 +363,7 @@ internal object PhysiologicalStepCycleEngine {
                 recovered,
                 repo::computedDeviceId,
             ),
+            cycleRestingKcalByWakeDay = restingKcalByWakeDay,
         )
     }
 }

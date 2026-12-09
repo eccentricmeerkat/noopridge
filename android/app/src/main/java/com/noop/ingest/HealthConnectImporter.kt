@@ -420,6 +420,8 @@ object HealthConnectImporter {
         // screen (which reads repo.sleepSessions) fell to its empty state. Keep each night's bounds +
         // per-stage minutes here, paired with its wake day for the coveredDays gate at write-out.
         val hcSleepSessions = ArrayList<Pair<String, SleepSession>>()
+        // RS-4a: (time, offset) of each step record, from which the user's past time zones are rebuilt.
+        val zoneObservations = ArrayList<Pair<Long, Int>>()
 
         try {
             // --- Steps ---
@@ -428,6 +430,7 @@ object HealthConnectImporter {
             // dataOrigin package), then take the MAX source per day at write-out, mirroring the de-overlap
             // already shipped on iOS/macOS and the Android XML importer.
             readSelected(StepsRecord::class) { r ->
+                r.startZoneOffset?.let { zoneObservations += r.startTime.epochSecond to it.totalSeconds }
                 val b = bucket(dayOf(r.startTime, r.startZoneOffset))
                 val src = r.metadata.dataOrigin.packageName
                 b.stepsBySource[src] = (b.stepsBySource[src] ?: 0L) + r.count
@@ -909,6 +912,7 @@ object HealthConnectImporter {
         // row counts but nothing about WHEN they last moved. Mirrors the sync.lastWriteOkAt pattern the
         // strap-write path already uses. Best-effort - a stamp failure must not sink a good import.
         recordImportRun(context, rows = total, throughDay = lastDay)
+        com.noop.data.ZoneHistoryStore.setImported(context, com.noop.analytics.ZoneHistory.fromOffsets(zoneObservations))
         runCatching { prefs(context).edit().remove(KEY_LAST_MESSAGE).apply() }
         return ImportSummary(
             source = SOURCE,

@@ -2108,10 +2108,10 @@ private fun Cell(text: String, modifier: Modifier, color: Color? = null) {
 // ManualWorkoutSheet (the macOS sheet uses a DatePicker; on phone we take "minutes ago" to keep the
 // dialog to plain numeric fields — the persisted startTs is identical).
 
-private fun startOfDayMillis(ms: Long): Long =
+internal fun startOfDayMillis(ms: Long): Long =
     Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()).toLocalDate().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
 
-private fun timeOfDayLabel(ms: Long): String =
+internal fun timeOfDayLabel(ms: Long): String =
     SimpleDateFormat("h:mm a", Locale.US).format(java.util.Date(ms))
 
 /** The board's draggable start/end timeline (WorkoutDetail.dc.html "Start and end"): a time track with two
@@ -2120,7 +2120,7 @@ private fun timeOfDayLabel(ms: Long): String =
  *  the nearest handle at any zoom. The selected region is tinted and its line drawn in the heart colour.
  *  The day is the calendar day of [startMillis]. [hr] is that day's samples (empty draws no line). */
 @Composable
-private fun WorkoutTimeDragTimeline(
+internal fun WorkoutTimeDragTimeline(
     startMillis: Long,
     endMillis: Long,
     hr: List<com.noop.data.HrSample>,
@@ -2277,7 +2277,7 @@ private fun WorkoutDateField(millis: Long, onPick: (Long) -> Unit) {
 
 /** A Start / End / Duration read-out tile under the drag timeline (the board's three tiles). */
 @Composable
-private fun TimelineTile(label: String, value: String, modifier: Modifier = Modifier) {
+internal fun TimelineTile(label: String, value: String, modifier: Modifier = Modifier) {
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))

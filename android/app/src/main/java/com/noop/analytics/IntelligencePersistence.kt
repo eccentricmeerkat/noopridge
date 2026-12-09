@@ -20,6 +20,8 @@ internal object IntelligencePersistence {
         val nowLocalMidnight: Long,
         val nowSeconds: Long,
         val tzOffsetSeconds: Long,
+        /** RS-4a: each day's own zone; defaults to the one offset above. */
+        val localClock: LocalClock = LocalClock.fixed(tzOffsetSeconds),
     )
 
     data class ComputedWindow(
@@ -120,7 +122,8 @@ internal object IntelligencePersistence {
             if (fresh.avgHrv != null || (fresh.totalSleepMin ?: 0.0) <= 0.0) continue
             val owner = ownerByDay[fresh.day] ?: continue
             val dayStart = try {
-                java.time.LocalDate.parse(fresh.day).toEpochDay() * 86_400L - clock.tzOffsetSeconds
+                java.time.LocalDate.parse(fresh.day)
+                clock.localClock.dayStart(fresh.day)
             } catch (_: java.time.format.DateTimeParseException) { continue }
             val readFrom = dayStart - StreamReadCap.LOOKBACK_SECONDS
             val readTo = IntelligenceEngine.sleepReadWindowEnd(

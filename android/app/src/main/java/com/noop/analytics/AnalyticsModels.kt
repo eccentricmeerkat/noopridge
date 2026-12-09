@@ -318,4 +318,7 @@ data class DayResult(
      * the counts exist to explain. Trailing + defaulted so every existing construction site is unchanged.
      */
     val detectionFunnel: WorkoutDetector.DetectionFunnel? = null,
+    /** RS-4c: the resting part of [com.noop.data.DailyMetric.activeKcalEst] (the whole day's resting burn), so the
+     *  phone's Active Energy can replace a smaller heart-rate activity figure and Trends can split base and active. */
+    val restingKcal: Double? = null,
 )

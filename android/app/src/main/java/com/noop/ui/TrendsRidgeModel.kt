@@ -138,6 +138,8 @@ internal fun buildTrendsRidge(
     /** Recorded energy of the user's logged workouts per day (every source, deduplicated), for strap-only days. */
     workoutKcalByDay: Map<String, Double> = emptyMap(),
     sleepConsistencyByDay: Map<String, Double> = emptyMap(),
+    /** RS-4c: the resting part of each day's strap Calories (engine-stored), drawn as the bar's base. */
+    restingKcalByDay: Map<String, Double> = emptyMap(),
 ): TrendsRidgeModel {
     val n = range.days
     val from = DayKey(today.minusDays((n - 1 + LEAD).toLong()))
@@ -175,7 +177,7 @@ internal fun buildTrendsRidge(
     )
 
     // B2-2a-3: Calories splits the imported base/active, or falls back to the whole-day strap estimate (Q2).
-    val calories = buildCalories(days, rows, basalByDay, activeByDay, workoutKcalByDay)
+    val calories = buildCalories(days, rows, basalByDay, activeByDay, workoutKcalByDay, restingKcalByDay)
 
     val rhr = heartSeries(series(MetricId.RESTING_HR), registry.normalRange(MetricId.RESTING_HR, to), minSpan = 8.0, step = 1.0)
     val hrv = heartSeries(series(MetricId.HRV), registry.normalRange(MetricId.HRV, to), minSpan = 20.0, step = 2.0)
@@ -231,6 +233,7 @@ private fun buildCalories(
     basalByDay: Map<String, Double>,
     activeByDay: Map<String, Double>,
     workoutKcalByDay: Map<String, Double>,
+    restingKcalByDay: Map<String, Double> = emptyMap(),
 ): CaloriesTrend {
     val cells = days.map { d ->
         val key = d.toString()
@@ -240,6 +243,12 @@ private fun buildCalories(
             // The strap always wins (owner, 21 Nov): a day the strap has an estimate for uses it, and the workouts the user
             // logged that day (confirmed detections are stored as "manual" rows) are the active part of it, never more
             // than the total. Their recorded energy is data, not a guess.
+            // RS-4c: the engine stored this day's resting part, so the split is resting base + activity (the larger of
+            // heart-rate activity and the phone's Active Energy).
+            est != null && restingKcalByDay[key] != null -> {
+                val resting = restingKcalByDay.getValue(key).coerceAtMost(est)
+                CaloriesDay(d, resting, (est - resting).takeIf { it > 0.0 }, isToday = false)
+            }
             est != null -> {
                 val workout = workoutKcalByDay[key]?.takeIf { it > 0.0 }?.coerceAtMost(est)
                 if (workout != null) CaloriesDay(d, est - workout, workout, isToday = false)

@@ -1212,8 +1212,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     IntelligenceEngine.stepsHasMotionSink = { hasMotion ->
                         profileStore.stepsHasBankedMotion = hasMotion
                     }
+                    // RS-4a: log the phone's zone, then score each past day in the zone it was in.
+                    com.noop.data.ZoneHistoryStore.recordCurrent(appContext)
                     IntelligenceEngine.analyzeRecent(
                         repo = repository,
+                        clock = com.noop.data.ZoneHistoryStore.clock(appContext),
                         profile = currentProfile(),
                         importedDeviceId = deviceId,
                         maxHROverride = profileStore.hrMaxOverride
@@ -1965,8 +1968,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             IntelligenceEngine.stepsHasMotionSink = { hasMotion ->
                 profileStore.stepsHasBankedMotion = hasMotion
             }
+            // RS-4a: log the phone's zone, then score each past day in the zone it was in.
+            com.noop.data.ZoneHistoryStore.recordCurrent(appContext)
             IntelligenceEngine.analyzeRecent(
                 repo = repository,
+                clock = com.noop.data.ZoneHistoryStore.clock(appContext),
                 profile = currentProfile(),
                 importedDeviceId = deviceId,
                 maxHROverride = profileStore.hrMaxOverride

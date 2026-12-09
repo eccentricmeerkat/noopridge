@@ -3189,8 +3189,11 @@ class WhoopBleClient(
                     IntelligenceEngine.stepsHasMotionSink = { hasMotion ->
                         profileStore.stepsHasBankedMotion = hasMotion
                     }
+                    // RS-4a: log the phone's zone, then score each past day in the zone it was in.
+                    com.noop.data.ZoneHistoryStore.recordCurrent(context)
                     IntelligenceEngine.analyzeRecent(
                         repo = repository,
+                        clock = com.noop.data.ZoneHistoryStore.clock(context),
                         profile = profile,
                         importedDeviceId = deviceId,
                         // #1567: resolve the day's owner from the registry on THIS pass too. Until now the
