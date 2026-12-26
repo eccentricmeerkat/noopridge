@@ -61,6 +61,7 @@ internal fun recoveryChargeDrivers(
     days: List<DailyMetric>,
     displayDay: DailyMetric?,
     hrvBaselineEpoch: Double = 0.0,
+    sleep: com.noop.analytics.SleepDebtCharge.Parts? = null,
 ): List<ChargeDriver> {
     val day = displayDay ?: return emptyList()
     val hrv = day.avgHrv ?: return emptyList()
@@ -95,6 +96,7 @@ internal fun recoveryChargeDrivers(
         respBaseline = respBase,
         sleepPerf = sleepPerf,
         skinTempDev = day.skinTempDevC,
+        sleep = sleep,
     )
 }
 

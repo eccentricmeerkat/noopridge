@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.DirectionsRun
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.BatteryAlert
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Circle
@@ -40,8 +41,8 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RemoveCircleOutline
 import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material.icons.filled.Watch
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
+import com.noop.ui.haptic.AlertDialog
+import com.noop.ui.haptic.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -124,6 +125,11 @@ fun DevicesScreen(
 ) {
     val scope = rememberCoroutineScope()
     val live by viewModel.live.collectAsStateWithLifecycle()
+    val hrBroadcast by viewModel.hrBroadcast.collectAsStateWithLifecycle()
+    val hrBroadcastAdvertising by viewModel.hrBroadcastAdvertising.collectAsStateWithLifecycle()
+    val hrBroadcastSubscribers by viewModel.hrBroadcastSubscribers.collectAsStateWithLifecycle()
+    val hrBroadcastStatus by viewModel.hrBroadcastStatus.collectAsStateWithLifecycle()
+    val requestAdvertise = rememberRequestAdvertise(onGranted = { viewModel.setHrBroadcast(true) })
     // #2075: a ring reports its OWN charge and does not funnel into live.batteryPct.
     val ouraBatteryPct by viewModel.ouraBatteryPct.collectAsStateWithLifecycle()
     // #592 extended-battery probe result — non-null (incl. the " waiting" sentinel) shows the result dialog.
@@ -273,6 +279,8 @@ fun DevicesScreen(
                     live.batteryMv else null,
                 livePackSocPct = if (device.status == DeviceStatus.active.name && live.connected)
                     live.packSocPct else null,
+                liveCharging = if (device.status == DeviceStatus.active.name && live.connected)
+                    live.charging else null,
                 // Firmware version for the ACTIVE strap. It's a STABLE property (NOOP can't change a strap's
                 // firmware), so prefer the live handshake value but fall back to the last-known persisted
                 // firmware (NoopPrefs, written on connect) when the live value is momentarily null — mid-
@@ -363,6 +371,17 @@ fun DevicesScreen(
 
         // Prominent "+ Add a device" button.
         item { AddDeviceButton(onClick = { showAddWizard = true }) }
+
+        // RS-12g: Broadcast heart rate moved here from Your data with its battery warning.
+        item {
+            BroadcastHeartRateCard(
+                enabled = hrBroadcast,
+                advertising = hrBroadcastAdvertising,
+                subscribers = hrBroadcastSubscribers,
+                statusNote = hrBroadcastStatus,
+                onToggle = { on -> if (on) requestAdvertise() else viewModel.setHrBroadcast(false) },
+            )
+        }
 
         // #1300 tier 2: read-only "compare straps" card when 2 WHOOP straps share a readable day.
         strapCompare?.let { c -> item { CompareCard(c) } }
@@ -750,6 +769,7 @@ private fun DeviceCard(
      *  none has been reported yet — the row is simply absent then, which is the "only show it when a
      *  pack is actually on" behaviour, for free. */
     livePackSocPct: Double? = null,
+    liveCharging: Boolean? = null,
     /** The active+connected strap's firmware version (from the connect handshake). null when not
      *  active/connected, or for a source that reports no firmware (e.g. a non-WHOOP strap). */
     liveFirmware: String? = null,
@@ -806,15 +826,26 @@ private fun DeviceCard(
     // card (paired / removed) keeps the crisp neutral NoopCard frosted surface.
     val body: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            val lowBattery = com.noop.notif.BatteryAlertPolicy.isLow(
+                pct = liveBatteryPct,
+                connected = isLiveConnected,
+                charging = liveCharging,
+            )
             Row(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.Top,
             ) {
                 if (ridgeShell) {
                     // SQ9 S2: the board's battery orb leads each device (the strap's level when it reports one).
+                    val orbState = when {
+                        liveCharging == true -> StrapOrbState.CHARGING
+                        liveBatteryPct != null -> StrapOrbState.LEVEL
+                        else -> StrapOrbState.UNKNOWN
+                    }
                     StrapBatteryOrb(
                         pct = liveBatteryPct,
-                        state = if (liveBatteryPct != null) StrapOrbState.LEVEL else StrapOrbState.UNKNOWN,
+                        state = orbState,
+                        lowWarning = lowBattery,
                         size = 44.dp,
                     )
                 } else {
@@ -838,6 +869,25 @@ private fun DeviceCard(
                     } else {
                         Text(displayName(device), style = NoopType.headline, color = Palette.textPrimary)
                         Text(profile.displayModel, style = NoopType.subhead, color = Palette.textSecondary)
+                    }
+                    if (lowBattery) {
+                        val lowTint = if (ridgeShell) Ridge.charge else Palette.chargeColor
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.BatteryAlert,
+                                contentDescription = null,
+                                tint = lowTint,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                stringResource(R.string.strap_battery_low_label),
+                                style = if (ridgeShell) RidgeType.label else NoopType.footnote,
+                                color = lowTint,
+                            )
+                        }
                     }
                 }
                 // Locally-adopted Oura is Beta: a non-dot Beta chip sits beside the usual state pill.
@@ -897,7 +947,7 @@ private fun DeviceCard(
             // progress bar, so a static (posed) LiquidTube is exactly right; it replaces the "· Battery x%"
             // that used to sit in the text line below. The SAME `liveBatteryPct` binding drives it.
             if (liveBatteryPct != null && !ridgeShell) {
-                BatteryTube(pct = liveBatteryPct)
+                BatteryTube(pct = liveBatteryPct, lowWarning = lowBattery)
             }
 
             // #592: strap pack voltage (mV → volts, 2dp) beside the percent, when the battery event has
@@ -982,21 +1032,22 @@ private fun DeviceCard(
  * that used to read as "· Battery x%" in the meta line now reads as the liquid vessel the design calls for.
  */
 @Composable
-private fun BatteryTube(pct: Int) {
+private fun BatteryTube(pct: Int, lowWarning: Boolean = false) {
     val clamped = pct.coerceIn(0, 100)
+    val tint = if (lowWarning) Palette.chargeColor else Palette.accent
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         modifier = Modifier.semantics { contentDescription = uiString(R.string.l10n_devices_screen_battery_clamped_2494c8c9, clamped) },
     ) {
-        Text(uiString(R.string.l10n_devices_screen_battery_4a9be042), style = NoopType.footnote, color = Palette.textTertiary)
+        Text(uiString(R.string.l10n_devices_screen_battery_4a9be042), style = NoopType.footnote, color = if (lowWarning) Palette.chargeColor else Palette.textTertiary)
         LiquidTube(
             frac = clamped / 100.0,
-            tint = Palette.accent,
+            tint = tint,
             animated = false,
             modifier = Modifier.weight(1f),
         )
-        Text(uiString(R.string.l10n_devices_screen_clamped_1f39cebb, clamped), style = NoopType.footnote, color = Palette.textSecondary)
+        Text(uiString(R.string.l10n_devices_screen_clamped_1f39cebb, clamped), style = NoopType.footnote, color = if (lowWarning) Palette.chargeColor else Palette.textSecondary)
     }
 }
 

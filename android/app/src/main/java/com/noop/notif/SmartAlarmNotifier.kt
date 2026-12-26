@@ -9,7 +9,6 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.noop.R
-import com.noop.ui.NotifPrefs
 import com.noop.ui.appLaunchIntent
 
 /**
@@ -18,8 +17,7 @@ import com.noop.ui.appLaunchIntent
  * so a missed wrist buzz still reaches you. Called from `AppViewModel` when the strap reports
  * `STRAP_DRIVEN_ALARM_EXECUTED` (WhoopBleClient.onSmartAlarmFired).
  *
- * Gated on the SAME wrist-alerts master ([NotifPrefs.MASTER]) the inactivity/illness posters use, so
- * turning wrist alerts off silences it. Twin of [InactivityNotifier].
+ * Always posts when the strap reports the alarm fired: the alarm is something the reader set.
  */
 object SmartAlarmNotifier {
     private const val CHANNEL_ID = "noop_smart_alarm"
@@ -27,7 +25,6 @@ object SmartAlarmNotifier {
 
     @SuppressLint("MissingPermission") // guarded by areNotificationsEnabled() + runCatching
     fun onFired(context: Context) {
-        if (!NotifPrefs.getBool(context, NotifPrefs.MASTER, false)) return
         runCatching {
             if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
             ensureChannel(context)

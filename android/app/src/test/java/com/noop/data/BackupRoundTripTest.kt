@@ -71,6 +71,104 @@ class BackupRoundTripTest {
             WorkoutRow("my-whoop", 1_700_000_000L, 1_700_002_200L, "Running", "my-whoop", 2200.0, 450.0, 142, 179, 54.5),
         ))
         repo.insertHr((0 until 600).map { HrSample("my-whoop", 1_700_000_000L + it, 120 + it % 40) })
+        repo.upsertFoodEntries(
+            listOf(
+                FoodEntry(
+                    hcRecordId = "hc-meal-1",
+                    day = "2026-10-01",
+                    startTs = 1_759_305_600L,
+                    endTs = 1_759_307_400L,
+                    mealType = 1,
+                    name = "Oats and yoghurt",
+                    energyKcal = 420.0,
+                    proteinG = 28.0,
+                    carbsG = 52.0,
+                    fatG = 9.0,
+                    fibreG = 7.0,
+                    sugarG = 12.0,
+                    sodiumMg = 150.0,
+                    caffeineMg = 80.0,
+                    micronutrientsJson = """{"calcium_mg":220.0}""",
+                    sourcePackage = "com.cronometer.android",
+                    updatedAt = 1_759_307_400L,
+                ),
+            ),
+        )
+        repo.upsertFoodDays(
+            listOf(
+                FoodDay(
+                    day = "2026-10-01",
+                    energyKcal = 420.0,
+                    proteinG = 28.0,
+                    carbsG = 52.0,
+                    fatG = 9.0,
+                    fibreG = 7.0,
+                    sugarG = 12.0,
+                    sodiumMg = 150.0,
+                    caffeineMg = 80.0,
+                    mealCount = 1,
+                    sourcePackages = "com.cronometer.android",
+                    updatedAt = 1_759_307_400L,
+                ),
+            ),
+        )
+        repo.upsertGoals(
+            listOf(
+                GoalRow(
+                    id = "goal-sleep-1",
+                    kind = GoalRow.KIND_WEEKLY,
+                    title = "Nights of 7 h or more",
+                    metricKey = "sleep_nights_7h",
+                    comparator = GoalRow.COMP_GTE,
+                    target = 5.0,
+                    unit = "days",
+                    cadence = GoalRow.CADENCE_WEEKLY,
+                    mode = GoalRow.MODE_STEADY,
+                    startDate = "2026-10-01",
+                    endDate = null,
+                    status = GoalRow.STATUS_ACTIVE,
+                    sortOrder = 0,
+                    createdAt = 1_759_300_000L,
+                    updatedAt = 1_759_307_400L,
+                ),
+            ),
+        )
+        repo.upsertGoalPeriods(
+            listOf(
+                GoalPeriodRow(
+                    goalId = "goal-sleep-1",
+                    periodStart = "2026-09-28",
+                    periodEnd = "2026-10-04",
+                    value = 5.0,
+                    met = true,
+                    updatedAt = 1_759_307_400L,
+                ),
+            ),
+        )
+        repo.upsertGoalEvents(
+            listOf(
+                GoalEventRow(
+                    id = "goal-evt-1",
+                    goalId = "goal-sleep-1",
+                    type = GoalEventRow.TYPE_REACHED,
+                    at = 1_759_307_400L,
+                    metaJson = """{"streak":2}""",
+                ),
+            ),
+        )
+        repo.upsertAchievements(
+            listOf(
+                AchievementRow(
+                    id = "steps_day_10k",
+                    tier = AchievementRow.TIER_BLUE,
+                    unlockedAt = 1_759_307_400L,
+                    progress = 1.0,
+                    bestValue = 12_450.0,
+                    notified = true,
+                    updatedAt = 1_759_307_400L,
+                ),
+            ),
+        )
     }
 
     @Test
@@ -78,7 +176,7 @@ class BackupRoundTripTest {
         val repo = WhoopRepository(WhoopDatabase.get(ctx))
         populate(repo)
         val before = dump(WhoopDatabase.get(ctx))
-        for (t in listOf("dailyMetric", "metricSeries", "appleDaily", "workout", "hrSample")) {
+        for (t in listOf("dailyMetric", "metricSeries", "appleDaily", "workout", "hrSample", "foodEntry", "foodDay", "goal", "goalPeriod", "goalEvent", "achievement")) {
             assertTrue("$t was not populated by the test", before[t].orEmpty().isNotEmpty())
         }
 

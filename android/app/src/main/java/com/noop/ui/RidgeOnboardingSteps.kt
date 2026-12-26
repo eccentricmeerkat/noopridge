@@ -1,5 +1,15 @@
 package com.noop.ui
 
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.material.icons.filled.Watch
+import androidx.compose.material.icons.filled.Route
+import androidx.compose.material.icons.filled.Restaurant
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.Grain
+import androidx.compose.material.icons.filled.FitnessCenter
+import androidx.compose.foundation.layout.widthIn
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
 import android.content.BroadcastReceiver
@@ -31,11 +41,13 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.HealthAndSafety
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.TouchApp
-import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -52,6 +64,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
@@ -62,6 +75,8 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -215,11 +230,12 @@ private val SYNTHESIS_WORDS = listOf(
 
 /** The example Effort target the plan step shows. Labelled "for example"; not the user's number. */
 private const val EXAMPLE_EFFORT_TARGET = 38
+private const val EXAMPLE_SLEEP_GOAL = "8.1h"
 
 @Composable
 internal fun RidgeSynthesisStep(index: Int, total: Int, onBack: () -> Unit, onNext: () -> Unit) {
     RidgeStep(
-        index, total, R.string.onb_ridge_label_plan, R.string.onb_ridge_plan_title, R.string.onb_ridge_plan_sub,
+        index, total, R.string.onb_ridge_label_plan, R.string.onb_ridge_plan_title, R.string.onb_plan_sub_v2,
         cta = stringResource(R.string.onboarding_cta_continue), onCta = onNext, onBack = onBack,
     ) {
         NoopCard(padding = 18.dp) {
@@ -252,8 +268,17 @@ internal fun RidgeSynthesisStep(index: Int, total: Int, onBack: () -> Unit, onNe
                     Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = Ridge.brand, modifier = Modifier.size(18.dp))
                     Text(stringResource(R.string.onb_ridge_plan_example), style = STEP_ROW_TITLE, color = Ridge.ink)
                 }
+                val effort = EXAMPLE_EFFORT_TARGET.toString()
+                val sleep = EXAMPLE_SLEEP_GOAL
+                val line = stringResource(R.string.onb_plan_example_v2, effort, sleep)
                 Text(
-                    stringResource(R.string.today_plan_effort_under, EXAMPLE_EFFORT_TARGET.toString()),
+                    buildAnnotatedString {
+                        append(line)
+                        listOf(effort to Ridge.stateModerate, sleep to Ridge.brand).forEach { (word, colour) ->
+                            val at = line.indexOf(word)
+                            if (at >= 0) addStyle(SpanStyle(color = colour, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold), at, at + word.length)
+                        }
+                    },
                     style = RidgeType.body, color = Ridge.inkMuted,
                 )
                 RidgeRowDivider()
@@ -415,22 +440,204 @@ internal fun RidgeStrapStep(
         action?.let { (label, run) ->
             RidgeButton(text = label, onClick = run, kind = RidgeButtonKind.Secondary, modifier = Modifier.fillMaxWidth())
         }
-        NoopCard(padding = 18.dp) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(R.string.onboarding_wear_snug, R.string.onboarding_wear_nearby, R.string.onboarding_wear_charge).forEach {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = Ridge.brand, modifier = Modifier.size(16.dp).padding(top = 2.dp))
-                        Text(stringResource(it), style = RidgeType.bodySm, color = Ridge.inkMuted)
-                    }
-                }
-            }
-        }
         StepFootnote(stringResource(R.string.onboarding_bluetooth_local_body))
         if (!live.bonded) StepFootnote(stringResource(R.string.l10n_onboarding_screen_no_whoop_you_can_still_continue_ec58d88d))
     }
 }
 
-// MARK: 11 · Meet your coach (named Coach until R10a)
+// MARK: 8 · Bring your history (R2-S2-06, Onboarding.dc.html)
+
+/** Every source the history step offers, in the board's order; [main] ones sit in the first card. */
+internal enum class HistorySource(
+    @StringRes val title: Int,
+    @StringRes val subtitle: Int,
+    val icon: ImageVector,
+    @StringRes val action: Int = R.string.onb_hist_import,
+    val main: Boolean = false,
+    /** The source's own app icon, from the board; the others draw [icon] on a tinted square. */
+    @androidx.annotation.DrawableRes val art: Int? = null,
+    /** A product name, the same in every language; [title] is unused when this is set. */
+    val brand: String? = null,
+) {
+    WHOOP(0, R.string.onb_hist_whoop_d, Icons.Filled.History, main = true, brand = "WHOOP"),
+    RIDGE(0, R.string.restore_ridge_d, Icons.Filled.CloudUpload, R.string.onb_hist_restore, main = true, art = R.drawable.ic_launcher_orb_foreground, brand = "Ridge"),
+    NOOP(0, R.string.onb_hist_noop_d, Icons.Filled.CloudUpload, R.string.onb_hist_restore, main = true, art = R.drawable.ridge_src_noop, brand = "Noop"),
+    HEALTH_CONNECT(0, R.string.onb_hist_hc_d, Icons.Filled.HealthAndSafety, R.string.onb_hist_connect, main = true, art = R.drawable.ridge_src_health_connect, brand = "Google Health Connect"),
+    OPENSTRAP(0, R.string.onb_hist_openstrap_d, Icons.Filled.History, art = R.drawable.ridge_src_openstrap, brand = "OpenStrap"),
+    APPLE(R.string.onb_hist_apple_t, R.string.onb_hist_apple_d, Icons.Filled.Favorite),
+    NUTRITION(R.string.onb_hist_nutri_t, R.string.onb_hist_nutri_d, Icons.Filled.Restaurant),
+    OURA(0, R.string.onb_hist_oura_d, Icons.Filled.RadioButtonUnchecked, brand = "Oura"),
+    FITBIT(0, R.string.onb_hist_fitbit_d, Icons.Filled.Grain, brand = "Fitbit"),
+    GARMIN(0, R.string.onb_hist_garmin_d, Icons.Filled.Watch, brand = "Garmin"),
+    MI_BAND(0, R.string.onb_hist_mi_d, Icons.Filled.Watch, brand = "Mi Band"),
+    HEVY(0, R.string.onb_hist_hevy_d, Icons.Filled.FitnessCenter, brand = "Hevy"),
+    LIFTOSAUR(0, R.string.onb_hist_lift_d, Icons.Filled.FitnessCenter, brand = "Liftosaur"),
+    ACTIVITY_FILES(R.string.onb_hist_gpx_t, R.string.onb_hist_gpx_d, Icons.Filled.Route),
+}
+
+private fun HistorySource.accent(): Color = when (this) {
+    HistorySource.WHOOP -> Ridge.brand
+    HistorySource.RIDGE, HistorySource.NOOP -> Ridge.stateGood
+    HistorySource.HEALTH_CONNECT, HistorySource.GARMIN, HistorySource.HEVY -> Ridge.effort
+    HistorySource.APPLE -> Ridge.dataHeart
+    HistorySource.OPENSTRAP -> Ridge.dataHrv
+    HistorySource.NUTRITION -> Ridge.dataEnergy
+    HistorySource.OURA -> Ridge.dataHrv
+    HistorySource.FITBIT, HistorySource.ACTIVITY_FILES -> Ridge.dataBreath
+    HistorySource.MI_BAND, HistorySource.LIFTOSAUR -> Ridge.charge
+}
+
+/** [working] is the source being read now, [done] those already brought in this run. */
+@Composable
+internal fun RidgeBringHistoryStep(
+    index: Int,
+    total: Int,
+    busy: Boolean,
+    statusText: String?,
+    healthConnectAvailable: Boolean,
+    working: HistorySource?,
+    done: Set<HistorySource>,
+    onTap: (HistorySource) -> Unit,
+    onBack: () -> Unit,
+    onNext: () -> Unit,
+    onSkip: (() -> Unit)?,
+) {
+    RidgeStep(
+        index = index,
+        total = total,
+        label = R.string.onb_ridge_label_history,
+        title = R.string.l10n_onboarding_screen_bring_your_history_5b8775c9,
+        sub = R.string.onb_hist_sub,
+        cta = stringResource(R.string.onboarding_cta_continue),
+        onCta = onNext,
+        onBack = onBack,
+        onSkip = onSkip,
+    ) {
+        if (!statusText.isNullOrBlank()) {
+            NoopCard(padding = 14.dp) {
+                Text(statusText, style = RidgeType.bodySm, color = Ridge.ink)
+            }
+        }
+        listOf(true to R.string.onb_hist_main, false to R.string.onb_hist_other).forEach { (main, heading) ->
+            RidgeEyebrow(stringResource(heading))
+            NoopCard(padding = 16.dp) {
+                Column {
+                    HistorySource.entries.filter { it.main == main }.forEachIndexed { i, source ->
+                        if (i > 0) RidgeRowDivider()
+                        val missing = source == HistorySource.HEALTH_CONNECT && !healthConnectAvailable
+                        HistorySourceItemRow(
+                            source,
+                            subtitle = stringResource(if (missing) R.string.onb_hist_hc_missing else source.subtitle),
+                            enabled = !busy && !missing,
+                            working = working == source && busy,
+                            done = source in done,
+                            onTap = { onTap(source) },
+                        )
+                    }
+                }
+            }
+        }
+        StepFootnote(stringResource(R.string.onb_hist_foot))
+    }
+}
+
+/** Forks of Noop whose backups the Noop row names, each in its own colour. Product names, so not translated. */
+private val FORK_NAMES = listOf("Forge" to Ridge.dataEnergy, "Aura" to Ridge.effort)
+
+/** [line] followed by the sentence naming [FORK_NAMES]. */
+@Composable
+private fun withForkNames(line: String): AnnotatedString {
+    val text = "$line " + stringResource(R.string.onb_hist_noop_forks, FORK_NAMES[0].first, FORK_NAMES[1].first)
+    return buildAnnotatedString {
+        append(text)
+        FORK_NAMES.forEach { (name, colour) ->
+            val at = text.lastIndexOf(name)
+            if (at >= 0) addStyle(SpanStyle(color = colour, fontWeight = FontWeight.Bold), at, at + name.length)
+        }
+    }
+}
+
+@Composable
+private fun HistorySourceItemRow(
+    source: HistorySource,
+    subtitle: String,
+    enabled: Boolean,
+    working: Boolean,
+    done: Boolean,
+    onTap: () -> Unit,
+) {
+    val accent = source.accent()
+    // The board outlines the main sources' buttons in lime; the others stay neutral until something happens.
+    val outline = if (source.main) OpenSourceLime else Ridge.brand
+    val idleOutline = if (source.main) OpenSourceLime else Ridge.inkSubtle.copy(alpha = 0.45f)
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        if (source.art == RIDGE_APP_ICON_ART) {
+            RidgeAppIconArt(44.dp, 12.dp)
+        } else if (source.art != null) {
+            // The Health Connect mark is drawn for a white ground.
+            androidx.compose.foundation.Image(
+                androidx.compose.ui.res.painterResource(source.art), contentDescription = null,
+                modifier = Modifier.size(44.dp).clip(RoundedCornerShape(12.dp))
+                    .background(if (source == HistorySource.HEALTH_CONNECT) Ridge.ink else Color.Transparent),
+            )
+        } else if (source == HistorySource.WHOOP) {
+            // A plain ring on black, the Hub tab's circle; no WHOOP mark (AGENTS.md).
+            Box(Modifier.size(44.dp).background(Color.Black, RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(22.dp).border(2.dp, Color.White, androidx.compose.foundation.shape.CircleShape))
+            }
+        } else Box(
+            modifier = Modifier
+                .size(44.dp)
+                .background(accent.copy(alpha = 0.14f), RoundedCornerShape(12.dp))
+                .border(1.dp, accent.copy(alpha = 0.25f), RoundedCornerShape(12.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(source.icon, contentDescription = null, tint = accent, modifier = Modifier.size(22.dp))
+        }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(source.brand ?: stringResource(source.title), style = STEP_ROW_TITLE, color = Ridge.ink)
+            Text(
+                if (source == HistorySource.NOOP) withForkNames(subtitle) else AnnotatedString(subtitle),
+                style = RidgeType.bodySm, color = Ridge.inkMuted,
+            )
+        }
+        val pill = RoundedCornerShape(Ridge.radiusPill)
+        Row(
+            modifier = Modifier
+                .widthIn(min = 84.dp)
+                .background(if (done) outline.copy(alpha = 0.14f) else Color.Transparent, pill)
+                .border(1.dp, if (done || working) outline else if (enabled) idleOutline else Ridge.glassStroke, pill)
+                .clickable(enabled = enabled && !done, role = Role.Button, onClick = onTap)
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (working) CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = Ridge.brand)
+            Text(
+                stringResource(
+                    when {
+                        working -> R.string.onb_hist_working
+                        done -> R.string.onb_hist_imported
+                        else -> source.action
+                    },
+                ),
+                style = RidgeType.bodySm.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold),
+                color = when {
+                    done -> outline
+                    enabled -> Ridge.ink
+                    else -> Ridge.inkSubtle
+                },
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+// MARK: 10 · Meet Sage
 
 @Composable
 internal fun RidgeCoachStep(index: Int, total: Int, onBack: () -> Unit, onNext: () -> Unit, onSkip: (() -> Unit)?) {
@@ -439,21 +646,20 @@ internal fun RidgeCoachStep(index: Int, total: Int, onBack: () -> Unit, onNext: 
         cta = stringResource(R.string.onboarding_cta_continue), onCta = onNext, onBack = onBack, onSkip = onSkip,
     ) {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            Box(
-                Modifier.size(96.dp).background(Ridge.brand.copy(alpha = 0.12f), RoundedCornerShape(48.dp)),
-                contentAlignment = Alignment.Center,
-            ) { Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = Ridge.brand, modifier = Modifier.size(44.dp)) }
+            androidx.compose.foundation.Image(
+                androidx.compose.ui.res.painterResource(R.drawable.ridge_sage), contentDescription = null, modifier = Modifier.size(120.dp),
+            )
         }
         NoopCard(padding = 18.dp) {
             Column {
-                RidgeInfoRow(Icons.Filled.Key, stringResource(R.string.onb_ridge_coach_key_t), stringResource(R.string.onb_ridge_coach_key_d))
+                RidgeInfoRow(Icons.Filled.AutoAwesome, stringResource(R.string.onb_sage_what_t), stringResource(R.string.onb_sage_what_d))
                 RidgeRowDivider()
-                RidgeInfoRow(Icons.Filled.UploadFile, stringResource(R.string.onb_ridge_coach_sent_t), stringResource(R.string.onb_ridge_coach_sent_d))
+                RidgeInfoRow(Icons.Filled.Key, stringResource(R.string.onb_sage_key_t), stringResource(R.string.onb_sage_key_d))
                 RidgeRowDivider()
-                RidgeInfoRow(Icons.Filled.PowerSettingsNew, stringResource(R.string.onb_ridge_coach_off_t), stringResource(R.string.onb_ridge_coach_off_d))
+                RidgeInfoRow(Icons.Filled.Shield, stringResource(R.string.onb_ridge_coach_sent_t), stringResource(R.string.onb_ridge_coach_sent_d))
             }
         }
-        StepFootnote(stringResource(R.string.onb_ridge_coach_foot))
+        StepFootnote(stringResource(R.string.onb_sage_foot))
     }
 }
 
@@ -466,6 +672,7 @@ internal val FIRST_NIGHTS_UNLOCKS = listOf(
     Triple(R.string.onb_ridge_cal_n4_when, R.string.onb_ridge_cal_n4_t, R.string.onb_ridge_cal_n4_d),
     Triple(R.string.onb_ridge_cal_n14_when, R.string.onb_ridge_cal_n14_t, R.string.onb_ridge_cal_n14_d),
     Triple(R.string.onb_ridge_cal_w4_when, R.string.onb_ridge_cal_w4_t, R.string.onb_ridge_cal_w4_d),
+    Triple(R.string.onb_cal_vo2_when, R.string.onb_cal_vo2_t, R.string.onb_cal_vo2_d),
 )
 
 @Composable
@@ -516,7 +723,7 @@ internal fun RidgeDateOfBirthRow(profile: ProfileStore, onChanged: () -> Unit) {
     val dob = java.time.Instant.ofEpochMilli(profile.dateOfBirthMillis).atZone(zone).toLocalDate()
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(stringResource(R.string.onb_ridge_dob), style = NoopType.subhead, color = Palette.textPrimary)
+            Text(stringResource(R.string.onb_ridge_dob), style = RidgeType.body, color = Ridge.ink)
             Text(
                 if (profile.dateOfBirthExact) {
                     dob.format(java.time.format.DateTimeFormatter.ofLocalizedDate(java.time.format.FormatStyle.MEDIUM))

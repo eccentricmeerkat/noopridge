@@ -68,7 +68,7 @@ import com.noop.ui.ridge.RidgeRowDivider
 // about you, notifications, coach and first-nights steps (R8b). Terms comes before every step that asks for
 // Bluetooth or notifications (D-09). The step is saved as it changes, so an interrupted run resumes where it was.
 
-/** The Ridge first-run order. Terms precedes every permission step (D-09). */
+/** The Ridge 2.0 first-run order (11 steps matching `Welcome.dc.html`, `Intro.dc.html` `2 of 11`, and `Onboarding.dc.html`). Terms precedes every strap/import step (D-09). */
 internal val RIDGE_ONBOARDING_PAGES: List<OnboardingPage> = listOf(
     OnboardingPage.RidgeWelcome,
     OnboardingPage.RidgeIntro,
@@ -79,7 +79,6 @@ internal val RIDGE_ONBOARDING_PAGES: List<OnboardingPage> = listOf(
     OnboardingPage.RidgeStrap,
     OnboardingPage.Import,
     OnboardingPage.Profile,
-    OnboardingPage.Notifications,
     OnboardingPage.RidgeCoach,
     OnboardingPage.RidgeFirstNights,
 )
@@ -128,6 +127,9 @@ internal const val RIDGE_BRAND = "Noop Ridge"
 
 /** The saved step (resume after interruption, H-01). */
 internal const val KEY_RIDGE_ONBOARDING_PAGE = "ridge.onboarding.page"
+
+/** The history row whose backup restore restarted the app, so the step it returns to marks it imported. */
+internal const val KEY_RIDGE_ONBOARDING_RESTORED = "ridge.onboarding.restored"
 
 // MARK: - Shell
 

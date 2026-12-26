@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -48,7 +50,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
+import com.noop.ui.haptic.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.noop.R
@@ -91,7 +93,6 @@ internal enum class HubSection(
     @StringRes val titleRes: Int,
     @StringRes val eyebrowRes: Int = R.string.nav_hub,
 ) {
-    BREATHE("breathe", R.string.hub_breathe_title),
     BODY_MORE("body_more", R.string.hub_body_more_title, R.string.more_group_body),
     BODY_MONITOR("body_monitor", R.string.hub_body_monitor_title, R.string.more_group_body),
     YOUR_DATA("your_data", R.string.hub_your_data_title),
@@ -122,13 +123,23 @@ internal data class HubRow(
     val icon: ImageVector? = null,
     val iconTint: Color = Ridge.inkMuted,
     val subtitle: String? = null,
+    val isNew: Boolean = false,
 )
+
+private val HubMindfulnessColor = RidgeShade.c5FE6C3
 
 internal data class HubGroup(@StringRes val headerRes: Int, val rows: List<HubRow>)
 
-/** The Hub's groups (`More.dc.html`), each row with the board's icon and hue. [devicesSub] names the connected
- *  strap on the Devices row (\"WHOOP 4.0\"); null leaves the row's static \"Straps and sensors\" subtitle. */
-internal fun ridgeHubGroups(devicesSub: String? = null): List<HubGroup> = listOf(
+/**
+ * Hub 2.0 groups (`Hub2.dc.html`, R2-S3-02): Insights, Body, Data, App.
+ * - Insights adds Where you stand (`Peers`).
+ * - Body adds Food, Mind, Muscle map; Breathe moves under Mind; More (`BodyMore`) adds Cycle.
+ * - App adds Profile (moved from top tiles) and About Noop Ridge as the last row (D2-05).
+ */
+internal fun ridgeHubGroups(
+    devicesSub: String? = null,
+    profileSub: String? = null,
+): List<HubGroup> = listOf(
     HubGroup(
         R.string.more_group_insights,
         listOf(
@@ -144,11 +155,27 @@ internal fun ridgeHubGroups(devicesSub: String? = null): List<HubGroup> = listOf
                 R.string.nav_insights, R.string.hub_insights_sub, HubTarget.Screen(Destination.Explore),
                 RidgeIcons.bars, Ridge.effort,
             ),
+            HubRow(
+                R.string.hub_peers_title, R.string.hub_peers_sub, HubTarget.Screen(Destination.Peers),
+                RidgeIcons.peers, Ridge.charge, isNew = true,
+            ),
         ),
     ),
     HubGroup(
         R.string.more_group_body,
         listOf(
+            HubRow(
+                R.string.hub_food_title, R.string.hub_food_sub, HubTarget.Screen(Destination.Food),
+                RidgeIcons.forkKnife, Ridge.dataEnergy, isNew = true,
+            ),
+            HubRow(
+                R.string.hub_mind_title, R.string.hub_mind_sub, HubTarget.Screen(Destination.Mind),
+                RidgeIcons.mind, HubMindfulnessColor, isNew = true,
+            ),
+            HubRow(
+                R.string.hub_muscle_map_title, R.string.hub_muscle_map_sub, HubTarget.Screen(Destination.MuscleMap),
+                RidgeIcons.muscleMap, Ridge.stateLow, isNew = true,
+            ),
             HubRow(
                 R.string.nav_live, R.string.hub_live_sub, HubTarget.Screen(Destination.Live),
                 RidgeIcons.pulse, Ridge.dataHeart,
@@ -156,10 +183,6 @@ internal fun ridgeHubGroups(devicesSub: String? = null): List<HubGroup> = listOf
             HubRow(
                 R.string.nav_workouts, R.string.hub_workouts_sub, HubTarget.Screen(Destination.Workouts),
                 RidgeIcons.dumbbell, Ridge.effort,
-            ),
-            HubRow(
-                R.string.hub_breathe_title, R.string.hub_breathe_sub, HubTarget.Section(HubSection.BREATHE),
-                RidgeIcons.wind, Ridge.dataBreath,
             ),
             // BodyMonitor.dc.html: Stress moves behind Body monitor (Stress and vital signs).
             HubRow(
@@ -189,6 +212,10 @@ internal fun ridgeHubGroups(devicesSub: String? = null): List<HubGroup> = listOf
         R.string.more_group_app,
         listOf(
             HubRow(
+                R.string.hub_tile_profile, R.string.hub_profile_sub, HubTarget.Screen(Destination.Profile),
+                RidgeIcons.person, subtitle = profileSub,
+            ),
+            HubRow(
                 R.string.nav_settings, R.string.hub_settings_sub, HubTarget.Screen(Destination.Settings),
                 RidgeIcons.sliders,
             ),
@@ -201,12 +228,16 @@ internal fun ridgeHubGroups(devicesSub: String? = null): List<HubGroup> = listOf
                 HubTarget.Screen(Destination.Notifications), RidgeIcons.bell,
             ),
             HubRow(
-                R.string.hub_scoring_title, R.string.hub_scoring_sub, HubTarget.Sheet(HubSheet.SCORING_GUIDE),
+                R.string.ridge_metrics_title, R.string.ridge_metrics_sub, HubTarget.Screen(Destination.RidgeMetrics),
                 RidgeIcons.chartAxis,
             ),
             HubRow(
                 R.string.hub_about_title, R.string.hub_about_sub, HubTarget.Screen(Destination.About),
                 RidgeIcons.info,
+            ),
+            HubRow(
+                R.string.hub_about_ridge_title, R.string.hub_about_ridge_sub, HubTarget.Screen(Destination.AboutRidge),
+                RidgeIcons.ridge,
             ),
         ),
     ),
@@ -224,6 +255,7 @@ internal fun hubSection(
     hydrationSub: String? = null,
     stressSub: String? = null,
     vitalsSub: String? = null,
+    cycleSub: String? = null,
 ): List<HubGroup> = when (section) {
     HubSection.BODY_MONITOR -> listOf(
         HubGroup(
@@ -234,16 +266,7 @@ internal fun hubSection(
             ),
         ),
     )
-    HubSection.BREATHE -> listOf(
-        HubGroup(
-            R.string.hub_breathe_title,
-            listOf(
-                HubRow(R.string.nav_breathe, null, HubTarget.Screen(Destination.Breathe)),
-                HubRow(R.string.nav_intervals, null, HubTarget.Screen(Destination.Intervals)),
-            ),
-        ),
-    )
-    // BodyMore.dc.html: one "Body tools" card, each row carrying the board's icon, hue and one-line subtitle.
+    // BodyMore.dc.html: one "Body tools" card with Lab book, Hydration, Cycle awareness, and Rhythm.
     HubSection.BODY_MORE -> listOf(
         HubGroup(
             R.string.hub_body_tools,
@@ -258,8 +281,17 @@ internal fun hubSection(
                     subtitle = hydrationSub,
                 ),
                 HubRow(
+                    R.string.hub_cycle_title, R.string.hub_cycle_off, HubTarget.Screen(Destination.Cycle),
+                    RidgeIcons.cycle, Ridge.dataHrv,
+                    subtitle = cycleSub,
+                ),
+                HubRow(
                     R.string.nav_rhythm, R.string.hub_rhythm_sub, HubTarget.Screen(Destination.Rhythm),
                     RidgeIcons.pulse, Ridge.dataHrv,
+                ),
+                HubRow(
+                    R.string.l10n_intervals_screen_interval_timer_1d703deb, R.string.hub_interval_sub,
+                    HubTarget.Screen(Destination.Intervals), RidgeIcons.stopwatch, Ridge.effort,
                 ),
             ),
         ),
@@ -306,12 +338,16 @@ internal fun hubSection(
     )
 }
 
-/** Every v10 screen the Hub reaches, directly or through a sub-list, plus the tiles' Settings, Coach and Devices. */
+/** Every screen the Hub reaches, directly or through a sub-list, plus the top tiles (Goals, Coach, Devices). */
 internal fun hubReachable(): Set<Destination> {
     val rows = ridgeHubGroups().flatMap { it.rows } + HubSection.entries.flatMap { s -> hubSection(s).flatMap { it.rows } }
-    // Compare and Intelligence are modes of the Insights page (R7b), reached from Explore's header.
+    // Compare and Intelligence are modes of Insights (R7b); Breathe & Intervals move under Mind (S5).
     return rows.mapNotNull { (it.target as? HubTarget.Screen)?.dest }.toSet() +
-        setOf(Destination.Settings, Destination.Coach, Destination.Devices, Destination.Compare, Destination.Intelligence)
+        setOf(
+            Destination.Goals, Destination.Coach, Destination.Devices,
+            Destination.Settings, Destination.Compare, Destination.Intelligence,
+            Destination.Breathe, Destination.Intervals,
+        )
 }
 
 /**
@@ -324,13 +360,16 @@ internal fun RidgeHubScreen(
     onNavigate: (String) -> Unit,
     unreadCount: Int = 0,
     onOpenNotifications: () -> Unit = {},
+    goalsSummary: String? = null,
 ) {
+    val listState = rememberLazyListState()
     val live by vm.live.collectAsStateWithLifecycle()
     val context = LocalContext.current
     // An alarm is set when either the phone's guaranteed wake or the strap's buzz is on (the Alarms page's two switches).
     val strapAlarm by vm.smartAlarmEnabled.collectAsStateWithLifecycle()
     val alarmActive = strapAlarm || remember { com.noop.alarm.SmartAlarmStore.from(context).enabled }
     val firstName = remember { ProfileStore.from(context).firstName }
+    val profileSub = if (firstName.isNotBlank()) stringResource(R.string.hub_profile_sub_named, firstName.trim()) else null
     // B2-5: the Devices row names the connected strap (\"WHOOP 4.0\" / \"WHOOP 5.0 / MG\") instead of the static
     // \"Straps and sensors\". The saved last-bonded model is the canonical answer; before a first bond the live 5/MG
     // flag disambiguates. Only while connected — otherwise the row falls back to the static subtitle.
@@ -338,9 +377,49 @@ internal fun RidgeHubScreen(
         NoopPrefs.lastDevice(context)?.second?.displayName
             ?: if (live.whoop5Detected) WhoopModel.WHOOP5_MG.displayName else WhoopModel.WHOOP4.displayName
     } else null
+    val pct = if (live.connected) live.batteryPct?.roundToInt() else null
+    val lowBattery = com.noop.notif.BatteryAlertPolicy.isLow(pct, live.connected, live.charging)
+    val orbState = when {
+        !live.connected -> StrapOrbState.DISCONNECTED
+        live.charging == true -> StrapOrbState.CHARGING
+        pct != null -> StrapOrbState.LEVEL
+        else -> StrapOrbState.UNKNOWN
+    }
+    RidgeHubContent(
+        listState = listState,
+        unreadCount = unreadCount,
+        alarmActive = alarmActive,
+        goalsSummary = goalsSummary,
+        batteryPct = pct,
+        connected = live.connected,
+        lowBattery = lowBattery,
+        orbState = orbState,
+        devicesSub = devicesSub,
+        profileSub = profileSub,
+        onNavigate = onNavigate,
+        onOpenNotifications = onOpenNotifications,
+    )
+}
+
+@Composable
+internal fun RidgeHubContent(
+    listState: LazyListState = rememberLazyListState(),
+    unreadCount: Int = 0,
+    alarmActive: Boolean = false,
+    goalsSummary: String? = null,
+    batteryPct: Int? = null,
+    connected: Boolean = false,
+    lowBattery: Boolean = false,
+    orbState: StrapOrbState = StrapOrbState.DISCONNECTED,
+    devicesSub: String? = null,
+    profileSub: String? = null,
+    onNavigate: (String) -> Unit = {},
+    onOpenNotifications: () -> Unit = {},
+) {
     HubScaffold(
-        eyebrow = stringResource(R.string.hub_eyebrow),
+        eyebrow = stringResource(R.string.rs12p1_hub_eyebrow),
         title = stringResource(R.string.nav_hub),
+        listState = listState,
         actions = {
             RidgeGlassOrb(
                 icon = R.drawable.ic_ridge_tower,
@@ -361,49 +440,51 @@ internal fun RidgeHubScreen(
         },
     ) {
         item {
-            // B4: three equal tiles, one height (at least 118 dp), so label and value sit on one baseline across the row.
+            // Hub 2.0 (`Hub2.dc.html`): three equal top tiles — Goals, AI Coach (Sage), Device.
+            val devColors = hubDeviceTileColors(connected = connected, batteryPct = batteryPct, lowBattery = lowBattery)
             Row(
-                Modifier.fillMaxWidth().height(androidx.compose.foundation.layout.IntrinsicSize.Min),
-                horizontalArrangement = Arrangement.spacedBy(Ridge.space2),
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp, bottom = 2.dp)
+                    .height(androidx.compose.foundation.layout.IntrinsicSize.Min),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 HubTile(
-                    label = stringResource(R.string.hub_tile_profile),
-                    value = firstName.ifBlank { stringResource(R.string.profile_ridge_empty_tile) },
+                    label = stringResource(R.string.hub_tile_goals),
+                    value = goalsSummary?.takeIf { it.isNotBlank() } ?: stringResource(R.string.hub_tile_goals_empty),
                     modifier = Modifier.weight(1f),
-                    icon = { ProfileInitial(firstName) },
-                ) { onNavigate(Destination.Profile.route) }
+                    accentStart = HubGoalsAccentStart,
+                    accentEnd = HubGoalsAccentEnd,
+                    icon = { GoalsTileIcon() },
+                ) { onNavigate(Destination.Goals.route) }
                 // The coach tile only while AI Coach is on (A-01: "AI Coach off → hide Sage").
                 if (BottomBarStyleStore.coachEnabled) {
                     HubTile(
                         label = stringResource(R.string.hub_tile_coach),
                         value = stringResource(R.string.nav_coach),
                         modifier = Modifier.weight(1f),
-                        valueColor = Ridge.brand,
-                        stroke = Ridge.sageTileStroke,
+                        accentStart = HubSageAccent,
+                        accentEnd = HubSageAccent,
                         icon = { SageWizard() },
                     ) { onNavigate(Destination.Coach.route) }
-                }
-                // B3: the shared strap orb at 34 dp; the percentage, or "Offline" with the Bluetooth orb.
-                val pct = if (live.connected) live.batteryPct?.roundToInt() else null
-                val state = when {
-                    !live.connected -> StrapOrbState.DISCONNECTED
-                    live.charging == true -> StrapOrbState.CHARGING
-                    pct != null -> StrapOrbState.LEVEL
-                    else -> StrapOrbState.UNKNOWN
                 }
                 HubTile(
                     label = stringResource(R.string.hub_tile_device),
                     value = when {
-                        !live.connected -> stringResource(R.string.hub_tile_offline)
-                        pct != null -> stringResource(R.string.hub_battery, pct)
+                        !connected -> stringResource(R.string.hub_tile_offline)
+                        lowBattery -> stringResource(R.string.strap_battery_low_label)
+                        batteryPct != null -> stringResource(R.string.hub_battery, batteryPct)
                         else -> "—"
                     },
                     modifier = Modifier.weight(1f),
-                    icon = { StrapBatteryOrb(pct, state, 34.dp) },
+                    accentStart = devColors.first,
+                    accentEnd = devColors.second,
+                    valueColor = if (lowBattery) devColors.first else Ridge.ink,
+                    icon = { StrapBatteryOrb(batteryPct, orbState, 48.dp, lowWarning = lowBattery) },
                 ) { onNavigate(Destination.Devices.route) }
             }
         }
-        hubGroupItems(ridgeHubGroups(devicesSub), onNavigate)
+        hubGroupItems(ridgeHubGroups(devicesSub = devicesSub, profileSub = profileSub), onNavigate)
     }
 }
 
@@ -419,31 +500,61 @@ internal fun hubTitleCase(title: String): String {
     }.joinToString(" ")
 }
 
-/** The Profile tile's avatar (More.dc.html): a 34 dp glass circle with the first name's initial, or a person glyph. */
+private val HubGoalsAccentStart = Ridge.headerIconActive
+private val HubGoalsAccentEnd = Ridge.dataBreath
+private val HubSageAccent = Ridge.strapOrbMediumRing
+
+/** Battery band border/eyebrow colours for the Hub 2.0 Device tile (`Hub2.dc.html`). */
+private fun hubDeviceTileColors(
+    connected: Boolean,
+    batteryPct: Int?,
+    lowBattery: Boolean,
+): Pair<Color, Color> = when {
+    !connected || batteryPct == null -> Ridge.headerIconInactive to Ridge.inkSubtle
+    lowBattery -> Ridge.strapOrbLowRing to Ridge.strapOrbLowLiquid
+    batteryPct >= 70 -> Ridge.strapOrbHighRing to Ridge.strapOrbHighLiquid
+    batteryPct >= 40 -> Ridge.strapOrbMediumRing to Ridge.strapOrbMediumLiquid
+    batteryPct >= 10 -> Ridge.strapOrbLowRing to Ridge.strapOrbLowLiquid
+    else -> Ridge.strapOrbCriticalRing to Ridge.strapOrbCriticalLiquid
+}
+
+/** The Goals top tile's icon (`Hub2.dc.html`): the 48×53 dp Goals icon asset with soft lime glow. */
 @Composable
-private fun ProfileInitial(firstName: String) {
+private fun GoalsTileIcon() {
     Box(
-        Modifier.size(34.dp).clip(CircleShape).background(Ridge.glassFillStrong).border(1.dp, Ridge.glassStroke, CircleShape),
+        Modifier
+            .size(width = 48.dp, height = 53.dp)
+            .drawBehind {
+                drawCircle(
+                    Brush.radialGradient(
+                        0.40f to Ridge.sageGlow,
+                        1f to Color.Transparent,
+                        center = center,
+                        radius = size.maxDimension * 0.72f,
+                    ),
+                    radius = size.maxDimension * 0.72f,
+                )
+            },
         contentAlignment = Alignment.Center,
     ) {
-        val initial = firstName.trim().firstOrNull()?.uppercaseChar()
-        if (initial != null) {
-            Text(initial.toString(), style = RidgeType.titleLg.copy(fontSize = 16.sp, lineHeight = 18.sp), color = Ridge.ink)
-        } else {
-            Icon(Icons.Outlined.Person, contentDescription = null, tint = Ridge.inkMuted, modifier = Modifier.size(18.dp))
-        }
+        androidx.compose.foundation.Image(
+            painter = androidx.compose.ui.res.painterResource(R.drawable.ridge_hub_goals_icon),
+            contentDescription = null,
+            contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+            modifier = Modifier.size(width = 48.dp, height = 53.dp),
+        )
     }
 }
 
-/** Sage's wizard (34 dp) with the prototype's soft lime glow (drop-shadow 0 0 6px rgba(198,247,92,0.4)). */
+/** Sage's wizard (50 dp, `Hub2.dc.html`) with the prototype's soft golden glow. */
 @Composable
 private fun SageWizard() {
     androidx.compose.foundation.Image(
         painterResource(R.drawable.ridge_sage), contentDescription = null,
-        modifier = Modifier.size(34.dp).drawBehind {
+        modifier = Modifier.size(50.dp).drawBehind {
             drawCircle(
-                Brush.radialGradient(0.45f to Ridge.sageGlow, 1f to Color.Transparent, center = center, radius = size.minDimension * 0.75f),
-                radius = size.minDimension * 0.75f,
+                Brush.radialGradient(0.45f to HubSageAccent.copy(alpha = 0.28f), 1f to Color.Transparent, center = center, radius = size.minDimension * 0.72f),
+                radius = size.minDimension * 0.72f,
             )
         },
     )
@@ -479,6 +590,7 @@ private fun monitorVitalsLine(vm: AppViewModel): String {
  */
 @Composable
 internal fun RidgeHubSectionScreen(section: HubSection, vm: AppViewModel, onNavigate: (String) -> Unit) {
+    val listState = rememberLazyListState()
     val context = LocalContext.current
     // BodyMore.dc.html gives the Hydration row a subtitle: today's total ("1,250 ml today"), or the off line while
     // hydration tracking is switched off (its default — it is opt-in). Hydration writes never touch the flows the Hub
@@ -501,6 +613,10 @@ internal fun RidgeHubSectionScreen(section: HubSection, vm: AppViewModel, onNavi
             }
         }
     }
+    val cycleEnabled by vm.cycleTrackingEnabled.collectAsStateWithLifecycle()
+    val cycleSub = if (section == HubSection.BODY_MORE) {
+        stringResource(if (cycleEnabled) R.string.hub_cycle_on else R.string.hub_cycle_off)
+    } else null
     // BodyMonitor.dc.html's two rows each carry a live line: Stress's latest reading, and how many of the latest vitals sit in
     // their range. Both read the same sources as Trends and the old Health grid.
     val days by vm.recentDays.collectAsStateWithLifecycle()
@@ -510,8 +626,9 @@ internal fun RidgeHubSectionScreen(section: HubSection, vm: AppViewModel, onNavi
         eyebrow = stringResource(section.eyebrowRes),
         title = hubTitleCase(stringResource(section.titleRes)),
         backDescription = stringResource(R.string.l10n_onboarding_screen_back_b52b36b7),
+        listState = listState,
     ) {
-        hubGroupItems(hubSection(section, hydrationSub, stressSub, vitalsSub), onNavigate)
+        hubGroupItems(hubSection(section, hydrationSub, stressSub, vitalsSub, cycleSub), onNavigate)
     }
 }
 
@@ -524,6 +641,7 @@ private fun HubScaffold(
     backDescription: String? = null,
     // SQ8b (B1): round controls beside the title, level with its baseline (the prototype's 4 dp bottom offset).
     actions: (@Composable RowScope.() -> Unit)? = null,
+    listState: LazyListState = rememberLazyListState(),
     content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit,
 ) {
     val ctx = LocalContext.current
@@ -534,6 +652,7 @@ private fun HubScaffold(
         title = null,
         topBackground = screenBackdropSlot(showDayCycleBackground, skyBehindCards),
         fullBleedBackground = screenBackdropFullBleed(showDayCycleBackground, skyBehindCards),
+        listState = listState,
     ) {
         item {
             Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(Ridge.space3)) {
@@ -576,6 +695,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.hubGroupItems(
                                 subtitle = r.subtitle ?: r.subtitleRes?.let { stringResource(it) },
                                 icon = r.icon,
                                 iconTint = r.iconTint,
+                                badge = if (r.isNew) stringResource(R.string.hub_badge_new) else null,
                                 onClick = {
                                     when (val t = r.target) {
                                         is HubTarget.Screen -> onNavigate(t.dest.route)
@@ -594,37 +714,56 @@ private fun androidx.compose.foundation.lazy.LazyListScope.hubGroupItems(
 }
 
 /**
- * A Hub tile (SQ8b, B4; More.dc.html): the icon at the top, the eyebrow label and the value at the bottom, so labels and
- * values sit level across the row whatever the icon's height. At least 118 dp tall, 14 dp × 12 dp padding, the whole tile
- * one target. The value is one line of the serif at 20/24; a long name ellipsises, the tile keeps its shape.
+ * A Hub 2.0 hero tile (`Hub2.dc.html`): 154 dp min-height, 22 dp radius, gradient 1 dp accent rim, subtle top-left
+ * radial wash, top-aligned 48–50 dp hero icon, and bottom-aligned coloured eyebrow over a 24 sp Playfair Display value.
  */
 @Composable
 private fun HubTile(
     label: String,
     value: String,
     modifier: Modifier,
+    accentStart: Color,
+    accentEnd: Color = accentStart,
     valueColor: Color = Ridge.ink,
-    stroke: Color? = null,
     icon: @Composable () -> Unit,
     onClick: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(Ridge.radiusMd)
+    val shape = RoundedCornerShape(22.dp)
+    val borderBrush = Brush.linearGradient(
+        colorStops = arrayOf(
+            0f to accentStart,
+            0.45f to accentStart.copy(alpha = 0.50f),
+            1f to accentEnd,
+        ),
+    )
     GlassCard(
-        radius = Ridge.radiusMd,
+        radius = 22.dp,
         modifier = modifier
             .fillMaxHeight()
-            .heightIn(min = 118.dp)
-            .then(if (stroke != null) Modifier.border(1.dp, stroke, shape) else Modifier)
+            .heightIn(min = 154.dp)
+            .clip(shape)
+            .drawBehind {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(accentStart.copy(alpha = 0.08f), Color.Transparent),
+                        center = androidx.compose.ui.geometry.Offset.Zero,
+                        radius = size.width * 0.95f,
+                    ),
+                    radius = size.width * 0.95f,
+                    center = androidx.compose.ui.geometry.Offset.Zero,
+                )
+            }
+            .border(1.dp, borderBrush, shape)
             .clickable(onClick = onClick),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 14.dp),
+        contentPadding = PaddingValues(start = 14.dp, top = 14.dp, end = 12.dp, bottom = 13.dp),
     ) {
         Column(Modifier.fillMaxHeight(), verticalArrangement = Arrangement.SpaceBetween) {
             icon()
-            Column(Modifier.padding(top = Ridge.space2), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                RidgeEyebrow(label)
+            Column(Modifier.padding(top = Ridge.space2), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                RidgeEyebrow(label, color = accentStart)
                 Text(
                     value,
-                    style = RidgeType.titleLg.copy(fontSize = 20.sp, lineHeight = 24.sp, fontFeatureSettings = "lnum"),
+                    style = RidgeType.titleLg.copy(fontSize = 24.sp, lineHeight = 28.sp, fontFeatureSettings = "lnum"),
                     color = valueColor,
                     maxLines = 1,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,

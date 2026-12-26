@@ -1,5 +1,6 @@
 package com.noop.ui
 
+import com.noop.data.AppleDaily
 import com.noop.data.DailyMetric
 import com.noop.metrics.V10MetricInputs
 import com.noop.metrics.V10MetricRegistry
@@ -9,6 +10,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.roundToInt
 import java.time.LocalDate
 
 /** R4a: the Ridge Trends model windows and averages registry values, and invents none. */
@@ -21,16 +23,14 @@ class TrendsRidgeModelTest {
     private fun model(
         rows: List<DailyMetric>,
         range: RidgeTrendsRange = RidgeTrendsRange.D14,
-        basalByDay: Map<String, Double> = emptyMap(),
-        activeByDay: Map<String, Double> = emptyMap(),
+        caloriesByDay: Map<String, Double>? = null,
         consistencyByDay: Map<String, Double> = emptyMap(),
         workoutKcalByDay: Map<String, Double> = emptyMap(),
-        restingByDay: Map<String, Double> = emptyMap(),
     ): TrendsRidgeModel {
         val sorted = rows.sortedBy { it.day }
         val registry = V10MetricRegistry(V10MetricInputs(days = sorted, today = today))
-        return buildTrendsRidge(registry, sorted.associateBy { it.day }, today, range, basalByDay, activeByDay, workoutKcalByDay,
-            consistencyByDay, restingKcalByDay = restingByDay)
+        return buildTrendsRidge(registry, sorted.associateBy { it.day }, today, range, caloriesByDay ?: sorted.mapNotNull { d -> d.activeKcalEst?.let { d.day to it } }.toMap(), workoutKcalByDay,
+            consistencyByDay)
     }
 
     @Test
@@ -105,7 +105,7 @@ class TrendsRidgeModelTest {
         assertEquals(14, s.needHours.size)
         for (i in 0 until 14) {
             val d = today.minusDays((13 - i).toLong())
-            assertEquals(registry.value(com.noop.metrics.MetricId.SLEEP_NEED, com.noop.metrics.DayKey(d)).value, s.needHours[i])
+            assertEquals(registry.totalSleepNeedMin(d) / 60.0, s.needHours[i]!!, 1e-9)
         }
         assertTrue(s.axis.hi >= s.needHours.filterNotNull().max())
     }
@@ -158,34 +158,33 @@ class TrendsRidgeModelTest {
 
     // MARK: - B2-2a-3 · Calories
 
-    /** Imported days split base/active; averages exclude today, and the active share is round(active/total). */
+    /** RS-5c: an imported day's total is base + active; with no saved workout the whole bar is base and there is no split. */
     @Test
-    fun caloriesSplitAndAverage() {
-        // 14 days: basal 2000, active 500 on even back-indices and 100 on odd; today (back 0) is split too.
-        val basal = (0 until 14).associate { day(it) to 2000.0 }
-        val active = (0 until 14).associate { day(it) to (if (it % 2 == 0) 500.0 else 100.0) }
+    fun caloriesImportedDayWithoutWorkoutIsAllBase() {
+        val totals = (0 until 14).associate { day(it) to 2000.0 + (if (it % 2 == 0) 500.0 else 100.0) }
         val rows = (0 until 14).map { DailyMetric("d", day(it)) }
-        val c = model(rows, RidgeTrendsRange.D14, basal, active).calories
+        val c = model(rows, RidgeTrendsRange.D14, totals).calories
         assertEquals(13, c.tracked) // today excluded from the average
-        // Full days are back 1..13: six at 500 (even) and seven at 100 (odd) → active mean 3700 / 13.
-        assertEquals(3700.0 / 13, c.activeAvg!!, 1e-9)
         assertEquals(2000.0 + 3700.0 / 13, c.totalAvg!!, 1e-9)
         assertEquals(2500.0, c.todayTotal!!, 1e-9) // 2000 + 500 (back 0 is even)
-        assertEquals(12, c.activeShare!!) // round(3700 / 29700 · 100) = 12
-        assertTrue(c.hasSplit)
+        assertTrue(c.days.filter { it.base != null }.all { it.active == null })
+        assertNull(c.activeAvg)
+        assertNull(c.activeShare)
+        assertTrue(!c.hasSplit)
     }
 
-    /** A strap-only day has no import, so the whole-day estimate is base and there is no split. */
+    /** RS-5c: the orange part is saved workouts, not RS-4c's activity above resting. */
     @Test
-    fun caloriesStrapDayWithStoredRestingSplitsBaseAndActive() {
-        // RS-4c: a strap day whose resting part the engine stored draws resting as base and the rest as active,
-        // whatever workouts were logged.
-        val rows = listOf(DailyMetric("d", day(2), activeKcalEst = 2_700.0))
-        val c = model(rows, RidgeTrendsRange.D14, workoutKcalByDay = mapOf(day(2) to 300.0),
-            restingByDay = mapOf(day(2) to 1_800.0)).calories
+    fun caloriesStrapDayOrangeIsWorkoutsOnly() {
+        val rows = listOf(DailyMetric("d", day(2), activeKcalEst = 2_700.0), DailyMetric("d", day(3), activeKcalEst = 2_400.0))
+        val c = model(rows, RidgeTrendsRange.D14, workoutKcalByDay = mapOf(day(2) to 300.0)).calories
         val d = c.days.single { it.date.toString() == day(2) }
-        assertEquals(1_800.0, d.base!!, 1e-9)
-        assertEquals(900.0, d.active!!, 1e-9)
+        assertEquals(2_400.0, d.base!!, 1e-9)
+        assertEquals(300.0, d.active!!, 1e-9)
+        assertEquals(2_700.0, d.total!!, 1e-9)
+        val noWorkout = c.days.single { it.date.toString() == day(3) }
+        assertEquals(2_400.0, noWorkout.base!!, 1e-9)
+        assertNull(noWorkout.active)
     }
 
     @Test
@@ -201,7 +200,7 @@ class TrendsRidgeModelTest {
         assertTrue(c.days.filter { it.base != null }.all { it.active == null })
     }
 
-    /** A logged workout is the active part of a strap-only day's whole-day estimate (the owner's 20 Nov correction). */
+    /** A saved workout is the orange part of the day's total, capped at the total (the owner's 20 Nov correction). */
     @Test
     fun caloriesStrapDayTakesLoggedWorkoutsAsActive() {
         val rows = (0 until 14).map { DailyMetric("d", day(it), activeKcalEst = 2000.0) }
@@ -220,30 +219,60 @@ class TrendsRidgeModelTest {
         assertTrue(c.hasSplit)
         assertEquals((600.0 + 900.0 + 2000.0) / 13, c.activeAvg!!, 1e-9)
         assertEquals(2000.0, c.totalAvg!!, 1e-9)
+        assertEquals(((600.0 + 900.0 + 2000.0) / 13 / 2000.0 * 100).roundToInt(), c.activeShare)
     }
 
-    /** A day with NO strap estimate keeps the import's own split: workouts are already inside Apple/Health's active energy. */
+    /** RS-5c: a day with no strap estimate takes the import's total, and its saved workouts are the orange part of it. */
     @Test
-    fun caloriesImportedDayIgnoresWorkoutsToAvoidDoubleCounting() {
+    fun caloriesImportedDayTakesWorkoutsWithinItsTotal() {
         val rows = (0 until 14).map { DailyMetric("d", day(it), activeKcalEst = if (it == 2) null else 2000.0) }
-        val basal = mapOf(day(2) to 1500.0)
-        val active = mapOf(day(2) to 400.0)
-        val c = model(rows, RidgeTrendsRange.D14, basal, active, workoutKcalByDay = mapOf(day(2) to 700.0)).calories
+        val totals = rows.associate { it.day to (it.activeKcalEst ?: 1900.0) }
+        val c = model(rows, RidgeTrendsRange.D14, totals, workoutKcalByDay = mapOf(day(2) to 700.0)).calories
         val d = c.days.first { it.date == today.minusDays(2) }
-        assertEquals(1500.0, d.base!!, 1e-9)
-        assertEquals(400.0, d.active!!, 1e-9)
+        assertEquals(1900.0, d.total!!, 1e-9)                // the import's total is unchanged
+        assertEquals(1200.0, d.base!!, 1e-9)
+        assertEquals(700.0, d.active!!, 1e-9)
     }
 
-    /** The strap always wins (owner, 21 Nov): a flat Health Connect basal of 1826 never replaces the strap's own estimate. */
+    /** RS-5c: the axis starts at 1,500, drops to the lowest full day rounded down to 500, and ticks every 500. */
+    @Test
+    fun caloriesAxisStartsAt1500UnlessADayIsLower() {
+        val usual = caloriesAxis(listOf(2_100.0, 2_600.0, null))
+        assertEquals(1_500.0, usual.lo, 1e-9)
+        assertEquals(3_000.0, usual.hi, 1e-9)
+        assertEquals(listOf(1_500.0, 2_000.0, 2_500.0, 3_000.0), usual.ticks)
+        val low = caloriesAxis(listOf(1_320.0, 2_600.0))
+        assertEquals(1_000.0, low.lo, 1e-9)
+        assertEquals(listOf(1_000.0, 1_500.0, 2_000.0, 2_500.0, 3_000.0), low.ticks)
+        assertEquals(1_500.0, caloriesAxis(listOf(1_500.0)).lo, 1e-9) // exactly 1,500 is not lower
+        assertEquals(0.0, caloriesAxis(listOf(120.0)).lo, 1e-9)
+        assertEquals(1_500.0, caloriesAxis(emptyList()).lo, 1e-9)
+        assertEquals(3_500.0, caloriesAxis(listOf(3_210.0)).hi, 1e-9)
+    }
+
+    /** Owner, 16 Dec 2026: today's partial total lowers the axis too, so today's bar always shows. */
+    @Test
+    fun caloriesTodayLowersTheAxisSoItsBarShows() {
+        val rows = (0 until 14).map { DailyMetric("d", day(it), activeKcalEst = if (it == 0) 600.0 else 2_200.0) }
+        val c = model(rows, RidgeTrendsRange.D14).calories
+        assertEquals(500.0, c.axis.lo, 1e-9)
+        assertEquals(2_200.0, c.totalAvg!!, 1e-9) // the averages still leave today out
+    }
+
+    @Test
+    fun kcalTickLabels() {
+        assertEquals("1.5k", kcalTick(1_500.0))
+        assertEquals("2k", kcalTick(2_000.0))
+        assertEquals("0k", kcalTick(0.0))
+    }
+
+    /** The strap always wins (owner, 21 Nov): a flat Health Connect total never replaces the strap's own estimate. */
     @Test
     fun caloriesStrapWinsOverAnImportOnTheSameDay() {
-        val rows = (0 until 14).map { DailyMetric("d", day(it), activeKcalEst = 2300.0 + it) }
-        val basal = (0 until 14).associate { day(it) to 1826.0 }
-        val active = (0 until 14).associate { day(it) to 246.0 }
-        val c = model(rows, RidgeTrendsRange.D14, basal, active).calories
-        val d = c.days.first { it.date == today.minusDays(3) }
-        assertEquals(2303.0, d.total!!, 1e-9)
-        assertNull(d.active)
-        assertTrue(c.days.filter { it.base != null }.map { it.total }.distinct().size > 1) // not one flat value
+        val strap = (0 until 14).associate { day(it) to 2300.0 + it }
+        val imports = (0 until 14).map { AppleDaily("health-connect", day(it), activeKcal = 246.0, basalKcal = 1826.0) }
+        val rows = (0 until 14).map { DailyMetric("d", day(it)) }
+        val c = model(rows, RidgeTrendsRange.D14, CalorieMetrics.totalByDay(strap, imports)).calories
+        assertEquals(2303.0, c.days.first { it.date == today.minusDays(3) }.total!!, 1e-9)
     }
 }

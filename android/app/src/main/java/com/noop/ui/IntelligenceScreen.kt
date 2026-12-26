@@ -40,10 +40,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.noop.analytics.Baselines
 import com.noop.analytics.RecoveryForecast
 import com.noop.analytics.RecoveryForecaster
 import com.noop.data.DailyMetric
+import com.noop.metrics.MetricsV2
+import com.noop.metrics.V2Change
 import java.time.LocalDate
+import java.time.LocalTime
 import java.util.Calendar
 import kotlin.math.roundToInt
 
@@ -77,29 +81,62 @@ fun IntelligenceScreen(vm: AppViewModel, ridgeHeader: (@Composable () -> Unit)? 
     }
 
     // Effort display scale (#268) — routes every Effort value/label on this screen. Display-only.
-    val effortScale = UnitPrefs.effortScale(LocalContext.current)
+    val context = LocalContext.current
+    val effortScale = UnitPrefs.effortScale(context)
 
     // Newest first for the per-day list (macOS ForEach renders most-recent at top).
     val ordered = remember(days) { days.reversed() }
 
     // Evening forecast of tomorrow-morning Charge from tonight's known levers. `days` is
-    // already OLDEST→NEWEST (what the forecaster wants); today's Effort is the newest day.
-    // null (and the card hidden) until there are enough scored nights to anchor honestly.
+    // already OLDEST→NEWEST (what the forecaster wants); null (and the card hidden) until
+    // there are enough scored nights to anchor honestly.
     // SQ9 S3 (the board's "If I sleep"): the forecast defaults to the typical sleep, as before; a chosen length (null =
     // typical) re-runs the same forecaster with that many hours, so only the user's pick moves the number.
-    val typicalSleepHours = remember(days) {
-        val sleeps = days.mapNotNull { it.totalSleepMin }
-        if (sleeps.isEmpty()) RecoveryForecaster.defaultNeedHours else (sleeps.sum() / sleeps.size) / 60.0
+    // RS-14 #1 (`V2Change.CHARGE_FORECAST_V2`): 14-calendar-day window respecting baseline reset, AR(1) anchor,
+    // real personal Sleep need (`MetricId.SLEEP_NEED`), 14-day typical sleep, and before-18:00 positive Effort cap.
+    val forecastV2On = MetricsV2.on(V2Change.CHARGE_FORECAST_V2)
+    val today = logicalDayNow()
+    val profile = ProfileStore.from(context)
+    val manualSleepNeedMin = profile.sleepNeedOverrideMin.takeIf { it > 0 }
+    val naps = rememberNapMinutesByDay(days)
+    val recoveryBaselineEpochSec = remember(context) {
+        NoopPrefs.of(context).getLong(Baselines.recoveryBaselineEpochKey, 0L)
+    }
+    val personalNeedHours = remember(days, today, profile.knownAge, manualSleepNeedMin, naps, forecastV2On) {
+        if (!forecastV2On) null
+        else planSleepNeedMin(days, today, profile.knownAge, manualSleepNeedMin, naps)?.div(60.0)
+    }
+    val personalNeedNights = remember(days, today, manualSleepNeedMin, forecastV2On) {
+        if (!forecastV2On) 0
+        else RecoveryForecaster.sleepNeedNights(
+            days = days,
+            today = today,
+            hasManualOverride = manualSleepNeedMin != null && MetricsV2.on(V2Change.SLEEP_NEED_OVERRIDE),
+        )
+    }
+    val typicalSleepHours = remember(days, today, forecastV2On, personalNeedHours) {
+        RecoveryForecaster.typicalSleepHours(
+            days = days,
+            today = today,
+            useV2 = forecastV2On,
+            fallbackNeedHours = personalNeedHours,
+        )
     }
     var chosenSleepHours by remember { mutableStateOf<Double?>(null) }
-    val forecast = remember(days, chosenSleepHours, typicalSleepHours) {
-        val charge = days.mapNotNull { it.recovery }
-        val effort = days.mapNotNull { it.strain }
-        RecoveryForecaster.forecast(
-            recentCharge = charge,
-            recentEffort = effort,
-            todayEffort = ordered.firstOrNull()?.strain,
+    val localHour = LocalTime.now().hour
+    val forecast = remember(
+        days, today, chosenSleepHours, typicalSleepHours, personalNeedHours,
+        personalNeedNights, localHour, recoveryBaselineEpochSec, forecastV2On,
+    ) {
+        RecoveryForecaster.forecastForDays(
+            days = days,
+            today = today,
             plannedSleepHours = chosenSleepHours ?: typicalSleepHours,
+            needHours = personalNeedHours,
+            needNights = personalNeedNights,
+            localHour = localHour,
+            recoveryBaselineEpochSec = recoveryBaselineEpochSec,
+            useV2 = forecastV2On,
         )
     }
     val sleepOptions = remember(typicalSleepHours) { sleepScenarioHours(typicalSleepHours) }
@@ -108,7 +145,7 @@ fun IntelligenceScreen(vm: AppViewModel, ridgeHeader: (@Composable () -> Unit)? 
     // state hooks (remember), which can't run inside the LazyListScope content lambda. The
     // filtering is a cheap in-memory predicate; the freeze (#345) was the eager BUILDING of
     // 800+ day cards, which the LazyColumn below now defers to what's on screen.
-    var range by remember { mutableStateOf(IntelRange.Month) }
+    var range by remember { mutableStateOf(IntelRange.Week) }
     val filtered = remember(ordered, range) {
         val n = range.days ?: return@remember ordered
         val cutoff = LocalDate.now().minusDays((n - 1).toLong()).toString()
@@ -120,6 +157,8 @@ fun IntelligenceScreen(vm: AppViewModel, ridgeHeader: (@Composable () -> Unit)? 
     CompositionLocalProvider(LocalGlassCards provides (ridgeHeader != null)) {
     LazyScreenScaffold(
         topBackground = if (ridgeHeader != null) screenBackdropSlot(NoopPrefs.showDayCycleBackground(LocalContext.current), false) else null,
+        topPadding = if (ridgeHeader != null) 20.dp else 28.dp,
+        rowSpacing = if (ridgeHeader != null) Ridge.space4 else Metrics.screenRowSpacing,
 
         title = if (ridgeHeader != null) null else uiString(R.string.l10n_intelligence_screen_intelligence_c698f940),
         subtitle = if (ridgeHeader != null) null else "Charge, effort and rest - scored with the model, explained in plain terms.",

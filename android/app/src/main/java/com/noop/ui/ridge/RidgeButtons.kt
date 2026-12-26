@@ -42,6 +42,7 @@ fun RidgeButton(
     icon: ImageVector? = null,
     enabled: Boolean = true,
     wizard: Boolean = false,
+    compact: Boolean = false,
 ) {
     val shape = RoundedCornerShape(Ridge.radiusPill)
     val ink = when (kind) {
@@ -58,12 +59,12 @@ fun RidgeButton(
     Row(
         modifier = modifier
             .alpha(if (enabled) 1f else 0.45f)
-            .then(if (wizard) Modifier.size(width = 280.dp, height = 52.dp) else Modifier.heightIn(min = 48.dp))
+            .then(if (wizard) Modifier.size(width = 280.dp, height = 52.dp) else Modifier.heightIn(min = if (compact) 34.dp else 48.dp))
             .ridgeFocusRing(interaction, Ridge.radiusPill)
             .clip(shape)
             .then(surface)
             .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = if (kind == RidgeButtonKind.Text) Ridge.space2 else Ridge.space6),
+            .padding(horizontal = if (kind == RidgeButtonKind.Text) Ridge.space2 else if (compact) Ridge.space3 else Ridge.space6),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Ridge.space2, Alignment.CenterHorizontally),
     ) {

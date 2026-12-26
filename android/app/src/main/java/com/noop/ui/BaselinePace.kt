@@ -21,6 +21,10 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -48,6 +52,7 @@ import com.noop.R
 import com.noop.ui.ridge.GlassCard
 import com.noop.ui.ridge.RidgeButton
 import com.noop.ui.ridge.RidgeEyebrow
+import com.noop.ui.ridge.RidgeSegmentedPills
 import com.noop.ui.ridge.RidgeSheet
 import java.time.format.TextStyle as DayTextStyle
 import java.util.Locale
@@ -174,13 +179,24 @@ internal fun TrendViewSheet(t: BodyAgeTrend, onDismiss: () -> Unit) {
 /** The sheet's content (stateless, so it has a snapshot). */
 @Composable
 internal fun TrendViewContent(t: BodyAgeTrend, onDone: () -> Unit) {
+    var comparisonWindow by rememberSaveable { mutableStateOf(TrendComparisonWindow.COMPARE) }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             RidgeEyebrow(stringResource(R.string.trend_view_title))
             Text(stringResource(R.string.trend_view_heading), style = RidgeType.numeralMd.copy(fontSize = 26.sp, lineHeight = 30.sp), color = Ridge.ink, modifier = Modifier.semantics { heading() })
             Text(stringResource(R.string.trend_view_sub), style = RidgeType.body.copy(fontSize = 14.sp, lineHeight = 20.sp), color = Ridge.inkMuted)
         }
-        if (t.rows.isNotEmpty()) FactorRows(t.rows)
+        if (t.rows.isNotEmpty()) {
+            RidgeSegmentedPills(
+                items = TrendComparisonWindow.entries.toList(),
+                selected = comparisonWindow,
+                onSelect = { comparisonWindow = it },
+                label = { it.label },
+                fill = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            FactorRows(t.rows, comparisonWindow)
+        }
         SheetPace(t)
         AgeChartCard(t.weekly)
         RidgeButton(stringResource(R.string.trend_view_done), onClick = onDone, modifier = Modifier.fillMaxWidth())
@@ -200,15 +216,15 @@ private fun Triangle(down: Boolean, color: Color) {
 }
 
 @Composable
-private fun FactorRows(rows: List<TrendRow>) {
+private fun FactorRows(rows: List<TrendRow>, window: TrendComparisonWindow) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(stringResource(R.string.trend_view_fitness), style = RidgeType.numeralMd.copy(fontSize = 20.sp, lineHeight = 24.sp), color = Ridge.ink, modifier = Modifier.weight(1f))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Triangle(down = true, color = Ridge.ink)
+                Triangle(down = true, color = if (window == TrendComparisonWindow.THIRTY_DAY) Ridge.inkSubtle.copy(alpha = 0.45f) else Ridge.ink)
                 Text(stringResource(R.string.trend_view_six_month), style = TRN_LEGEND, color = Ridge.inkMuted)
                 Box(Modifier.size(6.dp))
-                Triangle(down = false, color = Ridge.inkSubtle)
+                Triangle(down = false, color = if (window == TrendComparisonWindow.SIX_MONTH) Ridge.inkSubtle.copy(alpha = 0.45f) else Ridge.inkSubtle)
                 Text(stringResource(R.string.trend_view_thirty_day), style = TRN_LEGEND, color = Ridge.inkMuted)
             }
         }
@@ -218,7 +234,7 @@ private fun FactorRows(rows: List<TrendRow>) {
         ) {
             rows.forEachIndexed { i, r ->
                 if (i > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(Ridge.glassStroke))
-                FactorRow(r)
+                FactorRow(r, window)
             }
         }
     }
@@ -264,8 +280,12 @@ private fun rampColor(g: Double): Color {
 }
 
 @Composable
-private fun FactorRow(r: TrendRow) {
+private fun FactorRow(r: TrendRow, window: TrendComparisonWindow) {
     val f = r.factor
+    val headline = TrendRowComparison.headlineValue(r, window)
+    val delta = TrendRowComparison.delta30vs6m(r)
+    val steady = TrendRowComparison.isSteady(r)
+    val improving = TrendRowComparison.isImproving(r)
     Column(Modifier.fillMaxWidth().padding(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             RidgeEyebrow(factorName(f), Modifier.weight(1f), color = Ridge.ink)
@@ -277,9 +297,27 @@ private fun FactorRow(r: TrendRow) {
                 color = when { y == null -> Ridge.inkSubtle; y <= 0 -> Ridge.brand; else -> Ridge.stateModerate },
             )
         }
-        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(factorValue(f, r.now), style = RidgeType.numeralMd.copy(fontSize = 22.sp, lineHeight = 26.sp), color = Ridge.ink)
-            Text(factorUnit(f), style = RidgeType.bodySm, color = Ridge.inkMuted, modifier = Modifier.padding(bottom = 3.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(factorValue(f, headline), style = RidgeType.numeralMd.copy(fontSize = 22.sp, lineHeight = 26.sp), color = Ridge.ink)
+            Text(factorUnit(f), style = RidgeType.bodySm, color = Ridge.inkMuted, modifier = Modifier.padding(bottom = 3.dp).weight(1f))
+            if (window == TrendComparisonWindow.COMPARE) {
+                val deltaText = if (steady) {
+                    "Steady vs 6m"
+                } else {
+                    val sign = if (delta > 0) "+" else "−"
+                    "$sign${factorValue(f, abs(delta))} vs 6m"
+                }
+                Text(
+                    text = deltaText,
+                    style = TRN_LEGEND.copy(fontWeight = FontWeight.SemiBold),
+                    color = when {
+                        steady -> Ridge.inkSubtle
+                        improving -> Ridge.brand
+                        else -> Ridge.stateModerate
+                    },
+                    modifier = Modifier.padding(bottom = 3.dp),
+                )
+            }
         }
         val a11y = stringResource(R.string.trend_row_a11y, factorName(f), factorValue(f, r.avg6), factorValue(f, r.avg30))
         Canvas(Modifier.fillMaxWidth().height(30.dp).padding(vertical = 2.dp).semantics { contentDescription = a11y }) {
@@ -299,14 +337,28 @@ private fun FactorRow(r: TrendRow) {
                 }
                 drawPath(p, c)
             }
-            tri(size.width * f.fraction(r.avg6), down = true, c = Ridge.ink)
-            tri(size.width * f.fraction(r.avg30), down = false, c = Ridge.inkSubtle)
+            if (window != TrendComparisonWindow.THIRTY_DAY) {
+                tri(size.width * f.fraction(r.avg6), down = true, c = Ridge.ink)
+            }
+            if (window != TrendComparisonWindow.SIX_MONTH) {
+                tri(
+                    size.width * f.fraction(r.avg30),
+                    down = false,
+                    c = if (window == TrendComparisonWindow.THIRTY_DAY) Ridge.brand else Ridge.inkSubtle,
+                )
+            }
         }
         Row(Modifier.fillMaxWidth()) {
             Text(factorValue(f, f.lo), style = TRN_LEGEND, color = Ridge.inkSubtle)
             Text(
-                stringResource(R.string.trend_avg6, factorValue(f, r.avg6)), style = TRN_LEGEND, color = Ridge.inkSubtle,
-                modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                when (window) {
+                    TrendComparisonWindow.SIX_MONTH -> "30 day avg ${factorValue(f, r.avg30)}"
+                    else -> stringResource(R.string.trend_avg6, factorValue(f, r.avg6))
+                },
+                style = TRN_LEGEND,
+                color = Ridge.inkSubtle,
+                modifier = Modifier.weight(1f),
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             )
             Text(factorValue(f, f.hi), style = TRN_LEGEND, color = Ridge.inkSubtle)
         }

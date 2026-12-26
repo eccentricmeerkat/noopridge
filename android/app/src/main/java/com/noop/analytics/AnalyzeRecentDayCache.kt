@@ -51,10 +51,6 @@ object AnalyzeRecentDayCache {
      * - [hrCount] / [hrMaxTs]: the night-window HR fingerprint (row count + newest timestamp) — the SAME
      *   change witness the whole-pass gate at the top of `analyzeRecent` already trusts, applied here at day
      *   granularity. Any new/removed HR row moves one of the two.
-     * - [skinAnchorRaw]: the WHOOP 4.0 window-wide skin-temp anchor (null when unresolved). It is
-     *   window-wide, so a re-anchor caused by *another* night's skin data shifts this night's skin conversion
-     *   without moving this night's HR fingerprint — folding it in makes that invalidate reuse. Encoded by
-     *   raw bit-pattern so the equality check is exact and locale-free.
      * - [owner]: the resolved owning device id the fingerprint was measured against. The fingerprint is
      *   already device-scoped, so this is belt-and-suspenders for the **multi-strap** case (a user with both
      *   a 4.0 and a 5/MG): when a day's resolved owner flips between straps, keying on the owner makes the
@@ -75,7 +71,7 @@ object AnalyzeRecentDayCache {
      * cache when its pass config signature changes, which covers them.
      */
     fun cacheKey(
-        owner: String, hrCount: Int, hrMaxTs: Long, skinAnchorRaw: Double?,
+        owner: String, hrCount: Int, hrMaxTs: Long,
         streams: String,
         // #1575: whether this day is the one that emits the PER-WINDOW HRV detail (`dayStart ==
         // nowLocalMidnight`). Now that trace lines are recorded and replayed, this has to invalidate:
@@ -86,7 +82,6 @@ object AnalyzeRecentDayCache {
         // midnight rollover, and only when a trace mode is on.
         hrvWindowDetail: Boolean,
     ): String {
-        val anchor = skinAnchorRaw?.toRawBits()?.toString() ?: "nil"
-        return "$owner|$hrCount:$hrMaxTs:$anchor:${if (hrvWindowDetail) "d" else "s"}|$streams"
+        return "$owner|$hrCount:$hrMaxTs:${if (hrvWindowDetail) "d" else "s"}|$streams"
     }
 }

@@ -151,7 +151,10 @@ class TrendsRidgeFixedTest {
             })
         }
         val s = buildSynthesis(registry(rows), today, readiness = false)
-        assertEquals(SYNTHESIS_WEEKS * 7, s.cells.size)
+        assertEquals(CONSISTENCY_WEEKS * 7, s.cells.size)
+        assertEquals(consistencyStart(today), s.cells.first().date)
+        assertEquals(today, s.cells.last { !it.future }.date)
+        assertEquals(0, s.cells.size % 7)
         assertEquals(60, s.tracked)
         // Stage colours: 20 → Depleted (band 0), 45 → Low (band 1), 75 → Strong (band 3).
         assertEquals(0, s.cells.first { it.date == today }.band)
@@ -168,7 +171,7 @@ class TrendsRidgeFixedTest {
     fun synthesisMonthLabelsCollapseConsecutiveDuplicates() {
         val rows = (0 until 20).map { DailyMetric("d", day(it), recovery = 60.0) }
         val s = buildSynthesis(registry(rows), today, readiness = false)
-        assertEquals(SYNTHESIS_WEEKS, s.monthLabels.size)
+        assertEquals(s.cells.size / 7, s.monthLabels.size)
         // The first label is always present; repeats are blank.
         assertTrue(s.monthLabels.first().isNotEmpty())
         s.monthLabels.drop(1).forEachIndexed { i, m ->

@@ -1,14 +1,15 @@
 package com.noop.ui
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** BS-x2-4 item 22: the guide's tabs, deep links and the bands it quotes agree with the code. */
 class RidgeScoringGuideTest {
-    @Test fun theThreeDailyScoresLiveUnderCoreMetrics() {
-        listOf(GuideScore.CHARGE, GuideScore.EFFORT, GuideScore.REST).forEach { assertEquals(GuideTab.CORE, it.tab()) }
-        assertEquals(GuideTab.STRESS, GuideScore.STRESS.tab())
-        assertEquals(GuideTab.BASELINES, GuideScore.BASELINES.tab())
+    @Test fun scoresSitInTheirRidgeMetricsCategory() {
+        listOf(GuideScore.CHARGE, GuideScore.EFFORT, GuideScore.REST).forEach { assertEquals(RidgeMetricGroup.CORE, it.group()) }
+        assertEquals(RidgeMetricGroup.VITALS, GuideScore.STRESS.group())
+        assertEquals(RidgeMetricGroup.BODY, GuideScore.VITALITY.group())
     }
 
     @Test fun todayDeepLinksLandOnTheirScore() {
@@ -17,10 +18,25 @@ class RidgeScoringGuideTest {
         assertEquals(GuideScore.REST, ScoreSection.REST.guideScore())
     }
 
-    @Test fun everyTabExists() = assertEquals(
-        listOf("Core Metrics", "Sleep score", "Stress", "Sleep debt", "VO₂ max", "Body age", "Fitness age", "Baselines"),
-        GuideTab.entries.map { it.label },
-    )
+    @Test fun everyPageIsInExactlyOneCategoryRow() {
+        val rows = RidgeMetricGroup.entries.flatMap { guideScoresIn(it, readiness = true, sleepScore = true, sleepNeed = true) }
+        assertEquals(GuideScore.entries.toSet(), rows.toSet())
+        assertEquals(rows.size, rows.toSet().size)
+    }
+
+    @Test fun vitalityGuideMatchesCodeDefinition() {
+        assertEquals(RidgeMetricGroup.BODY, GuideScore.VITALITY.group())
+        assertTrue(com.noop.metrics.MetricId.VITALITY in GUIDE_METRICS)
+        val c = guideContent(GuideScore.VITALITY)
+        assertEquals("Vitality", c.title)
+        assertTrue(c.scale.contains("0–100"))
+        assertTrue(c.captured.contains("Saturday"))
+        assertTrue(c.captured.contains("7 days"))
+        assertTrue(c.captured.contains("2.5"))
+        assertTrue(c.note.contains("estimate from your own baseline, not a medical measure", ignoreCase = true))
+        assertEquals(5, c.inputs.size)
+        assertTrue(c.bands.isEmpty())
+    }
 
     @Test fun effortBandsMatchTheCodesBoundaries() {
         val b = ScoringGuideBands.effort()
@@ -40,5 +56,15 @@ class RidgeScoringGuideTest {
     @Test fun chargeAndRestHaveTheAppsBandCounts() {
         assertEquals(listOf("0–24", "25–49", "50–69", "70–87", "88–100"), ScoringGuideBands.charge().map { it.range })
         assertEquals(listOf("0–49", "50–69", "70–84", "85–100"), ScoringGuideBands.rest().map { it.range })
+    }
+
+    @Test fun foodMacroRangesGuideMatchesCodeDefinition() {
+        val c = guideContent(GuideScore.FOOD_MACRO_RANGES)
+        assertEquals("Food macro ranges", c.title)
+        assertTrue(c.captured.contains("55.2%"))
+        assertTrue(c.captured.contains("27.6%"))
+        assertTrue(c.captured.contains("17.2%"))
+        assertTrue(c.captured.contains("±10%"))
+        assertTrue(c.inputs.isNotEmpty())
     }
 }

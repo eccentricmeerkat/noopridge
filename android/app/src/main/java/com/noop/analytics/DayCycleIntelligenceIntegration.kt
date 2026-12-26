@@ -141,12 +141,7 @@ internal object DayCycleIntelligenceIntegration {
             clock, habitualMidsleepSec, windowStart, nowSeconds, stepTicksPerStep, traceSink, mode,
             profile, maxHROverride, effortMethod,
         )
-        // RS-4c: the phone's Active Energy for the scored days, so a walking day counts in Calories.
-        val days = scoredNights.map { it.daily.day }
-        val phoneActive = if (days.isEmpty()) emptyMap() else repo
-            .appleDaily(WhoopRepository.HEALTH_CONNECT_SOURCE, days.min(), days.max())
-            .mapNotNull { r -> r.activeKcal?.takeIf { it > 0.0 }?.let { r.day to it } }.toMap()
-        return result.copy(phoneActiveKcalByDay = phoneActive)
+        return result
     }
 
     fun apply(
@@ -157,14 +152,11 @@ internal object DayCycleIntelligenceIntegration {
         dayRestingKcal: Double? = null,
     ): DailyMetric {
         val established = result.firstCycleWakeDay?.let { daily.day >= it } == true
-        // RS-4c: Calories = resting + the larger of heart-rate activity and the phone's Active Energy; the resting part
-        // is stored beside it (KCAL_RESTING_KEY) for the Trends base/active split.
-        val hrTotal = if (established) result.cycleCaloriesByWakeDay[daily.day] else daily.activeKcalEst
+        // Calories = resting + the strap's heart-rate activity, never another app's figure (owner, 19 Dec 2026). The
+        // resting part is stored beside it (KCAL_RESTING_KEY) for the Trends base/active split.
+        val calories = if (established) result.cycleCaloriesByWakeDay[daily.day] else daily.activeKcalEst
         val resting = if (established) result.cycleRestingKcalByWakeDay[daily.day] else dayRestingKcal
-        val calories = if (hrTotal != null && resting != null) {
-            metricRows += MetricSeriesRow(computedId, daily.day, KCAL_RESTING_KEY, resting)
-            Calories.dayTotal(Calories.DayEnergyEstimate(resting, hrTotal - resting, 0.0), result.phoneActiveKcalByDay[daily.day])
-        } else hrTotal
+        if (calories != null && resting != null) metricRows += MetricSeriesRow(computedId, daily.day, KCAL_RESTING_KEY, resting)
         result.boundaryOnsetByWakeDay[daily.day]?.let { onset ->
             metricRows += MetricSeriesRow(computedId, daily.day, ONSET_KEY, onset.toDouble())
         }

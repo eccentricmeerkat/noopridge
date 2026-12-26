@@ -83,6 +83,7 @@ object StrainTargetNotifier {
             if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
             ensureChannel(context)
             post(context, STRAIN_TARGET_NOTIF_ID, copy.first, copy.second)
+            StrapBuzz.fire(context, StrapBuzz.Alert.TARGET)
             // Mark fired only after a successful post, so a notifications-disabled day still notifies once
             // they're re-enabled while the same day still shows the reached target.
             NoopPrefs.setReportStrainTargetDay(context, day)

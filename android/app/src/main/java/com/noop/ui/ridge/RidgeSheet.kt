@@ -14,7 +14,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ModalBottomSheet
+import com.noop.ui.haptic.ModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -34,7 +34,12 @@ import com.noop.ui.Ridge
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun RidgeSheet(onDismiss: () -> Unit, top: Color = Ridge.sheetTop, content: @Composable ColumnScope.() -> Unit) {
+internal fun RidgeSheet(
+    onDismiss: () -> Unit,
+    top: Color = Ridge.sheetTop,
+    scrim: Color = Ridge.sheetScrim,
+    content: @Composable ColumnScope.() -> Unit,
+) {
     val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     ModalBottomSheet(
@@ -42,7 +47,7 @@ internal fun RidgeSheet(onDismiss: () -> Unit, top: Color = Ridge.sheetTop, cont
         sheetState = state,
         shape = shape,
         containerColor = Color.Transparent,
-        scrimColor = Ridge.sheetScrim,
+        scrimColor = scrim,
         dragHandle = null,
         tonalElevation = 0.dp,
         // The panel paints down to the screen edge itself (navigationBarsPadding below); the default insets left a strip

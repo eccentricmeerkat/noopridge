@@ -18,6 +18,7 @@ import com.noop.ui.ridge.chart.sleepHoursAxis
 import com.noop.ui.ridge.chart.sleepNight
 import java.time.LocalDate
 import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.roundToInt
 
 /**
@@ -43,6 +44,8 @@ internal data class ChargeTrend(
     val effortAvg: Double?,
     val restAvg: Double?,
     val tracked: Int,
+    /** The normal range on each day shown. */
+    val bands: List<ClosedFloatingPointRange<Double>?> = emptyList(),
 )
 
 /**
@@ -59,12 +62,13 @@ internal data class EffortTrend(
     val today: Double?,
     val hardDays: Int,
     val tracked: Int,
+    /** The normal range on each day shown. */
+    val bands: List<ClosedFloatingPointRange<Double>?> = emptyList(),
 )
 
 /**
- * One day's Calories (B2-2a-3): [base] is the resting-and-everyday portion — the imported `basalKcal` on a split day,
- * or the whole-day `activeKcalEst` on a strap-only day; [active] is the imported workout energy (null when the day
- * cannot be split, per checkpoint Q2). Both null means the day is untracked.
+ * One day's Calories: [total] is the day's whole burn; [active] is the part from saved workouts (RS-5c), null on a day
+ * without one, and [base] is everything else. Both null means the day is untracked.
  */
 internal data class CaloriesDay(
     val date: LocalDate,
@@ -79,10 +83,10 @@ internal data class CaloriesTrend(
     val days: List<CaloriesDay>,
     /** Mean whole-day burn (base + active) over the tracked full days, today excluded. */
     val totalAvg: Double?,
-    /** Mean active burn over the same days (0 on days without a split). */
+    /** Mean workout burn over the same days (0 on days without a workout). */
     val activeAvg: Double?,
     val todayTotal: Double?,
-    /** Round(active / total) as a whole percent, null when no split or no tracked days. */
+    /** Round(workout / total) as a whole percent, null when no workout or no tracked days. */
     val activeShare: Int?,
     val hasSplit: Boolean,
     val tracked: Int,
@@ -100,6 +104,8 @@ internal data class HeartSeries(
     val changePct: Int?,
     val position: NormalPosition,
     val axis: Axis,
+    /** The personal range on each day shown; [band] is the latest. */
+    val bands: List<ClosedFloatingPointRange<Double>?> = emptyList(),
 )
 
 internal data class HeartTrend(val rhr: HeartSeries, val hrv: HeartSeries, val tracked: Int)
@@ -133,13 +139,11 @@ internal fun buildTrendsRidge(
     rows: Map<String, DailyMetric>,
     today: LocalDate,
     range: RidgeTrendsRange,
-    basalByDay: Map<String, Double> = emptyMap(),
-    activeByDay: Map<String, Double> = emptyMap(),
-    /** Recorded energy of the user's logged workouts per day (every source, deduplicated), for strap-only days. */
+    /** Total Calories per day, as Today reads them ([loadCaloriesByDay]). */
+    caloriesByDay: Map<String, Double> = emptyMap(),
+    /** Recorded energy of the workouts recorded or saved in Ridge, per day. */
     workoutKcalByDay: Map<String, Double> = emptyMap(),
     sleepConsistencyByDay: Map<String, Double> = emptyMap(),
-    /** RS-4c: the resting part of each day's strap Calories (engine-stored), drawn as the bar's base. */
-    restingKcalByDay: Map<String, Double> = emptyMap(),
 ): TrendsRidgeModel {
     val n = range.days
     val from = DayKey(today.minusDays((n - 1 + LEAD).toLong()))
@@ -159,6 +163,7 @@ internal fun buildTrendsRidge(
         effortAvg = visible(series(MetricId.EFFORT)).meanOrNull(),
         restAvg = visible(series(MetricId.REST)).meanOrNull(),
         tracked = visible(charge).count { it != null },
+        bands = rollingSeriesBands(registry, MetricId.CHARGE, days),
     )
 
     // B2-2a-2: Effort reuses the Charge card's week means over the chosen range.
@@ -174,13 +179,16 @@ internal fun buildTrendsRidge(
         today = effort.last(),
         hardDays = effortVisible.count { it != null && effortBand(it) >= EffortBand.HIGH },
         tracked = effortVisible.count { it != null },
+        bands = rollingSeriesBands(registry, MetricId.EFFORT, days),
     )
 
     // B2-2a-3: Calories splits the imported base/active, or falls back to the whole-day strap estimate (Q2).
-    val calories = buildCalories(days, rows, basalByDay, activeByDay, workoutKcalByDay, restingKcalByDay)
+    val calories = buildCalories(days, caloriesByDay, workoutKcalByDay)
 
-    val rhr = heartSeries(series(MetricId.RESTING_HR), registry.normalRange(MetricId.RESTING_HR, to), minSpan = 8.0, step = 1.0)
-    val hrv = heartSeries(series(MetricId.HRV), registry.normalRange(MetricId.HRV, to), minSpan = 20.0, step = 2.0)
+    val rhr = heartSeries(series(MetricId.RESTING_HR), registry.normalRange(MetricId.RESTING_HR, to), minSpan = 8.0, step = 1.0,
+        bands = rollingNormalRanges(registry, MetricId.RESTING_HR, days, personalOnly = true))
+    val hrv = heartSeries(series(MetricId.HRV), registry.normalRange(MetricId.HRV, to), minSpan = 20.0, step = 2.0,
+        bands = rollingNormalRanges(registry, MetricId.HRV, days, personalOnly = true))
     val heartTracked = rhr.values.indices.count { rhr.values[it] != null || hrv.values[it] != null }
 
     val asleep = visible(series(MetricId.SLEEP_DURATION))
@@ -195,8 +203,12 @@ internal fun buildTrendsRidge(
             SleepNight.Untracked -> null
         }
     }
-    // R9b: the need line (§7.6), now that S0-3 picked the one need (R9a V2-1). Untracked nights keep their need.
-    val needHours = if (MetricsV2.on(V2Change.ONE_SLEEP_NEED)) visible(series(MetricId.SLEEP_NEED)) else emptyList()
+    // R9b + RS-8-03 (S0-3 parity): the need line (§7.6) shows the same total Sleep need (Base + Effort + Debt payback) as Sleep and Today.
+    val needHours = if (MetricsV2.on(V2Change.ONE_SLEEP_NEED)) {
+        val v10 = registry as? com.noop.metrics.V10MetricRegistry
+        if (v10 != null) days.map { d -> v10.totalSleepNeedMin(d) / 60.0 }
+        else visible(series(MetricId.SLEEP_NEED))
+    } else emptyList()
     // B2-2b-3: the board's "regularity" stat is the imported sleep_consistency (0–100) over the tracked nights;
     // an untracked night and a tracked night with no imported value both drop out of the mean.
     val regularity = nights.indices.mapNotNull { i ->
@@ -215,48 +227,42 @@ internal fun buildTrendsRidge(
 }
 
 /**
- * The Calories axis (B2-2a-3): 0 to `max(3000, ceil(max / 500)·500)`, with the board's 1k / 2k / 3k ticks.
+ * The Calories axis. RS-5c (owner, 11 Dec 2026): the bottom is 1,500 kcal unless a day in view burned less, in which
+ * case it drops to that day rounded down to 500 (never below 0). Owner, 16 Dec 2026: today's total so far counts too,
+ * so today's bar always shows (it used to sit under the 1,500 floor until mid-afternoon). The top is
+ * `max(3000, ceil(max / 500)·500)` as before (B2-2a-3). Ticks every 500.
  */
 internal fun caloriesAxis(totals: List<Double?>): Axis {
-    val hi = maxOf(3000.0, ceil((totals.filterNotNull().maxOrNull() ?: 0.0) / 500.0) * 500.0)
-    return Axis(0.0, hi, listOf(1000.0, 2000.0, 3000.0).filter { it <= hi })
+    val values = totals.filterNotNull()
+    val hi = maxOf(3000.0, ceil((values.maxOrNull() ?: 0.0) / 500.0) * 500.0)
+    val lowest = values.minOrNull()
+    val lo = if (lowest != null && lowest < CALORIES_AXIS_FLOOR) (floor(lowest / 500.0) * 500.0).coerceAtLeast(0.0)
+    else CALORIES_AXIS_FLOOR
+    return Axis(lo, hi, generateSequence(lo) { it + 500.0 }.takeWhile { it <= hi + 1e-9 }.toList())
 }
 
+/** RS-5c: where the Calories axis starts when no day in view is lower. */
+internal const val CALORIES_AXIS_FLOOR = 1_500.0
+
 /**
- * Per checkpoint Q2, with the strap first (owner, 21 Nov): a day the strap has an estimate for draws it as base, with the day's
- * logged workouts as its active part when there are any (the owner's 20 Nov correction: a confirmed workout is active); a day
- * with no strap estimate takes the import's base / active split.
+ * RS-5c (owner, 11 Dec 2026): each bar is the day's total calories, and its orange part is the calories of the day's saved
+ * workouts recorded or saved in Ridge (the same figure as Insights' Active calories), capped at the total; the rest is
+ * base. The total is the strap's whole-day estimate when there is one (owner, 21 Nov: the strap wins), otherwise the
+ * import's base + active. This replaces RS-4c's resting-vs-activity split, whose orange was not workouts.
  */
 private fun buildCalories(
     days: List<LocalDate>,
-    rows: Map<String, DailyMetric>,
-    basalByDay: Map<String, Double>,
-    activeByDay: Map<String, Double>,
+    caloriesByDay: Map<String, Double>,
     workoutKcalByDay: Map<String, Double>,
-    restingKcalByDay: Map<String, Double> = emptyMap(),
 ): CaloriesTrend {
     val cells = days.map { d ->
         val key = d.toString()
-        val basal = basalByDay[key]
-        val est = rows[key]?.activeKcalEst
-        when {
-            // The strap always wins (owner, 21 Nov): a day the strap has an estimate for uses it, and the workouts the user
-            // logged that day (confirmed detections are stored as "manual" rows) are the active part of it, never more
-            // than the total. Their recorded energy is data, not a guess.
-            // RS-4c: the engine stored this day's resting part, so the split is resting base + activity (the larger of
-            // heart-rate activity and the phone's Active Energy).
-            est != null && restingKcalByDay[key] != null -> {
-                val resting = restingKcalByDay.getValue(key).coerceAtMost(est)
-                CaloriesDay(d, resting, (est - resting).takeIf { it > 0.0 }, isToday = false)
-            }
-            est != null -> {
-                val workout = workoutKcalByDay[key]?.takeIf { it > 0.0 }?.coerceAtMost(est)
-                if (workout != null) CaloriesDay(d, est - workout, workout, isToday = false)
-                else CaloriesDay(d, est, null, isToday = false)
-            }
-            // A day with no strap estimate: the import's own base / active split fills it.
-            basal != null -> CaloriesDay(d, basal, activeByDay[key], isToday = false)
-            else -> CaloriesDay(d, null, null, isToday = false)
+        val total = caloriesByDay[key]
+        if (total == null) {
+            CaloriesDay(d, null, null, isToday = false)
+        } else {
+            val workout = workoutKcalByDay[key]?.takeIf { it > 0.0 }?.coerceAtMost(total)
+            CaloriesDay(d, total - (workout ?: 0.0), workout, isToday = false)
         }
     }
     // The last slot is today (the range ends on the current day).
@@ -278,7 +284,8 @@ private fun buildCalories(
         activeShare = activeShare,
         hasSplit = hasSplit,
         tracked = full.size,
-        axis = caloriesAxis(totals),
+        // Today's partial total joins the axis (owner, 16 Dec) but stays out of the averages above.
+        axis = caloriesAxis(totals + withToday.last().total),
     )
 }
 
@@ -286,7 +293,13 @@ private fun buildCalories(
  * One heart signal (§6): outliers beyond ±4 SD of the v10 baseline are drawn hollow and left out of the 7-day mean;
  * the normal band is v10's personal range (baseline ± [VitalBands.sigmaK] SD), shown only once it is trusted.
  */
-private fun heartSeries(all: List<Double?>, normal: NormalRange?, minSpan: Double, step: Double): HeartSeries {
+private fun heartSeries(
+    all: List<Double?>,
+    normal: NormalRange?,
+    minSpan: Double,
+    step: Double,
+    bands: List<ClosedFloatingPointRange<Double>?>,
+): HeartSeries {
     val personal = normal?.takeIf { it.basis == NormalRange.Basis.PERSONAL }
     // R9a V2-4: the 60-night band carries its own mean and SD; v10's band is baseline ± sigmaK·SD.
     val baseline = personal?.let { it.mean ?: ((it.low + it.high) / 2) }
@@ -314,7 +327,8 @@ private fun heartSeries(all: List<Double?>, normal: NormalRange?, minSpan: Doubl
         latest7 = latest7,
         changePct = percentChange(latest7, prior7),
         position = position,
-        axis = heartAxis(values.filterNotNull() + mean7.filterNotNull(), band, minSpan, step),
+        axis = heartAxis(values.filterNotNull() + mean7.filterNotNull(), bandSpan(bands + listOf(band)), minSpan, step),
+        bands = bands,
     )
 }
 

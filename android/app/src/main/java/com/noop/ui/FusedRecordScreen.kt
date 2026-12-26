@@ -1,5 +1,7 @@
 package com.noop.ui
 
+import androidx.compose.foundation.border
+import androidx.compose.foundation.background
 import com.noop.R
 import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.clickable
@@ -38,7 +40,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
+import com.noop.ui.haptic.Dialog
 import com.noop.analytics.AgreementState
 import com.noop.analytics.ContributingSource
 import com.noop.analytics.FusedMetricPoint
@@ -115,6 +117,7 @@ fun FusedRecordScreen(
         if (ridgeShell) {
             // B2 Hub4 (owner edit, YourData.dc.html): the board's fused list.
             RidgeFusedBody(record, dayLabel, isMultiSource) { comparing = it }
+            LocalYourDataFooter.current?.invoke()
         } else {
         if (isMultiSource) DayBadgeRow(record.dayOwner)
 
@@ -353,7 +356,9 @@ private fun conflictSummary(point: FusedMetricPoint): String {
 private fun ConflictCompareDialog(row: FusedRow, onDismiss: () -> Unit) {
     val point = row.point
     Dialog(onDismissRequest = onDismiss) {
-        NoopCard(padding = Metrics.cardPadding) {
+        // Solid, not a glass card: in a dialog there is nothing behind glass but the list it covers.
+        val shape = RoundedCornerShape(Ridge.radiusLg)
+        Box(Modifier.background(Ridge.sheetTop, shape).border(1.dp, Ridge.glassStroke, shape).padding(Metrics.cardPadding)) {
             Column(
                 modifier = Modifier
                     .heightIn(max = 560.dp)

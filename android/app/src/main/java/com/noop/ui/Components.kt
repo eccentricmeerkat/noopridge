@@ -50,7 +50,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoGraph
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.material3.AlertDialog
+import com.noop.ui.haptic.AlertDialog
 import androidx.compose.material3.TextButton
 import androidx.compose.ui.platform.LocalContext
 import android.content.ClipData
@@ -551,7 +551,7 @@ fun SourceBadge(text: String, tint: Color = Palette.accent, modifier: Modifier =
 // corner of a StatTile or beside a metric value. Mirrors StrandDesign's TrendChip.
 
 @Composable
-fun TrendChip(text: String, color: Color = Palette.textTertiary, modifier: Modifier = Modifier) {
+fun TrendChip(text: String, color: Color = Palette.textTertiary, modifier: Modifier = Modifier, bold: Boolean = false) {
     val t = text.trim()
     val symbol = when {
         t.startsWith("+") || t.startsWith("▲") || t.lowercase().startsWith("up") -> "▲"
@@ -571,7 +571,7 @@ fun TrendChip(text: String, color: Color = Palette.textTertiary, modifier: Modif
         if (symbol != null) Text(symbol, style = NoopType.captionNumber.copy(fontSize = 8.sp, fontWeight = FontWeight.Bold), color = color)
         // Ellipsize rather than overflow if a caller constrains the chip's width (e.g. the workout
         // tiles' compactDelta path) — keeps the pill inside its share of the row (#332).
-        Text(text, style = NoopType.captionNumber, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(text, style = if (bold) NoopType.captionNumber.copy(fontWeight = FontWeight.Bold) else NoopType.captionNumber, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -1369,6 +1369,7 @@ fun ScreenScaffold(
     val statusInset = pageStatusBarInset()
     // The scroll state is hoisted so the backdrop can follow it 1:1 (SQ3-2).
     val pageScroll = rememberScrollState()
+    LaunchedEffect(pageScroll) { ScrollToTop.requests.collect { pageScroll.animateScrollTo(0) } }
     val pageScrollPx: () -> Float = remember(pageScroll) { { pageScroll.value.toFloat() } }
     val column: @Composable () -> Unit = {
         Column(
@@ -1379,8 +1380,8 @@ fun ScreenScaffold(
                 // backdrop paints behind and around the glass, while the scrolling content still stops
                 // clear of the bar. Zero when the overlay is off, so the slot layout is untouched.
                 .padding(
-                    start = 28.dp,
-                    end = 28.dp,
+                    start = Metrics.pageGutter,
+                    end = Metrics.pageGutter,
                     top = topPadding + statusInset,
                     bottom = 28.dp + BottomBarStyleStore.barHeightForContent(),
                 ),
@@ -1526,6 +1527,7 @@ fun LazyScreenScaffold(
         }
     val statusInset = pageStatusBarInset()
     // The backdrop follows the list's own scroll 1:1 (SQ3-2).
+    LaunchedEffect(listState) { ScrollToTop.requests.collect { listState.animateScrollToItem(0) } }
     val pageScrollPx = rememberListScrollPx(listState, rowSpacing)
     val list: @Composable () -> Unit = {
         LazyColumn(
@@ -1534,7 +1536,7 @@ fun LazyScreenScaffold(
             // Clear the overlay bar as ScreenScaffold does (#1836): without it the last rows of every lazy page sat
             // under the floating bar and could not be scrolled clear (found in R7a on the Hub's last rows).
             contentPadding = PaddingValues(
-                start = 28.dp, top = topPadding + statusInset, end = 28.dp,
+                start = Metrics.pageGutter, top = topPadding + statusInset, end = Metrics.pageGutter,
                 bottom = 28.dp + BottomBarStyleStore.barHeightForContent(),
             ),
             // #765: the shared inter-card spacing token by default (Today/Explore + the eager screens share
@@ -1575,7 +1577,8 @@ fun LazyScreenScaffold(
             ) {
                 CompositionLocalProvider(LocalPageScrollPx provides pageScrollPx) { topBackground() }
             }
-            list()
+            // The rows get the scroll too, so a frosted card can keep its blurred copy of the backdrop lined up.
+            CompositionLocalProvider(LocalPageScrollPx provides pageScrollPx) { list() }
         }
     }
 }

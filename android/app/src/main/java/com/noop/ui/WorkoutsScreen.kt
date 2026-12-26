@@ -82,13 +82,13 @@ import androidx.compose.material.icons.filled.SportsTennis
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
+import com.noop.ui.haptic.AlertDialog
+import com.noop.ui.haptic.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ModalBottomSheet
+import com.noop.ui.haptic.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -135,8 +135,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.noop.analytics.WorkoutSport
+import com.noop.analytics.WorkoutsRangeOption
+import com.noop.analytics.WorkoutsSummaryEngine
 import com.noop.analytics.HeartRateRecovery
 import com.noop.data.WorkoutRow
+import com.noop.ui.haptic.Dialog
+import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.delay
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -177,14 +182,34 @@ import androidx.compose.runtime.rememberUpdatedState
  * an empty window auto-widens to the next larger range, exactly like the macOS screen.
  */
 @Composable
-fun WorkoutsScreen(vm: AppViewModel, onOpenWorkout: ((WorkoutRow) -> Unit)? = null) {
+fun WorkoutsScreen(
+    vm: AppViewModel,
+    onOpenWorkout: ((WorkoutRow) -> Unit)? = null,
+    onOpenMuscleMap: (() -> Unit)? = null,
+    onOpenStrengthWorkout: ((WorkoutRow) -> Unit)? = null,
+) {
     // The ViewModel owns the loaded rows now (ALL sources incl. detected, dismissed-filtered) so a
     // mutation (add / edit / relabel / dismiss / delete) republishes the list and the screen updates.
     val allRows by vm.workouts.collectAsState()
     val lastHistorySyncAt by vm.lastHistorySyncAt.collectAsStateWithLifecycle()
     // Cached daily metrics — the Charge side of the post-log activity-cost note (#439).
     val recentDays by vm.recentDays.collectAsStateWithLifecycle()
+    val live by vm.live.collectAsStateWithLifecycle()
+    val activeWorkout by vm.activeWorkout.collectAsStateWithLifecycle()
+    var liftData by remember { mutableStateOf(AppViewModel.LiftDataSnapshot()) }
     var range by remember { mutableStateOf(WorkoutRange.Week) }
+    var ridgeRange by remember { mutableStateOf(WorkoutsRangeOption.DAYS_30) }
+    var showStartSheet by remember { mutableStateOf(false) }
+    var showLiveWorkout by remember { mutableStateOf(false) }
+    var detailSheetRow by remember { mutableStateOf<WorkoutRow?>(null) }
+    var pendingStartSport by remember { mutableStateOf<com.noop.analytics.Sport?>(null) }
+    val requestStartGps = rememberRequestLocation { granted ->
+        pendingStartSport?.let { sp ->
+            vm.startWorkout(sp, gpsEnabled = granted)
+            showLiveWorkout = true
+            pendingStartSport = null
+        }
+    }
     val rangeEndingFmt = uiString(R.string.workouts_range_ending)
     // Pick the default range ONCE on first non-empty load; later mutations must not fight a range the
     // user chose. Mirrors macOS, which sets the default only in `.task` / first onAppear.
@@ -253,8 +278,24 @@ fun WorkoutsScreen(vm: AppViewModel, onOpenWorkout: ((WorkoutRow) -> Unit)? = nu
         recoveryTrend = built
     }
 
+    val liftDataVersion by vm.liftDataVersion.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) {
         vm.loadWorkouts()
+    }
+    LaunchedEffect(allRows.size, lastHistorySyncAt, liftDataVersion) {
+        val since120d = (System.currentTimeMillis() / 1000L) - 120L * 86_400L
+        liftData = vm.loadLiftDataSince(since120d)
+    }
+    val openStrengthIfHasSets: ((WorkoutRow) -> Unit)? = remember(onOpenStrengthWorkout, onOpenWorkout, liftData) {
+        onOpenStrengthWorkout?.let { openStrength ->
+            val sessionsWithSets = liftData.sets.mapTo(HashSet()) { it.sessionId }
+            val setSessionStarts = liftData.sessions.filter { it.id in sessionsWithSets }.map { it.startTs }
+            val handler: (WorkoutRow) -> Unit = { row ->
+                val hasSets = setSessionStarts.any { kotlin.math.abs(it - row.startTs) <= 900L }
+                if (hasSets) openStrength(row) else onOpenWorkout?.invoke(row)
+            }
+            handler
+        }
     }
     LaunchedEffect(allRows) {
         if (!didPickDefaultRange && allRows.isNotEmpty()) {
@@ -277,6 +318,21 @@ fun WorkoutsScreen(vm: AppViewModel, onOpenWorkout: ((WorkoutRow) -> Unit)? = nu
     val skyCtx = androidx.compose.ui.platform.LocalContext.current
     val showDayCycleBackground = remember { NoopPrefs.showDayCycleBackground(skyCtx) }
     val skyBehindCards = remember { NoopPrefs.skyBehindCards(skyCtx) }
+    val effortScale = UnitPrefs.effortScale(skyCtx)
+    val ridgeSummary = if (ridgeShell) {
+        remember(allRows, ridgeRange, liftData) {
+            WorkoutsSummaryEngine.compute(
+                rawRows = allRows,
+                rangeDays = ridgeRange.days,
+                liftSessions = liftData.sessions,
+                liftSets = liftData.sets,
+                liftExercises = liftData.exercises,
+            )
+        }
+    } else {
+        null
+    }
+
     LazyScreenScaffold(
         title = uiString(R.string.l10n_workouts_screen_workouts_ccb58b22),
         subtitle = "Every session, threaded together.",
@@ -289,82 +345,262 @@ fun WorkoutsScreen(vm: AppViewModel, onOpenWorkout: ((WorkoutRow) -> Unit)? = nu
         // down (Today / Trends / Sleep / metric-detail parity - same two prefs, same two behaviours).
         fullBleedBackground = screenBackdropFullBleed(showDayCycleBackground, skyBehindCards),
     ) {
-        if (allRows.isEmpty()) {
-            item {
-            EmptyWorkouts()
+        if (ridgeShell && ridgeSummary != null) {
+            // 1. Recording banner (ONLY while recording; reads live persisted session)
+            val active = activeWorkout
+            if (active != null) {
+                item(key = "rs12c_recording") {
+                    var nowMs by remember(active.startMs) { mutableStateOf(System.currentTimeMillis()) }
+                    LaunchedEffect(active.startMs) {
+                        while (true) {
+                            nowMs = System.currentTimeMillis()
+                            delay(1000)
+                        }
+                    }
+                    val elapsedS = ActiveWorkoutClock.activeElapsedSeconds(
+                        startMs = active.startMs,
+                        pausedAtMs = active.pausedAtMs,
+                        pausedDurationMs = active.pausedDurationMs,
+                        nowMs = nowMs,
+                    )
+                    Rs12cRecordingBanner(
+                        sportName = active.sport.name,
+                        elapsedSeconds = elapsedS,
+                        liveHeartRate = live.heartRate,
+                        isPaused = active.pausedAtMs != null,
+                        onTogglePause = { vm.toggleWorkoutPause() },
+                        onOpenLive = { showLiveWorkout = true },
+                        onEndAndSave = { vm.endWorkout() },
+                    )
+                }
+            }
+            // 2. Range selector: 7, 30, 60 days
+            item(key = "rs12c_range") {
+                Rs12cRangeSelector(
+                    selected = ridgeRange,
+                    onSelect = { ridgeRange = it },
+                )
+            }
+            postLogNote?.let { item(key = "rs12c_note") { PostLogNoteBanner(it) } }
+            // 3. Hero + 2x2 Overview
+            item(key = "rs12c_hero") {
+                Rs12cHeroAndOverview(
+                    summary = ridgeSummary,
+                    effortScale = effortScale,
+                )
+            }
+            // 4. Top workouts by time
+            item(key = "rs12c_top") {
+                Rs12cTopWorkoutsCard(summary = ridgeSummary)
+            }
+            // 5. Calories burned calendar
+            item(key = "rs12c_calendar") {
+                Rs12cCaloriesCalendarCard(
+                    summary = ridgeSummary,
+                    onOpenSession = { row ->
+                        routeWorkoutRow(
+                            row = row,
+                            onOpenStrengthWorkout = openStrengthIfHasSets,
+                            onOpenWorkout = onOpenWorkout,
+                            onOpenSheet = { detailSheetRow = it },
+                        )
+                    },
+                )
+            }
+            // 6. Cardio (collapsible)
+            item(key = "rs12c_cardio") {
+                WorkoutsCardioCard(
+                    cardio = ridgeSummary.breakdown.cardio,
+                    rangeDays = ridgeSummary.rangeDays,
+                    initialExpanded = false,
+                )
+            }
+            // 7. Strength (collapsible, with RS-14 #6 scrubbable tooltip)
+            item(key = "rs12c_strength") {
+                WorkoutsStrengthCard(
+                    strength = ridgeSummary.breakdown.strength,
+                    rangeDays = ridgeSummary.rangeDays,
+                    onOpenMuscleMap = onOpenMuscleMap,
+                    initialExpanded = false,
+                )
+            }
+            // 8. All sessions (complete de-duplicated list, paginated)
+            item(key = "rs12c_all_sessions") {
+                Rs12cAllSessionsCard(
+                    rows = ridgeSummary.allDedupedSessions,
+                    selectionMode = selectionMode,
+                    selectedKeys = selectedKeys,
+                    onToggleSelectMode = {
+                        selectionMode = !selectionMode
+                        if (!selectionMode) selectedKeys = emptySet()
+                    },
+                    onToggleRow = { row ->
+                        val key = sessionSelectionKey(row)
+                        selectedKeys = if (key in selectedKeys) selectedKeys - key else selectedKeys + key
+                    },
+                    onMerge = { chosen ->
+                        if (WorkoutMerge.resolvedSport(chosen) == null) {
+                            mergeSportPrompt = chosen
+                        } else {
+                            vm.mergeWorkouts(chosen)
+                            selectionMode = false; selectedKeys = emptySet()
+                        }
+                    },
+                    onBulkDelete = { chosen ->
+                        vm.bulkDeleteWorkouts(chosen)
+                        selectionMode = false; selectedKeys = emptySet()
+                    },
+                    onCancelSelect = { selectionMode = false; selectedKeys = emptySet() },
+                    onOpenSession = { row ->
+                        routeWorkoutRow(
+                            row = row,
+                            onOpenStrengthWorkout = openStrengthIfHasSets,
+                            onOpenWorkout = onOpenWorkout,
+                            onOpenSheet = { detailSheetRow = it },
+                        )
+                    },
+                    onEdit = { editRow, isCopy -> dialog = DialogTarget(editRow, isCopy) },
+                    onRelabel = { row, sport ->
+                        vm.relabelDetected(row, sport)
+                        pendingNoteSport = WorkoutEditing.displaySport(sport)
+                    },
+                    onDismiss = { vm.dismissDetected(it) },
+                    onDelete = { vm.deleteWorkout(it) },
+                    rowMenu = { row ->
+                        RowActionsMenu(
+                            row = row,
+                            onEdit = { editRow, isCopy -> dialog = DialogTarget(editRow, isCopy) },
+                            onRelabel = { r, sport ->
+                                vm.relabelDetected(r, sport)
+                                pendingNoteSport = WorkoutEditing.displaySport(sport)
+                            },
+                            onDismiss = { vm.dismissDetected(it) },
+                            onDelete = { vm.deleteWorkout(it) },
+                        )
+                    },
+                )
+            }
+            // 9. Start workout / Add workout actions
+            item(key = "rs12c_start_actions") {
+                Rs12cStartActionRow(
+                    isRecording = activeWorkout != null,
+                    isStrapBonded = live.bonded,
+                    onStartWorkout = { showStartSheet = true },
+                    onAddWorkout = { dialog = DialogTarget(null) },
+                )
             }
         } else {
-            // Resolve the effective range + windowed rows + per-sport groups once. #64: the pure
-            // WorkoutFilter narrows the window AFTER the range cut, so every section reads one filtered set.
-            val resolved = effectiveRange(allRows, range, filter)
-            val windowRows = filter.apply(sessions(allRows, resolved))
-            // R9d: windows end at the latest session (v10's sparse-window rule); say so when that isn't today.
-            val windowCaption = rangeCaption(resolved, allRows.maxOfOrNull { it.startTs }, rangeEndingFmt)
-            val groups = sportGroups(windowRows)
-            val fellBack = resolved != range
+            if (allRows.isEmpty()) {
+                item {
+                EmptyWorkouts()
+                }
+            } else {
+                // Resolve the effective range + windowed rows + per-sport groups once. #64: the pure
+                // WorkoutFilter narrows the window AFTER the range cut, so every section reads one filtered set.
+                val resolved = effectiveRange(allRows, range, filter)
+                val windowRows = filter.apply(sessions(allRows, resolved))
+                // R9d: windows end at the latest session (v10's sparse-window rule); say so when that isn't today.
+                val windowCaption = rangeCaption(resolved, allRows.maxOfOrNull { it.startTs }, rangeEndingFmt)
+                val groups = sportGroups(windowRows)
+                val fellBack = resolved != range
 
-            item {
-            RangeBar(
-                range = range,
-                effectiveRange = resolved,
-                rowCount = windowRows.size,
-                fellBack = fellBack,
-                filterActive = filter.isActive,
-                onSelect = { range = it },
-                windowCaption = windowCaption,
-            )
-            }
-            postLogNote?.let { item { PostLogNoteBanner(it) } }
-            item { SummarySection(rows = windowRows, effectiveRange = resolved, groups = groups, caption = windowCaption) }
-            item { CalorieHeatmapSection(recentDays) }
-            item { BreakdownSection(groups = groups, rows = windowRows) }
-            item { ZonesSection(windowRows) }
-            if (recoveryTrend.isNotEmpty()) {
-                item { RecoveryTrendSection(recoveryTrend, recoveryRange.localizedCaption()) }
-            }
-            item {
-            SessionsSection(
-                onOpenWorkout = onOpenWorkout,
-                vm = vm,
-                rows = windowRows,
-                selectionMode = selectionMode,
-                selectedKeys = selectedKeys,
-                onToggleSelectMode = {
-                    selectionMode = !selectionMode
-                    if (!selectionMode) selectedKeys = emptySet()
-                },
-                onToggleRow = { row ->
-                    val key = sessionSelectionKey(row)
-                    selectedKeys = if (key in selectedKeys) selectedKeys - key else selectedKeys + key
-                },
-                onMerge = { chosen ->
-                    if (WorkoutMerge.resolvedSport(chosen) == null) {
-                        mergeSportPrompt = chosen
-                    } else {
-                        vm.mergeWorkouts(chosen)
+                item {
+                RangeBar(
+                    range = range,
+                    effectiveRange = resolved,
+                    rowCount = windowRows.size,
+                    fellBack = fellBack,
+                    filterActive = filter.isActive,
+                    onSelect = { range = it },
+                    windowCaption = windowCaption,
+                )
+                }
+                postLogNote?.let { item { PostLogNoteBanner(it) } }
+                item { SummarySection(rows = windowRows, effectiveRange = resolved, groups = groups, caption = windowCaption) }
+                item { CalorieHeatmapSection(recentDays, allRows) }
+                item { BreakdownSection(groups = groups, rows = windowRows) }
+                item { ZonesSection(windowRows) }
+                if (recoveryTrend.isNotEmpty()) {
+                    item { RecoveryTrendSection(recoveryTrend, recoveryRange.localizedCaption()) }
+                }
+                item {
+                SessionsSection(
+                    onOpenWorkout = onOpenWorkout,
+                    vm = vm,
+                    rows = windowRows,
+                    selectionMode = selectionMode,
+                    selectedKeys = selectedKeys,
+                    onToggleSelectMode = {
+                        selectionMode = !selectionMode
+                        if (!selectionMode) selectedKeys = emptySet()
+                    },
+                    onToggleRow = { row ->
+                        val key = sessionSelectionKey(row)
+                        selectedKeys = if (key in selectedKeys) selectedKeys - key else selectedKeys + key
+                    },
+                    onMerge = { chosen ->
+                        if (WorkoutMerge.resolvedSport(chosen) == null) {
+                            mergeSportPrompt = chosen
+                        } else {
+                            vm.mergeWorkouts(chosen)
+                            selectionMode = false; selectedKeys = emptySet()
+                        }
+                    },
+                    onBulkDelete = { chosen ->
+                        vm.bulkDeleteWorkouts(chosen)
                         selectionMode = false; selectedKeys = emptySet()
-                    }
-                },
-                onBulkDelete = { chosen ->
-                    vm.bulkDeleteWorkouts(chosen)
-                    selectionMode = false; selectedKeys = emptySet()
-                },
-                onCancelSelect = { selectionMode = false; selectedKeys = emptySet() },
-                onEdit = { editRow, isCopy -> dialog = DialogTarget(editRow, isCopy) },
-                onRelabel = { row, sport ->
-                    vm.relabelDetected(row, sport)
-                    pendingNoteSport = WorkoutEditing.displaySport(sport)
-                },
-                onDismiss = { vm.dismissDetected(it) },
-                onDelete = { vm.deleteWorkout(it) },
-            )
+                    },
+                    onCancelSelect = { selectionMode = false; selectedKeys = emptySet() },
+                    onEdit = { editRow, isCopy -> dialog = DialogTarget(editRow, isCopy) },
+                    onRelabel = { row, sport ->
+                        vm.relabelDetected(row, sport)
+                        pendingNoteSport = WorkoutEditing.displaySport(sport)
+                    },
+                    onDismiss = { vm.dismissDetected(it) },
+                    onDelete = { vm.deleteWorkout(it) },
+                )
+                }
+            }
+
+            // Start / Add moved to the bottom (the board's floating Start-workout button).
+            item {
+            WorkoutStartSection(vm, onAdd = { dialog = DialogTarget(null) })
             }
         }
+    }
 
-        // Start / Add moved to the bottom (the board's floating Start-workout button).
-        item {
-        WorkoutStartSection(vm, onAdd = { dialog = DialogTarget(null) })
+    if (showStartSheet) {
+        Rs12cStartWorkoutSheet(
+            onDismiss = { showStartSheet = false },
+            onStart = { sport, gpsOn ->
+                showStartSheet = false
+                if (gpsOn) {
+                    pendingStartSport = sport
+                    requestStartGps()
+                } else {
+                    vm.startWorkout(sport, gpsEnabled = false)
+                    showLiveWorkout = true
+                }
+            },
+        )
+    }
+
+    if (showLiveWorkout && activeWorkout != null) {
+        Dialog(
+            onDismissRequest = { showLiveWorkout = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            LiveWorkoutScreen(vm = vm, onClose = { showLiveWorkout = false })
         }
+    }
+
+    detailSheetRow?.let { row ->
+        WorkoutDetailSheet(
+            vm = vm,
+            row = row,
+            onDismiss = { detailSheetRow = null },
+            onFullDetails = onOpenWorkout?.let { open -> { open(row) } },
+        )
     }
 
     // #64: name an all-detected merge (no sport to inherit) before committing it.
@@ -841,11 +1077,22 @@ internal fun calorieLevelColor(level: Int): Color =
 // [ActivityHeatmap] (parity with the Swift twin); this composable is just the Compose renderer. Hidden
 // entirely when there's no daily-calorie data yet.
 @Composable
-private fun CalorieHeatmapSection(recentDays: List<com.noop.data.DailyMetric>) {
-    val values = remember(recentDays) {
-        recentDays.mapNotNull { d -> d.activeKcalEst?.let { d.day to it } }
+private fun CalorieHeatmapSection(
+    recentDays: List<com.noop.data.DailyMetric>,
+    workouts: List<com.noop.data.WorkoutRow> = emptyList(),
+) {
+    val values = remember(recentDays, workouts) {
+        val fromDaily = recentDays.mapNotNull { d -> d.activeKcalEst?.let { d.day to it } }
             .groupBy({ it.first }, { it.second })
             .mapValues { (_, v) -> v.max() }
+        // RS-11: a day with no daily active-calorie figure (imported workouts, or a day the strap was off) still
+        // shows what its workouts burned, so the grid is not blank beside a list of sessions.
+        val zone = java.time.ZoneId.systemDefault()
+        val fromWorkouts = workouts.filter { (it.energyKcal ?: 0.0) > 0.0 }
+            .groupBy { java.time.Instant.ofEpochSecond(it.startTs).atZone(zone).toLocalDate().toString() }
+            .mapValues { (_, rows) -> rows.sumOf { it.energyKcal ?: 0.0 } }
+            .filterKeys { it !in fromDaily }
+        fromDaily + fromWorkouts
     }
     // R9a V2-8 (J-02): the logical day (04:00), as every other day-keyed read, once approved.
     val today = remember {
@@ -1616,44 +1863,10 @@ internal fun WorkoutDetailContent(vm: AppViewModel, row: WorkoutRow, showHeader:
         steps?.let { DetailRow("Steps", "${grouped(it.toDouble())} steps") }  // #398, on-foot sports
         if (!row.notes.isNullOrBlank()) DetailRow("Notes", row.notes)
 
-        // Export the recorded GPS route as a GPX/FIT file (Strava / Garmin Connect / any GPS app).
-        // Only when a route with a drawable path was recorded; the file is built on-device and shared.
+        // Export the recorded GPS route; shared with the workout page.
         row.routePolyline?.let { poly ->
-            val track = remember(poly) { RouteMath.decode(poly) }
-            if (track.size >= 2) {
-                val exportCtx = LocalContext.current
-                val exportScope = rememberCoroutineScope()
-                CardDivider()
-                Text("Export route", style = NoopType.subhead, color = Palette.textPrimary)
-                Text(
-                    "Save this GPS route as a file to import into Strava, Garmin Connect, or another app. " +
-                        "Built on your phone — nothing is uploaded until you choose to share it.",
-                    style = NoopType.footnote,
-                    color = Palette.textTertiary,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    NoopButton(
-                        text = "GPX",
-                        kind = NoopButtonKind.Secondary,
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            exportScope.launch {
-                                RouteExportShare.share(exportCtx, RouteExport.Format.GPX, track, row)
-                            }
-                        },
-                    )
-                    NoopButton(
-                        text = "FIT",
-                        kind = NoopButtonKind.Secondary,
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            exportScope.launch {
-                                RouteExportShare.share(exportCtx, RouteExport.Format.FIT, track, row)
-                            }
-                        },
-                    )
-                }
-            }
+            CardDivider()
+            RouteExportBlock(row, poly)
         }
 
         // #796 - per-session Effort contribution. The session's captured strain re-homed from a plain
@@ -2131,6 +2344,10 @@ internal fun WorkoutTimeDragTimeline(
     val dayStartSec = dayStart / 1000L
     val currentStart by rememberUpdatedState(startMillis)
     val currentEnd by rememberUpdatedState(endMillis)
+    // The gesture below is keyed on the day only, so it must not keep the first composition's callbacks: they
+    // clamp against the times of that composition.
+    val currentOnStartChange by rememberUpdatedState(onStartChange)
+    val currentOnEndChange by rememberUpdatedState(onEndChange)
     // The window is NOT derived from the live handles (the axis would slide under the finger); it opens from
     // the predicted span once per day and then only changes by gesture.
     var window by remember(dayStart) {
@@ -2167,7 +2384,7 @@ internal fun WorkoutTimeDragTimeline(
                 val lo = pts.minOf { it.bpm }.toFloat()
                 val hi = pts.maxOf { it.bpm }.toFloat().coerceAtLeast(lo + 10f)
                 val pad = 10.dp.toPx()
-                val step = (pts.size / (size.width / 2f)).toInt().coerceAtLeast(1)
+                val step = (pts.size / (size.width / 3f)).toInt().coerceAtLeast(1)
                 val path = Path()
                 var first = true
                 for (i in pts.indices step step) {
@@ -2175,7 +2392,8 @@ internal fun WorkoutTimeDragTimeline(
                     val y = pad + (1f - (pts[i].bpm - lo) / (hi - lo)) * (size.height - 2 * pad)
                     if (first) { path.moveTo(x, y); first = false } else path.lineTo(x, y)
                 }
-                val stroke = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                // RS-11e (C2): a finer line, in step with the workout page's heart-rate chart.
+                val stroke = Stroke(width = 1.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                 drawPath(path, Ridge.inkSubtle.copy(alpha = 0.55f), style = stroke)
                 clipRect(left = x0, right = x1) { drawPath(path, lineColour, style = stroke) }
             }
@@ -2187,6 +2405,16 @@ internal fun WorkoutTimeDragTimeline(
             val line = 2.dp.toPx()
             if (xs(startMillis) in 0f..size.width) drawLine(Ridge.brand, Offset(x0, 0f), Offset(x0, size.height), strokeWidth = line)
             if (xs(endMillis) in 0f..size.width) drawLine(Ridge.brand, Offset(x1, 0f), Offset(x1, size.height), strokeWidth = line)
+            // The board's pill handles, one on each line.
+            val knob = Size(16.dp.toPx(), 36.dp.toPx())
+            val corner = androidx.compose.ui.geometry.CornerRadius(knob.width / 2)
+            listOf(startMillis to x0, endMillis to x1).forEach { (at, x) ->
+                if (xs(at) in 0f..size.width) {
+                    val topLeft = Offset(x - knob.width / 2, (size.height - knob.height) / 2)
+                    drawRoundRect(Ridge.brand, topLeft, knob, corner)
+                    drawRoundRect(Ridge.bg000, topLeft, knob, corner, style = Stroke(3.dp.toPx()))
+                }
+            }
         }
 
         Box(
@@ -2222,8 +2450,8 @@ internal fun WorkoutTimeDragTimeline(
                                     val ms = (w.fromSec + (t * w.spanSec).toLong()) * 1000L
                                     // Snap to the minute.
                                     val snapped = (ms / 60_000L) * 60_000L
-                                    if (handle == 0) onStartChange(snapped.coerceAtMost(currentEnd - 60_000L))
-                                    else onEndChange(snapped.coerceAtLeast(currentStart + 60_000L))
+                                    if (handle == 0) currentOnStartChange(snapped.coerceAtMost(currentEnd - 60_000L))
+                                    else currentOnEndChange(snapped.coerceAtLeast(currentStart + 60_000L))
                                     ch.consume()
                                 }
                             }
@@ -2240,7 +2468,7 @@ internal fun WorkoutTimeDragTimeline(
 /** A date row for the manual sheet (the board's <input type=date>): picks a day, returning its local
  *  midnight, so the caller can shift both ends to it while preserving the time of day. */
 @Composable
-private fun WorkoutDateField(millis: Long, onPick: (Long) -> Unit) {
+internal fun WorkoutDateField(millis: Long, onPick: (Long) -> Unit) {
     val context = LocalContext.current
     val label = remember(millis) { SimpleDateFormat("d MMM yyyy", Locale.US).format(java.util.Date(millis)) }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2293,7 +2521,7 @@ internal fun TimelineTile(label: String, value: String, modifier: Modifier = Mod
 }
 
 @Composable
-private fun ManualWorkoutDialog(
+internal fun ManualWorkoutDialog(
     vm: AppViewModel,
     editing: WorkoutRow?,
     isCopy: Boolean = false,
@@ -2382,90 +2610,57 @@ private fun ManualWorkoutDialog(
     if (ridgeShell) {
         val context = LocalContext.current
         com.noop.ui.ridge.RidgeSheet(onDismiss = onDismiss) {
-            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        if (editing == null) "Add workout" else "Edit workout",
-                        style = RidgeType.titleLg,
-                        color = Ridge.ink,
-                        modifier = Modifier.weight(1f).semantics { heading() },
-                    )
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Filled.Close, contentDescription = uiString(R.string.l10n_workouts_screen_cancel_77dfd213), tint = Ridge.inkMuted)
-                    }
-                }
-
-                // Activity type — the shared catalogue (the full WHOOP list) with a free-text fallback.
-                SportPickerField(sport, onChange = { sport = it })
-
-                // Date — shifts both ends to the chosen day, preserving the time of day.
-                WorkoutDateField(startMillis) { newStart ->
+            ActivityTimeSheetContent(
+                title = if (editing == null) "Add workout" else "Edit workout",
+                // Activity type: the shared catalogue (the full WHOOP list) with a free-text fallback.
+                activity = { SportPickerField(sport, onChange = { sport = it }) },
+                startMillis = startMillis,
+                endMillis = endMillis,
+                durationText = durationMin.ifBlank { "–" } + " min",
+                hr = dayHr,
+                // The date shifts both ends to the chosen day, preserving the time of day.
+                onDatePicked = { newStart ->
                     val shift = newStart - startOfDayMillis(startMillis)
                     startMillis = (startMillis + shift).coerceAtMost(System.currentTimeMillis())
                     endMillis = endMillis + shift
                     durationMin = WorkoutEditing.spanDurationMin(startMillis / 1000L, endMillis / 1000L).toString()
-                }
-
-                // Draggable start/end timeline (the board's "Start and end").
-                WorkoutTimeDragTimeline(
-                    startMillis = startMillis,
-                    endMillis = endMillis,
-                    hr = dayHr,
-                    onStartChange = { newStart ->
-                        val spanMillis = endMillis - startMillis
-                        val clamped = newStart.coerceAtMost(System.currentTimeMillis() - spanMillis)
-                        endMillis = WorkoutEditing.endAfterStartMove(startMillis / 1000L, endMillis / 1000L, clamped / 1000L) * 1000L
-                        startMillis = clamped
-                        durationMin = WorkoutEditing.spanDurationMin(startMillis / 1000L, endMillis / 1000L).toString()
-                    },
-                    onEndChange = { newEnd ->
-                        endMillis = newEnd.coerceAtMost(System.currentTimeMillis())
-                        durationMin = WorkoutEditing.spanDurationMin(startMillis / 1000L, endMillis / 1000L).toString()
-                    },
-                )
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    TimelineTile("Start", timeOfDayLabel(startMillis), Modifier.weight(1f))
-                    TimelineTile("End", timeOfDayLabel(endMillis), Modifier.weight(1f))
-                    TimelineTile("Duration", durationMin.ifBlank { "–" } + " min", Modifier.weight(1f))
-                }
-
-                // No distance / HR / calories entry — the user does not enter these (board parity).
-
-                if (built == null) {
-                    Text(
-                        uiString(R.string.l10n_workouts_screen_enter_a_sport_a_positive_duration_3da88ad5),
-                        style = RidgeType.bodySm, color = Ridge.inkSubtle,
-                    )
-                }
-                if (built != null && WorkoutEditing.avgHrEdited(built, editing)) {
-                    Text(
-                        uiString(R.string.l10n_workouts_screen_avg_hr_is_shown_as_typed_2c8db249),
-                        style = RidgeType.bodySm, color = Ridge.inkSubtle,
-                    )
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    com.noop.ui.ridge.RidgeButton(
-                        uiString(R.string.l10n_workouts_screen_cancel_77dfd213),
-                        onDismiss,
-                        modifier = Modifier.weight(1f),
-                        kind = com.noop.ui.ridge.RidgeButtonKind.Secondary,
-                    )
-                    com.noop.ui.ridge.RidgeButton(
-                        if (editing == null) "Add" else "Save",
-                        {
-                            val replacing = WorkoutEditing.replacingRowFor(editing, isCopy)
-                            built?.let {
-                                RecentSportsPrefs.record(context, it.sport)
-                                onSave(it, replacing)
-                            }
-                        },
-                        modifier = Modifier.weight(1f),
-                        kind = com.noop.ui.ridge.RidgeButtonKind.Primary,
-                    )
-                }
-            }
+                },
+                onStartChange = { newStart ->
+                    val spanMillis = endMillis - startMillis
+                    val clamped = newStart.coerceAtMost(System.currentTimeMillis() - spanMillis)
+                    endMillis = WorkoutEditing.endAfterStartMove(startMillis / 1000L, endMillis / 1000L, clamped / 1000L) * 1000L
+                    startMillis = clamped
+                    durationMin = WorkoutEditing.spanDurationMin(startMillis / 1000L, endMillis / 1000L).toString()
+                },
+                onEndChange = { newEnd ->
+                    endMillis = newEnd.coerceAtMost(System.currentTimeMillis())
+                    durationMin = WorkoutEditing.spanDurationMin(startMillis / 1000L, endMillis / 1000L).toString()
+                },
+                confirmLabel = if (editing == null) "Add" else "Save",
+                onDismiss = onDismiss,
+                onConfirm = {
+                    val replacing = WorkoutEditing.replacingRowFor(editing, isCopy)
+                    built?.let {
+                        RecentSportsPrefs.record(context, it.sport)
+                        onSave(it, replacing)
+                    }
+                },
+                // No distance / HR / calories entry: the user does not enter these (board parity).
+                notes = {
+                    if (built == null) {
+                        Text(
+                            uiString(R.string.l10n_workouts_screen_enter_a_sport_a_positive_duration_3da88ad5),
+                            style = RidgeType.bodySm, color = Ridge.inkSubtle,
+                        )
+                    }
+                    if (built != null && WorkoutEditing.avgHrEdited(built, editing)) {
+                        Text(
+                            uiString(R.string.l10n_workouts_screen_avg_hr_is_shown_as_typed_2c8db249),
+                            style = RidgeType.bodySm, color = Ridge.inkSubtle,
+                        )
+                    }
+                },
+            )
         }
         return
     }
@@ -2978,7 +3173,7 @@ private val timeFmt: DateTimeFormatter =
     DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT)
         .withLocale(Locale.getDefault()).withZone(ZoneId.systemDefault())
 
-private fun dateLabel(ts: Long): String = dateFmt.format(Instant.ofEpochSecond(ts))
+internal fun dateLabel(ts: Long): String = dateFmt.format(Instant.ofEpochSecond(ts))
 private fun timeLabel(ts: Long): String = timeFmt.format(Instant.ofEpochSecond(ts))
 
 /** Session span "HH:mm–HH:mm"; start-only when the end isn't after the start (#157). */
@@ -2995,7 +3190,7 @@ private fun durationLabel(s: Double?): String {
 
 private fun oneDecimal(v: Double): String = String.format(Locale.US, "%.1f", v)
 
-private fun grouped(v: Double): String = String.format(Locale.US, "%,d", v.roundToInt())
+internal fun grouped(v: Double): String = String.format(Locale.US, "%,d", v.roundToInt())
 
 // MARK: - Sport icons (Material equivalents of the SF Symbols used on macOS)
 
@@ -3083,92 +3278,53 @@ private fun sportIconFuzzy(sport: String): ImageVector {
     }
 }
 
-/**
- * The Ridge workout page (R7b-2, G-03, `WorkoutDetail.dc.html`): the session named by its start time, with the same
- * [WorkoutDetailContent] the sheet shows, in a Ridge glass card under the page header. Sections without data stay
- * hidden (D-17). A start time that no longer matches a session (deleted, or a stale link) says so.
- */
+/** Save a recorded GPS route as a GPX or FIT file. Draws nothing when the route has no drawable path. */
 @Composable
-internal fun RidgeWorkoutPage(vm: AppViewModel, startTs: Long) {
-    var row by remember(startTs) { mutableStateOf<WorkoutRow?>(null) }
-    var loaded by remember(startTs) { mutableStateOf(false) }
-    var editing by remember { mutableStateOf<WorkoutRow?>(null) }
-    LaunchedEffect(startTs) {
-        row = runCatching {
-            WorkoutEditing.dedupCrossSource(vm.repo.workoutsAllSources(vm.deviceId, startTs - 1, startTs + 1))
-                .firstOrNull { it.startTs == startTs }
-        }.getOrNull()
-        loaded = true
-    }
-    val ctx = LocalContext.current
-    val showDayCycleBackground = remember { NoopPrefs.showDayCycleBackground(ctx) }
-    CompositionLocalProvider(LocalGlassCards provides true) {
-        LazyScreenScaffold(title = null, topBackground = screenBackdropSlot(showDayCycleBackground, false)) {
-            item {
-                val back = androidx.activity.compose.LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Ridge.space2)) {
-                    com.noop.ui.ridge.RidgeBackButton(uiString(R.string.l10n_onboarding_screen_back_b52b36b7), onClick = { back?.onBackPressed() })
-                    Column(verticalArrangement = Arrangement.spacedBy(Ridge.space1), modifier = Modifier.weight(1f)) {
-                        com.noop.ui.ridge.RidgeEyebrow(row?.let { dateLabel(it.startTs) } ?: uiString(R.string.workout_page_eyebrow))
-                        Text(
-                            row?.let { WorkoutEditing.displaySport(it.sport) } ?: uiString(R.string.nav_workouts),
-                            style = RidgeType.titleLg, color = Ridge.ink,
-                        )
-                    }
-                    // The board's header: an Edit (pencil) button and the sport glyph in an effort-blue circle.
-                    if (row != null) {
-                        IconButton(onClick = { editing = row }) {
-                            Icon(Icons.Filled.Edit, contentDescription = "Edit workout", tint = Ridge.inkMuted)
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(CircleShape)
-                                .background(Ridge.effort.copy(alpha = 0.16f))
-                                .border(1.dp, Ridge.effort.copy(alpha = 0.4f), CircleShape),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(sportIcon(row!!.sport), contentDescription = null, tint = Ridge.effort, modifier = Modifier.size(22.dp))
-                        }
-                    }
-                }
-            }
-            // B2-Ra (D3): where the workout came from, as the board's chip under the header.
-            row?.let { r ->
-                item {
-                    Text(
-                        stringResource(workoutSourceChipRes(r.deviceId, r.source)),
-                        style = RidgeType.bodySm, color = Ridge.inkMuted,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(Ridge.radiusPill))
-                            .background(Ridge.glassFill)
-                            .border(1.dp, Ridge.glassStroke, RoundedCornerShape(Ridge.radiusPill))
-                            .padding(horizontal = 12.dp, vertical = 5.dp),
-                    )
-                }
-            }
-            item {
-                when {
-                    row != null -> WorkoutDetailContent(vm, row!!)
-                    loaded -> DataPendingNote(title = uiString(R.string.workout_not_found), body = uiString(R.string.workout_not_found_body))
-                }
-            }
-        }
-    }
-    editing?.let { target ->
-        ManualWorkoutDialog(
-            vm = vm,
-            editing = target,
-            onDismiss = { editing = null },
-            onSave = { saved, replacing ->
-                vm.saveManualWorkout(saved, replacing)
-                row = saved
-                editing = null
-            },
+internal fun RouteExportBlock(row: WorkoutRow, poly: String) {
+    val track = remember(poly) { RouteMath.decode(poly) }
+    if (track.size >= 2) {
+        val exportCtx = LocalContext.current
+        val exportScope = rememberCoroutineScope()
+        Text("Export route", style = NoopType.subhead, color = Palette.textPrimary)
+        Text(
+            "Save this GPS route as a file to import into Strava, Garmin Connect, or another app. " +
+                "Built on your phone — nothing is uploaded until you choose to share it.",
+            style = NoopType.footnote,
+            color = Palette.textTertiary,
         )
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            NoopButton(
+                text = "GPX",
+                kind = NoopButtonKind.Secondary,
+                modifier = Modifier.weight(1f),
+                onClick = {
+                    exportScope.launch {
+                        RouteExportShare.share(exportCtx, RouteExport.Format.GPX, track, row)
+                    }
+                },
+            )
+            NoopButton(
+                text = "FIT",
+                kind = NoopButtonKind.Secondary,
+                modifier = Modifier.weight(1f),
+                onClick = {
+                    exportScope.launch {
+                        RouteExportShare.share(exportCtx, RouteExport.Format.FIT, track, row)
+                    }
+                },
+            )
+        }
     }
 }
 
+/** [RouteExportBlock] in the workout page's glass card. */
+@Composable
+internal fun RouteExportCard(row: WorkoutRow, poly: String) {
+    if (remember(poly) { RouteMath.decode(poly) }.size < 2) return
+    com.noop.ui.ridge.GlassCard(Modifier.fillMaxWidth(), contentPadding = androidx.compose.foundation.layout.PaddingValues(18.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(Ridge.space3)) { RouteExportBlock(row, poly) }
+    }
+}
 
 /** One section of the workout page: its own glass card on the Ridge page, a divider-separated block elsewhere. */
 @Composable

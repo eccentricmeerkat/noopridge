@@ -11,6 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import com.noop.R
 import com.noop.ui.ridge.RidgeBackButton
 import com.noop.ui.ridge.RidgeSegmentedPills
@@ -27,20 +28,23 @@ internal enum class InsightsMode(val route: String, @StringRes val labelRes: Int
     INTELLIGENCE("intelligence", R.string.nav_intelligence, R.string.insights_ridge_sub_intelligence),
 }
 
-/** The board's header (a back chevron beside "Insights"; this page keeps the mode's line under it), then the three modes as full-width pills. */
+/** The board's header (a back chevron beside "Insights" + mode subtitle), then the three modes as full-width pills. */
 @Composable
 internal fun RidgeInsightsHeader(mode: InsightsMode, onMode: (InsightsMode) -> Unit) {
     val back = androidx.activity.compose.LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
-    Column(verticalArrangement = Arrangement.spacedBy(Ridge.space3)) {
-        Column(verticalArrangement = Arrangement.spacedBy(Ridge.space1)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Ridge.space2)) {
-                RidgeBackButton(stringResource(R.string.l10n_onboarding_screen_back_b52b36b7), onClick = { back?.onBackPressed() })
+    Column(verticalArrangement = Arrangement.spacedBy(Ridge.space4)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Ridge.space2),
+        ) {
+            RidgeBackButton(stringResource(R.string.l10n_onboarding_screen_back_b52b36b7), onClick = { back?.onBackPressed() })
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     stringResource(R.string.nav_insights), style = RidgeType.titleLg, color = Ridge.ink,
                     modifier = Modifier.semantics { heading() },
                 )
+                Text(stringResource(mode.subRes), style = RidgeType.bodySm, color = Ridge.inkMuted)
             }
-            Text(stringResource(mode.subRes), style = RidgeType.bodySm, color = Ridge.inkMuted)
         }
         val labels = InsightsMode.entries.associateWith { stringResource(it.labelRes) }
         RidgeSegmentedPills(

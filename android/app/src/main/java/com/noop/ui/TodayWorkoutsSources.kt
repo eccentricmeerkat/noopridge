@@ -8,6 +8,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.material.icons.filled.SelfImprovement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -32,6 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -55,6 +57,8 @@ internal fun TodayWorkoutsSection(
     onOpenWorkouts: () -> Unit,
     /** RS-5a: a tapped nap opens the nap editor (the main sleep still opens Sleep). */
     onEditNap: (com.noop.data.SleepSession) -> Unit = {},
+    /** A tapped breathing session opens the Mind screen. */
+    onOpenMind: () -> Unit = {},
 ) {
     // C-06 (Main.dc.html "Today · Activities"): the selected day's activities only, product owner C06-1.
     // Sleep counts as an activity, so a day with a night is never empty. Chronological, sleep first.
@@ -93,6 +97,7 @@ internal fun TodayWorkoutsSection(
             if (workout == null) {
                 when (activity) {
                     is TodayActivity.Nap -> ActivitySleepRow(activity.session, { onEditNap(activity.session) }, nap = true)
+                    is TodayActivity.Mind -> ActivityMindRow(activity.row, onOpenMind)
                     is TodayActivity.Sleep -> ActivitySleepRow(activity.session, onOpenSleep)
                     is TodayActivity.Workout -> Unit
                 }
@@ -341,6 +346,7 @@ internal sealed interface TodayActivity {
     data class Sleep(val session: SleepSession) : TodayActivity { override val startTs: Long get() = session.startTs }
     data class Nap(val session: SleepSession) : TodayActivity { override val startTs: Long get() = session.effectiveStartTs }
     data class Workout(val row: WorkoutRow) : TodayActivity { override val startTs: Long get() = row.startTs }
+    data class Mind(val row: com.noop.data.MindSessionRow) : TodayActivity { override val startTs: Long get() = row.startedAt }
 }
 
 /** The selected day's activities, oldest first: its main sleep (if any), its naps (SQ5) and the workouts that START
@@ -350,8 +356,52 @@ internal fun todayActivities(day: DayActivity): List<TodayActivity> {
     return (
         listOfNotNull(day.sleep?.let { TodayActivity.Sleep(it) }) +
             day.naps.map { TodayActivity.Nap(it) } +
-            workouts.map { TodayActivity.Workout(it) }
+            workouts.map { TodayActivity.Workout(it) } +
+            day.mind.map { TodayActivity.Mind(it) }
         ).sortedBy { it.startTs }
+}
+
+/** The label of a mind session's kind on its Activities row. */
+internal fun mindActivityLabel(kind: String): Int = when (kind) {
+    "body_scan" -> R.string.today_activity_body_scan
+    "meditation", "unguided" -> R.string.today_activity_meditation
+    else -> R.string.today_activity_breathing
+}
+
+/** The icon of a mind session's kind: breathing is the wind glyph, meditation and body scan the seated figure. */
+internal fun mindActivityIcon(kind: String): androidx.compose.ui.graphics.vector.ImageVector = when (kind) {
+    "body_scan", "meditation", "unguided" -> Icons.Filled.SelfImprovement
+    else -> RidgeIcons.wind
+}
+
+/** A breathing (or other mind) session on Today's Activities: its kind, start time and length. */
+@Composable
+private fun ActivityMindRow(row: com.noop.data.MindSessionRow, onOpen: () -> Unit) {
+    val minutes = (row.durationSec / 60).coerceAtLeast(1)
+    val duration = if (minutes >= 60) "${minutes / 60}h ${minutes % 60}m" else "${minutes}m"
+    val fmt = remember {
+        DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withLocale(Locale.getDefault()).withZone(ZoneId.systemDefault())
+    }
+    val title = stringResource(mindActivityLabel(row.kind))
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClickLabel = title, onClick = onOpen)
+            .padding(vertical = ACTIVITY_ROW_PAD),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Ridge.space4),
+    ) {
+        // RS-11b (B1): mind sessions use the Mind accent, and meditation reads differently from breathing.
+        ActivityTile(mindActivityIcon(row.kind), Ridge.dataMindfulness)
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = RidgeType.listTitle, color = Ridge.ink, maxLines = 1)
+            Text(
+                listOf(fmt.format(Instant.ofEpochSecond(row.startedAt)), localizedMetricValue(duration)).joinToString("  ·  "),
+                style = RidgeType.bodySm, color = Ridge.inkMuted, maxLines = 1,
+            )
+        }
+        Icon(RidgeIcons.chevronRight, contentDescription = null, tint = Ridge.inkMuted, modifier = Modifier.size(20.dp))
+    }
 }
 
 /** B2-1b (owner, 19 Nov 2026): the Activities rows are a few dp shorter than the 76 dp they were (tile 52 to 44 dp, padding
@@ -381,8 +431,16 @@ private fun ActivitySleepRow(sleep: SleepSession, onOpenSleep: () -> Unit, nap: 
     val from = if (nap) sleep.effectiveStartTs else sleep.startTs
     val minutes = ((sleep.endTs - from).coerceAtLeast(0L) / 60).toInt()
     val duration = if (minutes >= 60) "${minutes / 60}h ${minutes % 60}m" else "${minutes}m"
-    val span = workoutTimeFmt.format(Instant.ofEpochSecond(from)) + " - " +
-        workoutTimeFmt.format(Instant.ofEpochSecond(sleep.endTs))
+    val context = LocalContext.current
+    val nightZone = remember(sleep.zoneId, sleep.endTs, context) {
+        resolveSleepZone(sleep, com.noop.data.ZoneHistoryStore.clock(context))
+    }
+    val fmt = remember(nightZone) {
+        DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT)
+            .withLocale(Locale.getDefault()).withZone(nightZone)
+    }
+    val span = fmt.format(Instant.ofEpochSecond(from)) + " - " +
+        fmt.format(Instant.ofEpochSecond(sleep.endTs))
     Row(
         modifier = Modifier
             .fillMaxWidth()

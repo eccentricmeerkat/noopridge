@@ -1,5 +1,10 @@
 package com.noop.ui
 
+import com.noop.ingest.WearableExportImporter
+import com.noop.ingest.XiaomiBandImporter
+import com.noop.ingest.NutritionCsvImporter
+import com.noop.ingest.LiftingImporter
+import com.noop.ingest.ActivityFileImporter
 import com.noop.R
 import androidx.compose.ui.res.stringResource
 import android.Manifest
@@ -64,6 +69,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -257,7 +263,7 @@ private fun RidgeOnboardingFlow(
     fun next() { pageIndex = ridgeNextIndex(pageIndex, pages, termsAccepted, live.bonded) }
     fun back() { pageIndex = ridgeBackIndex(pageIndex, pages, termsAccepted, live.bonded) }
     fun complete() {
-        prefs.edit().remove(KEY_RIDGE_ONBOARDING_PAGE).apply()
+        prefs.edit().remove(KEY_RIDGE_ONBOARDING_PAGE).remove(KEY_RIDGE_ONBOARDING_RESTORED).apply()
         viewModel.promoteBackgroundConnectionIfActive()
         onFinished()
     }
@@ -308,10 +314,22 @@ private fun RidgeOnboardingFlow(
             viewModel, pageIndex, total, onBack = { back() }, onNext = { next() },
             onSkip = { pageIndex = pages.lastIndex },
         )
+        OnboardingPage.Import -> RidgeImportStepHost(
+            viewModel = viewModel,
+            index = pageIndex,
+            total = total,
+            onBack = { back() },
+            onNext = { next() },
+            onSkip = { pageIndex = pages.lastIndex },
+        )
         OnboardingPage.RidgeCoach -> RidgeCoachStep(
             pageIndex, total, onBack = { back() }, onNext = { next() }, onSkip = { pageIndex = pages.lastIndex },
         )
         OnboardingPage.RidgeFirstNights -> RidgeFirstNightsStep(pageIndex, total, onBack = { back() }, onFinish = { complete() })
+        OnboardingPage.Profile -> RidgeAboutYouStep(
+            pageIndex, total, onBack = { back() }, onNext = { advance(page) },
+            onSkip = if (ridgeCanSkip(pageIndex, pages)) { { pageIndex = pages.lastIndex } } else null,
+        )
         OnboardingPage.RidgeTerms -> RidgeTermsStep(
             index = pageIndex, total = total, onBack = { back() },
             onAccept = {
@@ -935,12 +953,200 @@ private fun ProfileStep() {
 }
 
 @Composable
+private fun RidgeImportStepHost(
+    viewModel: AppViewModel,
+    index: Int,
+    total: Int,
+    onBack: () -> Unit,
+    onNext: () -> Unit,
+    onSkip: (() -> Unit)?,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var localBusy by remember { mutableStateOf(false) }
+    val importRunning by DataImportRunner.running.collectAsStateWithLifecycle()
+    val busy = localBusy || importRunning != null
+    var status by rememberSaveable { mutableStateOf<String?>(null) }
+    var hcReadCategories by remember {
+        mutableStateOf(HealthConnectImporter.selectedCategories(context))
+    }
+    val importingText = uiString(R.string.onboarding_importing)
+    val importLabel = uiString(R.string.onboarding_import_label)
+    val importFailed = uiString(R.string.onboarding_failed)
+    val healthConnectDenied = uiString(R.string.onboarding_health_connect_denied)
+    val alreadyRunning = uiString(R.string.import_already_running)
+
+    var working by rememberSaveable { mutableStateOf<HistorySource?>(null) }
+    // A backup restore restarts the app, which comes back to this step: the row it was started from is read back here.
+    var done by rememberSaveable {
+        mutableStateOf(
+            listOfNotNull(
+                NoopPrefs.of(context).getString(KEY_RIDGE_ONBOARDING_RESTORED, null)
+                    ?.let { saved -> HistorySource.entries.firstOrNull { it.name == saved } },
+            ),
+        )
+    }
+
+    fun runImport(block: suspend () -> ImportSummary) {
+        val source = working
+        val started = DataImportRunner.start(
+            label = importLabel,
+            block = block,
+            onError = { ImportSummary.failure(importLabel, it.message ?: importFailed) },
+        ) { summary ->
+            emitImportTrace(context, viewModel, summary)
+            status = summary.message
+            if (source != null && summary.totalRows > 0) done = done + source
+            Toast.makeText(context, summary.message, Toast.LENGTH_LONG).show()
+        }
+        status = if (started) importingText else alreadyRunning
+        if (!started) Toast.makeText(context, alreadyRunning, Toast.LENGTH_LONG).show()
+    }
+
+    val whoopImportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri -> if (uri != null) runImport { WhoopCsvImporter.importZip(context, uri, viewModel.repo) } }
+
+    val appleImportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri -> if (uri != null) runImport { AppleHealthImporter.importExport(context, uri, viewModel.repo) } }
+
+    val xiaomiImportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri -> if (uri != null) runImport { XiaomiBandImporter.importExport(context, uri, viewModel.repo) } }
+
+    val nutritionImportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri -> if (uri != null) runImport { NutritionCsvImporter.importCsv(context, uri, viewModel.repo) } }
+
+    val liftingImportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) runImport { LiftingImporter.importExport(context, uri, viewModel.repo).also { viewModel.loadWorkouts() } }
+    }
+
+    val openStrapLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri -> if (uri != null) runImport { com.noop.ingest.OpenStrapImporter.importExport(context, uri, viewModel.repo) } }
+
+    val wearableImportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri -> if (uri != null) runImport { WearableExportImporter.importExport(context, uri, viewModel.repo) } }
+
+    val activityImportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) runImport {
+            ActivityFileImporter.importExport(context, uri, viewModel.repo).also { summary ->
+                viewModel.loadWorkouts()
+                if (summary.totalRows > 0) registerActivityFileSource(viewModel)
+            }
+        }
+    }
+
+    val restoringText = uiString(R.string.onboarding_restoring_backup)
+    val noopbakLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            localBusy = true
+            status = restoringText
+            BackupImportRunner.start(
+                context, uri,
+                // The wizard is left unfinished: after the restart it resumes on this step, which is already saved.
+                beforeRestart = {
+                    NoopPrefs.of(context).edit()
+                        .putString(KEY_RIDGE_ONBOARDING_RESTORED, (working ?: HistorySource.NOOP).name)
+                        .commit()
+                },
+            ) { r ->
+                localBusy = false
+                when (r) {
+                    is DataBackup.ImportResult.NeedsRestart -> Unit
+                    is DataBackup.ImportResult.Failed -> status = r.message
+                    is DataBackup.ImportResult.TooLarge -> status = r.message
+                }
+            }
+        }
+    }
+
+    val hcPermissionLauncher = rememberLauncherForActivityResult(
+        PermissionController.createRequestPermissionResultContract(),
+    ) { _ ->
+        scope.launch {
+            val granted = runCatching {
+                HealthConnectImporter.client(context).permissionController.getGrantedPermissions()
+            }.getOrDefault(emptySet())
+            val selectedPermissions = HealthConnectImporter.permissionsFor(hcReadCategories)
+            if (granted.any { it in selectedPermissions }) {
+                runImport { HealthConnectImporter.import(context, viewModel.repo, ProfileStore.from(context).heightCm) }
+            } else {
+                status = healthConnectDenied
+                Toast.makeText(context, healthConnectDenied, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    val healthConnectAvailable = remember {
+        HealthConnectImporter.sdkStatus(context) == HealthConnectClient.SDK_AVAILABLE
+    }
+
+    fun startHealthConnect() {
+        scope.launch {
+            val granted = runCatching {
+                HealthConnectImporter.client(context).permissionController.getGrantedPermissions()
+            }.getOrDefault(emptySet())
+            HealthConnectImporter.migrateSelectionFromGrants(context, granted)
+            hcReadCategories = HealthConnectImporter.selectedCategories(context)
+            val toRequest = HealthConnectImporter.permissionsToRequest(hcReadCategories, granted, historyAsked = true)
+            if (toRequest.isEmpty()) {
+                runImport { HealthConnectImporter.import(context, viewModel.repo, ProfileStore.from(context).heightCm) }
+            } else {
+                HealthConnectImporter.markPermissionsAsked(context, hcReadCategories)
+                hcPermissionLauncher.launch(toRequest)
+            }
+        }
+    }
+
+    RidgeBringHistoryStep(
+        index = index,
+        total = total,
+        busy = busy,
+        statusText = status,
+        healthConnectAvailable = healthConnectAvailable,
+        working = working,
+        done = done.toSet(),
+        onTap = { source ->
+            working = source
+            val any = arrayOf("*/*")
+            when (source) {
+                HistorySource.WHOOP -> whoopImportLauncher.launch(any)
+                HistorySource.RIDGE, HistorySource.NOOP -> noopbakLauncher.launch(any)
+                HistorySource.HEALTH_CONNECT -> startHealthConnect()
+                HistorySource.APPLE -> appleImportLauncher.launch(any)
+                HistorySource.OPENSTRAP -> openStrapLauncher.launch(any)
+                HistorySource.NUTRITION -> nutritionImportLauncher.launch(any)
+                HistorySource.OURA, HistorySource.FITBIT, HistorySource.GARMIN -> wearableImportLauncher.launch(any)
+                HistorySource.MI_BAND -> xiaomiImportLauncher.launch(any)
+                HistorySource.HEVY, HistorySource.LIFTOSAUR -> liftingImportLauncher.launch(any)
+                HistorySource.ACTIVITY_FILES -> activityImportLauncher.launch(any)
+            }
+        },
+        onBack = onBack,
+        onNext = onNext,
+        onSkip = onSkip,
+    )
+}
+
+@Composable
 private fun ImportStep(viewModel: AppViewModel) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    // busy stays transient: a config change / process death cancels the import coroutine,
-    // so a persisted busy=true would strand the buttons disabled with nothing running.
-    var busy by remember { mutableStateOf(false) }
+    // busy stays transient: process death ends the import, so a persisted busy=true would strand the buttons disabled
+    // with nothing running. RS-5g / FBF-05: the import itself runs on the app's scope, so it outlives this step.
+    var localBusy by remember { mutableStateOf(false) }
+    val importRunning by DataImportRunner.running.collectAsStateWithLifecycle()
+    val busy = localBusy || importRunning != null
     var status by rememberSaveable { mutableStateOf<String?>(null) }
     var hcReadCategories by remember {
         mutableStateOf(HealthConnectImporter.selectedCategories(context))
@@ -950,20 +1156,21 @@ private fun ImportStep(viewModel: AppViewModel) {
     val importFailed = uiString(R.string.onboarding_failed)
     val healthConnectDenied = uiString(R.string.onboarding_health_connect_denied)
 
+    val alreadyRunning = uiString(R.string.import_already_running)
     fun runImport(block: suspend () -> ImportSummary) {
-        busy = true
-        status = importingText
-        scope.launch {
-            val summary = withContext(Dispatchers.IO) {
-                runCatching { block() }.getOrElse { ImportSummary.failure(importLabel, it.message ?: importFailed) }
-            }
+        val started = DataImportRunner.start(
+            label = importLabel,
+            block = block,
+            onError = { ImportSummary.failure(importLabel, it.message ?: importFailed) },
+        ) { summary ->
             // Import & Data Ingest test mode (Test Centre): emit the parser / per-stage / day-delta trace,
             // tagged IMPORT, iff the mode is on. Gated zero-cost when off; shared with the Data Sources flow.
             emitImportTrace(context, viewModel, summary)
-            busy = false
             status = summary.message
             Toast.makeText(context, summary.message, Toast.LENGTH_LONG).show()
         }
+        status = if (started) importingText else alreadyRunning
+        if (!started) Toast.makeText(context, alreadyRunning, Toast.LENGTH_LONG).show()
     }
 
     val whoopImportLauncher = rememberLauncherForActivityResult(
@@ -981,7 +1188,7 @@ private fun ImportStep(viewModel: AppViewModel) {
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) {
-            busy = true
+            localBusy = true
             status = restoringText
             BackupImportRunner.start(
                 context, uri,
@@ -993,7 +1200,7 @@ private fun ImportStep(viewModel: AppViewModel) {
                         .commit()
                 },
             ) { r ->
-                busy = false
+                localBusy = false
                 when (r) {
                     is DataBackup.ImportResult.NeedsRestart -> Unit // the runner restarts the app itself
                     is DataBackup.ImportResult.Failed -> status = r.message
@@ -1006,14 +1213,24 @@ private fun ImportStep(viewModel: AppViewModel) {
 
     val hcPermissionLauncher = rememberLauncherForActivityResult(
         PermissionController.createRequestPermissionResultContract(),
-    ) { granted ->
-        val selectedPermissions = HealthConnectImporter.permissionsFor(hcReadCategories)
-        if (granted.any { it in selectedPermissions }) {
-            runImport { HealthConnectImporter.import(context, viewModel.repo, ProfileStore.from(context).heightCm) }
-        } else {
-            val message = healthConnectDenied
-            status = message
-            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+    ) { _ ->
+        // RS-5g / FBF-13: decide on the grants read again after the dialog (see DataSourcesScreen).
+        scope.launch {
+            val granted = runCatching {
+                HealthConnectImporter.client(context).permissionController.getGrantedPermissions()
+            }.getOrDefault(emptySet())
+            val selectedPermissions = HealthConnectImporter.permissionsFor(hcReadCategories)
+            if (granted.any { it in selectedPermissions }) {
+                val withoutGrant = HealthConnectImporter.categoriesWithoutGrant(hcReadCategories, granted)
+                if (withoutGrant.isNotEmpty()) {
+                    viewModel.ble.externalLog("Import health-connect: withoutGrant=" + withoutGrant.joinToString(",") { it.storageKey })
+                }
+                runImport { HealthConnectImporter.import(context, viewModel.repo, ProfileStore.from(context).heightCm) }
+            } else {
+                val message = healthConnectDenied
+                status = message
+                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+            }
         }
     }
 
@@ -1032,15 +1249,14 @@ private fun ImportStep(viewModel: AppViewModel) {
             HealthConnectImporter.migrateSelectionFromGrants(context, granted)
             hcReadCategories = HealthConnectImporter.selectedCategories(context)
             val selectedPermissions = HealthConnectImporter.permissionsFor(hcReadCategories)
-            if (granted.any { it in selectedPermissions } &&
-                !HealthConnectImporter.hasUnaskedPermissions(context, hcReadCategories)
-            ) {
+            // RS-5g / FBF-13: ask for whatever selected type is still missing, on every tap (a decline used to be
+            // final). Onboarding never asked for the history permission; it still does not.
+            val toRequest = HealthConnectImporter.permissionsToRequest(hcReadCategories, granted, historyAsked = true)
+            if (toRequest.isEmpty()) {
                 runImport { HealthConnectImporter.import(context, viewModel.repo, ProfileStore.from(context).heightCm) }
             } else {
-                // Marked before launching so the request is made ONCE per permission set: a user who
-                // declines is not asked again on every visit (#949).
                 HealthConnectImporter.markPermissionsAsked(context, hcReadCategories)
-                hcPermissionLauncher.launch(selectedPermissions)
+                hcPermissionLauncher.launch(toRequest)
             }
         }
     }
@@ -1465,9 +1681,9 @@ private fun ThinDivider() {
     )
 }
 
-private data class OnboardingSexOption(val tag: String, val labelRes: Int)
+internal data class OnboardingSexOption(val tag: String, val labelRes: Int)
 
-private val ONBOARDING_SEX_OPTIONS = listOf(
+internal val ONBOARDING_SEX_OPTIONS = listOf(
     OnboardingSexOption("male", R.string.onboarding_male),
     OnboardingSexOption("female", R.string.onboarding_female),
     OnboardingSexOption("nonbinary", R.string.onboarding_other),

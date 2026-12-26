@@ -2,20 +2,27 @@ package com.noop.ui
 
 import com.noop.R
 import androidx.compose.ui.res.stringResource
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
@@ -32,7 +39,7 @@ import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Vibration
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
+import com.noop.ui.haptic.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
@@ -49,10 +56,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.noop.analytics.HrZones
 import com.noop.analytics.NapCandidate
@@ -66,21 +80,18 @@ import com.noop.analytics.ClockFormat
  * and the illness watch are real + persisted (ViewModel-backed).
  */
 @Composable
-fun AutomationsScreen(viewModel: AppViewModel) {
+fun AutomationsScreen(
+    viewModel: AppViewModel,
+    onOpenAlarms: () -> Unit = {},
+) {
     val openGroup = androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
-    // The board opens Haptics first.
+    // The S12 board (`Automations.dc.html`) opens Haptics first, one section open at a time.
     val hapticsTitle = uiString(R.string.haptics_section_title)
     androidx.compose.runtime.LaunchedEffect(Unit) { if (openGroup.value == null) openGroup.value = hapticsTitle }
     androidx.compose.runtime.CompositionLocalProvider(LocalAutomationsOpen provides openGroup) {
-    // RS-2b: the page holds two groups, Automations and Alarms, both collapsed on every visit (plain remember, not saveable, so
-    // coming back from another page starts collapsed), so Alarms is one tap from the top instead of a long scroll.
-    var automationsExpanded by remember { mutableStateOf(false) }
-    var alarmsExpanded by remember { mutableStateOf(false) }
     val napDetection by viewModel.napDetectionEnabled.collectAsStateWithLifecycle()
-    val strapAlarm by viewModel.smartAlarmEnabled.collectAsStateWithLifecycle()
-    val wakeWindow by viewModel.phoneAlarmEnabled.collectAsStateWithLifecycle()
-    val windDown by viewModel.windDownEnabled.collectAsStateWithLifecycle()
     val live by viewModel.live.collectAsStateWithLifecycle()
+    var doubleTapTested by remember { mutableStateOf(false) }
 
     // Double-tap action (parity since 4.2.8) — real + persisted via the ViewModel (NoopPrefs). The
     // dispatch runs in the ViewModel on a fresh strap DOUBLE_TAP event; this card just edits the choice.
@@ -116,10 +127,6 @@ fun AutomationsScreen(viewModel: AppViewModel) {
     var inactivityActiveHours by remember { mutableStateOf(InactivityPrefs.activeHoursEnabled(ctx)) }
     var inactivityActiveStart by remember { mutableStateOf(InactivityPrefs.activeStartMinutes(ctx)) }
     var inactivityActiveEnd by remember { mutableStateOf(InactivityPrefs.activeEndMinutes(ctx)) }
-    // The engine also requires the global notification master (default OFF); surface that dependency so
-    // enabling the reminder while master is off isn't silently inert.
-    val notifMasterOn = NotifPrefs.getBool(ctx, NotifPrefs.MASTER, false)
-
     // #haptics (#1115): per-event toggles for NOOP's IN-SESSION strap buzzes. Default ON (opt-out) — these
     // are feedback to a feature you started, so a fresh install buzzes as before and a user turns off any
     // cue they find noisy. Ambient cues (inactivity / calls / notifications) keep their own opt-in sections;
@@ -183,30 +190,45 @@ fun AutomationsScreen(viewModel: AppViewModel) {
             blurb = "Double-tap the strap to trigger an action on this device. (The strap exposes a single double-tap gesture.)",
             active = doubleTapAction != DoubleTapAction.NONE,
         ) {
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(uiString(R.string.l10n_automations_screen_when_i_double_tap_a1f1e04d), style = NoopType.body, color = Palette.textPrimary)
-                Spacer(Modifier.weight(1f))
-                DoubleTapActionPicker(
+            if (ridgeShell) {
+                AutomationsRidgeDoubleTapBody(
                     selected = doubleTapAction,
-                    onSelect = { viewModel.setDoubleTapAction(it) },
+                    tested = doubleTapTested,
+                    onSelect = {
+                        doubleTapTested = false
+                        viewModel.setDoubleTapAction(it)
+                    },
+                    onTest = {
+                        doubleTapTested = true
+                        viewModel.testDoubleTapAction()
+                    },
                 )
-            }
-            RowDivider()
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedButton(
-                    onClick = { viewModel.testDoubleTapAction() },
-                    enabled = doubleTapAction != DoubleTapAction.NONE,
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Palette.accent),
-                ) {
-                    Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(uiString(R.string.l10n_automations_screen_test_action_266df314), style = NoopType.body)
+            } else {
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(uiString(R.string.l10n_automations_screen_when_i_double_tap_a1f1e04d), style = NoopType.body, color = Palette.textPrimary)
+                    Spacer(Modifier.weight(1f))
+                    DoubleTapActionPicker(
+                        selected = doubleTapAction,
+                        onSelect = { viewModel.setDoubleTapAction(it) },
+                    )
                 }
-                Spacer(Modifier.weight(1f))
-                StatePill(
-                    if (live.bonded) "Strap bonded" else "Not connected",
-                    tone = if (live.bonded) StrandTone.Positive else StrandTone.Warning,
-                )
+                RowDivider()
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(
+                        onClick = { viewModel.testDoubleTapAction() },
+                        enabled = doubleTapAction != DoubleTapAction.NONE,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Palette.accent),
+                    ) {
+                        Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(uiString(R.string.l10n_automations_screen_test_action_266df314), style = NoopType.body)
+                    }
+                    Spacer(Modifier.weight(1f))
+                    StatePill(
+                        if (live.bonded) "Strap bonded" else "Not connected",
+                        tone = if (live.bonded) StrandTone.Positive else StrandTone.Warning,
+                    )
+                }
             }
         }
         }
@@ -259,44 +281,81 @@ fun AutomationsScreen(viewModel: AppViewModel) {
                 },
             )
             if (inactivityEnabled) {
-                if (!notifMasterOn) {
+                if (ridgeShell) {
+                    AutomationsRidgeStepperRow(
+                        label = uiString(R.string.l10n_automations_screen_sitting_for_e464c472),
+                        valueText = "$inactivityThreshold min",
+                        canDecrease = inactivityThreshold > 15,
+                        canIncrease = inactivityThreshold < 120,
+                        onDecrease = {
+                            inactivityThreshold = (inactivityThreshold - 5).coerceAtLeast(15)
+                            InactivityPrefs.setInt(ctx, InactivityPrefs.THRESHOLD_MIN, inactivityThreshold)
+                        },
+                        onIncrease = {
+                            inactivityThreshold = (inactivityThreshold + 5).coerceAtMost(120)
+                            InactivityPrefs.setInt(ctx, InactivityPrefs.THRESHOLD_MIN, inactivityThreshold)
+                        },
+                    )
+                    AutomationsRidgeStepperRow(
+                        label = uiString(R.string.l10n_automations_screen_re_nudge_every_646023cd),
+                        valueText = "$inactivityReNudge min",
+                        canDecrease = inactivityReNudge > 15,
+                        canIncrease = inactivityReNudge < 120,
+                        onDecrease = {
+                            inactivityReNudge = (inactivityReNudge - 15).coerceAtLeast(15)
+                            InactivityPrefs.setInt(ctx, InactivityPrefs.RENUDGE_MIN, inactivityReNudge)
+                        },
+                        onIncrease = {
+                            inactivityReNudge = (inactivityReNudge + 15).coerceAtMost(120)
+                            InactivityPrefs.setInt(ctx, InactivityPrefs.RENUDGE_MIN, inactivityReNudge)
+                        },
+                    )
+                    AutomationsRidgeStepperRow(
+                        label = uiString(R.string.l10n_automations_screen_buzz_strength_e895f99e),
+                        valueText = "$inactivityBuzzLoops×",
+                        canDecrease = inactivityBuzzLoops > 1,
+                        canIncrease = inactivityBuzzLoops < 4,
+                        onDecrease = {
+                            inactivityBuzzLoops = (inactivityBuzzLoops - 1).coerceAtLeast(1)
+                            InactivityPrefs.setInt(ctx, InactivityPrefs.BUZZ_LOOPS, inactivityBuzzLoops)
+                        },
+                        onIncrease = {
+                            inactivityBuzzLoops = (inactivityBuzzLoops + 1).coerceAtMost(4)
+                            InactivityPrefs.setInt(ctx, InactivityPrefs.BUZZ_LOOPS, inactivityBuzzLoops)
+                        },
+                    )
+                } else {
                     RowDivider()
-                    Text(
-                        uiString(R.string.l10n_automations_screen_notifications_are_off_so_this_can_b3dba7ee) +
-                            " Settings → Notifications to let it through.",
-                        style = NoopType.footnote, color = Palette.statusWarning,
+                    StepperRow(
+                        label = uiString(R.string.l10n_automations_screen_sitting_for_e464c472),
+                        help = "Minutes seated before the first nudge.",
+                        value = inactivityThreshold, suffix = "min", range = 15..120, step = 15,
+                        onChange = {
+                            inactivityThreshold = it
+                            InactivityPrefs.setInt(ctx, InactivityPrefs.THRESHOLD_MIN, it)
+                        },
+                    )
+                    RowDivider()
+                    StepperRow(
+                        label = uiString(R.string.l10n_automations_screen_re_nudge_every_646023cd),
+                        help = "If you're still seated, buzz again this often.",
+                        value = inactivityReNudge, suffix = "min", range = 15..120, step = 15,
+                        onChange = {
+                            inactivityReNudge = it
+                            InactivityPrefs.setInt(ctx, InactivityPrefs.RENUDGE_MIN, it)
+                        },
+                    )
+                    RowDivider()
+                    StepperRow(
+                        label = uiString(R.string.l10n_automations_screen_buzz_strength_e895f99e),
+                        help = "How strong the buzz is.",
+                        value = inactivityBuzzLoops, suffix = "×", range = 1..4, step = 1,
+                        onChange = {
+                            inactivityBuzzLoops = it
+                            InactivityPrefs.setInt(ctx, InactivityPrefs.BUZZ_LOOPS, it)
+                        },
                     )
                 }
-                RowDivider()
-                StepperRow(
-                    label = uiString(R.string.l10n_automations_screen_sitting_for_e464c472),
-                    help = "Minutes seated before the first nudge.",
-                    value = inactivityThreshold, suffix = "min", range = 15..120, step = 15,
-                    onChange = {
-                        inactivityThreshold = it
-                        InactivityPrefs.setInt(ctx, InactivityPrefs.THRESHOLD_MIN, it)
-                    },
-                )
-                RowDivider()
-                StepperRow(
-                    label = uiString(R.string.l10n_automations_screen_re_nudge_every_646023cd),
-                    help = "If you're still seated, buzz again this often.",
-                    value = inactivityReNudge, suffix = "min", range = 15..120, step = 15,
-                    onChange = {
-                        inactivityReNudge = it
-                        InactivityPrefs.setInt(ctx, InactivityPrefs.RENUDGE_MIN, it)
-                    },
-                )
-                RowDivider()
-                StepperRow(
-                    label = uiString(R.string.l10n_automations_screen_buzz_strength_e895f99e),
-                    help = "How strong the buzz is.",
-                    value = inactivityBuzzLoops, suffix = "×", range = 1..4, step = 1,
-                    onChange = {
-                        inactivityBuzzLoops = it
-                        InactivityPrefs.setInt(ctx, InactivityPrefs.BUZZ_LOOPS, it)
-                    },
-                )
                 RowDivider()
                 ToggleRow(
                     label = uiString(R.string.l10n_automations_screen_only_during_active_hours_29c53fc9),
@@ -309,8 +368,16 @@ fun AutomationsScreen(viewModel: AppViewModel) {
                 )
                 if (inactivityActiveHours) {
                     RowDivider()
-                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(uiString(R.string.l10n_automations_screen_from_3f66052a), style = NoopType.body, color = Palette.textPrimary)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            if (ridgeShell) stringResource(R.string.rs12p1_auto_active_hours)
+                            else uiString(R.string.l10n_automations_screen_from_3f66052a),
+                            style = if (ridgeShell) TextStyle(fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium) else NoopType.body,
+                            color = if (ridgeShell) Ridge.ink else Palette.textPrimary,
+                        )
                         Spacer(Modifier.weight(1f))
                         TimeChip(
                             minutes = inactivityActiveStart,
@@ -321,7 +388,7 @@ fun AutomationsScreen(viewModel: AppViewModel) {
                             },
                         )
                         Spacer(Modifier.width(8.dp))
-                        Text("to", style = NoopType.body, color = Palette.textSecondary)
+                        Text("–", style = NoopType.body, color = if (ridgeShell) Ridge.inkMuted else Palette.textSecondary)
                         Spacer(Modifier.width(8.dp))
                         TimeChip(
                             minutes = inactivityActiveEnd,
@@ -386,38 +453,22 @@ fun AutomationsScreen(viewModel: AppViewModel) {
         NapDetectionSection(viewModel)
     }
     LazyScreenScaffold(
-        // RS-2b: the page holds both groups, so on Ridge it carries the Hub row's name, "Automations & Alarms".
-        title = if (ridgeShell) hubTitleCase(stringResource(R.string.hub_automations_title)) else uiString(R.string.l10n_automations_screen_automations_82542d6d),
-        subtitle = "Make the strap do things: tap to act, walk away to lock, train by feel.",
+        title = uiString(R.string.l10n_automations_screen_automations_82542d6d),
+        subtitle = if (ridgeShell) stringResource(R.string.rs12p1_auto_subtitle) else "Make the strap do things: tap to act, walk away to lock, train by feel.",
     ) {
         if (ridgeShell) {
-            item(key = "group_automations") {
-                val on = listOf(
-                    breathingHaptic || intervalsHaptic || liveSessionHaptic || workoutHaptic,
-                    doubleTapAction != DoubleTapAction.NONE, zoneCoaching, inactivityEnabled, illnessWatch, batteryAlerts, napDetection,
-                )
-                AutomationsGroupBox(
-                    title = uiString(R.string.l10n_automations_screen_automations_82542d6d),
-                    summary = stringResource(R.string.auto_ridge_group_on, on.count { it }, on.size),
-                    expanded = automationsExpanded,
-                    onToggle = { automationsExpanded = !automationsExpanded },
-                ) { automationSections() }
+            // RS-12p1 (`Automations.dc.html`): 7 top-level GlassCard accordions (Haptics open first, one open at a time)
+            // followed by the Alarms link card at the bottom.
+            item(key = "automations_cards") {
+                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    automationSections()
+                }
+            }
+            item(key = "alarms_link") {
+                AutomationsRidgeAlarmsLinkCard(onClick = onOpenAlarms)
             }
         } else {
             item { Column(verticalArrangement = Arrangement.spacedBy(20.dp)) { automationSections() } }
-        }
-        // RS-2b: the Alarms page's cards inline under their own collapsed group (they were a link row at the foot of a long page).
-        if (ridgeShell) {
-            item(key = "group_alarms") {
-                val on = listOf(wakeWindow, strapAlarm, windDown)
-                AutomationsGroupBox(
-                    title = stringResource(R.string.nav_alarms),
-                    summary = stringResource(R.string.auto_ridge_alarms_sub) + " · " +
-                        stringResource(R.string.auto_ridge_group_on, on.count { it }, on.size),
-                    expanded = alarmsExpanded,
-                    onToggle = { alarmsExpanded = !alarmsExpanded },
-                ) { AlarmCards(viewModel) }
-            }
         }
     }
     }
@@ -501,15 +552,25 @@ private fun NapDetectionSection(viewModel: AppViewModel) {
             },
         )
         if (enabled) {
+            RowDivider()
+            if (ridgeShell) {
+                Text(
+                    stringResource(R.string.rs12p1_auto_review_naps).uppercase(),
+                    style = RidgeType.eyebrow,
+                    color = Ridge.inkSubtle,
+                    modifier = Modifier.padding(top = 10.dp, bottom = 4.dp),
+                )
+            }
             if (pending.isEmpty()) {
-                RowDivider()
                 Text(
                     uiString(R.string.l10n_automations_screen_no_naps_to_review_detected_naps_2e82e9fc),
-                    style = NoopType.footnote, color = Palette.textTertiary,
+                    style = if (ridgeShell) TextStyle(fontSize = 13.sp, lineHeight = 19.sp) else NoopType.footnote,
+                    color = if (ridgeShell) Ridge.inkMuted else Palette.textTertiary,
+                    modifier = if (ridgeShell) Modifier.padding(vertical = 8.dp) else Modifier,
                 )
             } else {
                 pending.forEach { nap ->
-                    RowDivider()
+                    if (!ridgeShell) RowDivider()
                     NapReviewRow(
                         nap = nap,
                         onAccept = { scope.launch { pending = viewModel.acceptDetectedNap(nap) } },
@@ -526,6 +587,14 @@ private fun NapDetectionSection(viewModel: AppViewModel) {
 @Composable
 private fun NapReviewRow(nap: NapCandidate, onAccept: () -> Unit, onDismiss: () -> Unit) {
     val ctx = LocalContext.current
+    if (ridgeShell) {
+        AutomationsRidgeNapReviewRow(
+            label = napWindowLabel(nap, ctx),
+            onAccept = onAccept,
+            onDismiss = onDismiss,
+        )
+        return
+    }
     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(napWindowLabel(nap, ctx), style = NoopType.body, color = Palette.textPrimary)
@@ -630,16 +699,14 @@ private fun SettingsSection(
     content: @Composable () -> Unit,
 ) {
     if (ridgeShell) {
-        // B2 Hub5b (Automations.dc.html): an accordion group, one open at a time, "ON" under the title when anything inside is on.
+        // RS-12p1 (`Automations.dc.html`): standalone GlassCard accordion, one open at a time, mint ON chip when active.
         val open = LocalAutomationsOpen.current
-        val nested = LocalAutomationsNested.current
-        com.noop.ui.ridge.RidgeAccordionCard(
-            eyebrow = if (nested) "" else stringResource(R.string.auto_ridge_eyebrow), title = title, icon = icon, nested = nested,
-            summary = if (active) stringResource(R.string.auto_ridge_on) else stringResource(R.string.auto_ridge_off),
-            controlledExpanded = open.value == title,
+        AutomationsRidgeAccordionCard(
+            title = title,
+            anyOn = active,
+            expanded = open.value == title,
             onToggle = { open.value = if (open.value == title) null else title },
         ) {
-            Text(blurb, style = RidgeType.bodySm, color = Ridge.inkMuted)
             content()
         }
         return
@@ -720,6 +787,10 @@ private fun ToggleRow(
     checked: Boolean,
     onChange: (Boolean) -> Unit,
 ) {
+    if (ridgeShell) {
+        AutomationsRidgeToggleRow(label = label, subtitle = help, checked = checked, onChange = onChange)
+        return
+    }
     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(label, style = NoopType.body, color = Palette.textPrimary)
@@ -742,6 +813,10 @@ private fun ToggleRow(
 
 @Composable
 private fun RowDivider() {
+    if (ridgeShell) {
+        Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Ridge.glassStroke))
+        return
+    }
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -749,6 +824,317 @@ private fun RowDivider() {
             .padding(vertical = 4.dp)
             .background(Palette.hairline),
     )
+}
+
+// MARK: - RS-12p1 Automations board components (`Automations.dc.html`)
+
+/**
+ * RS-12p1 (`Automations.dc.html`): standalone glass accordion card with "AUTOMATION" eyebrow (9sp),
+ * Inter 16sp SemiBold title, optional mint `ON` pill chip when active, and 18dp rotating chevron.
+ */
+@Composable
+internal fun AutomationsRidgeAccordionCard(
+    title: String,
+    anyOn: Boolean,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    com.noop.ui.ridge.GlassCard(
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(0.dp),
+    ) {
+        Column(Modifier.fillMaxWidth()) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 64.dp)
+                    .clickable(role = Role.Button, onClick = onToggle)
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        stringResource(R.string.auto_ridge_eyebrow).uppercase(),
+                        style = RidgeType.eyebrow.copy(fontSize = 9.sp, lineHeight = 12.sp),
+                        color = Ridge.inkSubtle,
+                    )
+                    Text(
+                        title,
+                        style = TextStyle(fontSize = 16.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold),
+                        color = Ridge.ink,
+                    )
+                }
+                if (anyOn) {
+                    val chipShape = RoundedCornerShape(Ridge.radiusPill)
+                    Box(
+                        Modifier
+                            .height(24.dp)
+                            .clip(chipShape)
+                            .background(Ridge.brand.copy(alpha = 0.14f))
+                            .border(1.dp, Ridge.brand.copy(alpha = 0.45f), chipShape)
+                            .padding(horizontal = 10.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            stringResource(R.string.auto_ridge_on),
+                            style = RidgeType.eyebrow.copy(fontSize = 10.sp, lineHeight = 12.sp),
+                            color = Ridge.brand,
+                        )
+                    }
+                }
+                Icon(
+                    com.noop.ui.ridge.RidgeIcons.chevronDown,
+                    contentDescription = null,
+                    tint = Ridge.inkSubtle,
+                    modifier = Modifier.size(18.dp).rotate(if (expanded) 180f else 0f),
+                )
+            }
+            if (expanded) {
+                Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 8.dp)) {
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(Ridge.glassStroke))
+                    content()
+                }
+            }
+        }
+    }
+}
+
+/** RS-12p1 (`Automations.dc.html`): 60dp toggle row with Inter 15sp Medium label, 12sp muted subtitle, and RidgeToggle. */
+@Composable
+internal fun AutomationsRidgeToggleRow(
+    label: String,
+    subtitle: String,
+    checked: Boolean,
+    onChange: (Boolean) -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 60.dp)
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                label,
+                style = TextStyle(fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
+                color = Ridge.ink,
+            )
+            Text(
+                subtitle,
+                style = TextStyle(fontSize = 12.sp, lineHeight = 16.sp),
+                color = Ridge.inkMuted,
+            )
+        }
+        com.noop.ui.ridge.RidgeToggle(
+            checked = checked,
+            onCheckedChange = onChange,
+            contentDescription = label,
+        )
+    }
+}
+
+/** RS-12p1 (`Automations.dc.html`): wrapped pill-chip picker for Double-tap + Test action button. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun AutomationsRidgeDoubleTapBody(
+    selected: DoubleTapAction,
+    tested: Boolean,
+    onSelect: (DoubleTapAction) -> Unit,
+    onTest: () -> Unit,
+) {
+    Column(
+        Modifier.fillMaxWidth().padding(vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            uiString(R.string.l10n_automations_screen_when_i_double_tap_a1f1e04d),
+            style = TextStyle(fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
+            color = Ridge.ink,
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            DoubleTapAction.entries.forEach { action ->
+                val active = action == selected
+                val shape = RoundedCornerShape(Ridge.radiusPill)
+                Box(
+                    Modifier
+                        .height(34.dp)
+                        .clip(shape)
+                        .background(if (active) Ridge.brand.copy(alpha = 0.16f) else Color.Transparent)
+                        .border(
+                            1.dp,
+                            if (active) Ridge.brand else Color(190, 220, 235).copy(alpha = 0.20f),
+                            shape,
+                        )
+                        .clickable(role = Role.Button) { onSelect(action) }
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        action.label,
+                        style = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.SemiBold),
+                        color = if (active) Ridge.brand else Ridge.inkMuted,
+                    )
+                }
+            }
+        }
+        com.noop.ui.ridge.RidgeButton(
+            text = if (tested) stringResource(R.string.rs12p1_auto_test_sent) else uiString(R.string.l10n_automations_screen_test_action_266df314),
+            kind = com.noop.ui.ridge.RidgeButtonKind.Secondary,
+            enabled = selected != DoubleTapAction.NONE,
+            onClick = onTest,
+        )
+    }
+}
+
+/** RS-12p1 (`Automations.dc.html`): 56dp row with circular 36dp −/+ buttons flanking Playfair 16sp value. */
+@Composable
+internal fun AutomationsRidgeStepperRow(
+    label: String,
+    valueText: String,
+    canDecrease: Boolean,
+    canIncrease: Boolean,
+    onDecrease: () -> Unit,
+    onIncrease: () -> Unit,
+) {
+    Box(Modifier.fillMaxWidth().height(1.dp).background(Ridge.glassStroke))
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 56.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            label,
+            style = TextStyle(fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
+            color = Ridge.ink,
+            modifier = Modifier.weight(1f),
+        )
+        AutomationsStepCircle("−", stringResource(R.string.rs12p1_auto_less), canDecrease, onDecrease)
+        Text(
+            valueText,
+            style = RidgeType.titleSm.copy(fontSize = 16.sp, lineHeight = 20.sp, fontFeatureSettings = "lnum"),
+            color = Ridge.ink,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.widthIn(min = 58.dp),
+        )
+        AutomationsStepCircle("+", stringResource(R.string.rs12p1_auto_more), canIncrease, onIncrease)
+    }
+}
+
+@Composable
+private fun AutomationsStepCircle(
+    symbol: String,
+    description: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    Box(
+        Modifier
+            .size(36.dp)
+            .clip(CircleShape)
+            .background(RidgeShade.cAACDDC.copy(alpha = 0.06f))
+            .border(1.dp, Color(190, 220, 235).copy(alpha = if (enabled) 0.20f else 0.08f), CircleShape)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = description },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            symbol,
+            style = TextStyle(fontSize = 16.sp, lineHeight = 16.sp, fontWeight = FontWeight.SemiBold),
+            color = if (enabled) Ridge.ink else Ridge.inkSubtle,
+        )
+    }
+}
+
+/** RS-12p1 (`Automations.dc.html`): 48dp detected-nap review row with circular mint accept and muted dismiss buttons. */
+@Composable
+internal fun AutomationsRidgeNapReviewRow(
+    label: String,
+    onAccept: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            label,
+            style = TextStyle(fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium),
+            color = Ridge.ink,
+            modifier = Modifier.weight(1f),
+        )
+        Box(
+            Modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .border(1.dp, Ridge.brand.copy(alpha = 0.50f), CircleShape)
+                .clickable(role = Role.Button, onClick = onAccept),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                Icons.Filled.Check,
+                contentDescription = stringResource(R.string.rs12p1_auto_accept_nap),
+                tint = Ridge.brand,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+        Box(
+            Modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .border(1.dp, Color(190, 220, 235).copy(alpha = 0.30f), CircleShape)
+                .clickable(role = Role.Button, onClick = onDismiss),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                Icons.Filled.Close,
+                contentDescription = stringResource(R.string.rs12p1_auto_dismiss_nap),
+                tint = Ridge.inkMuted,
+                modifier = Modifier.size(14.dp),
+            )
+        }
+    }
+}
+
+/** RS-12p1 (`Automations.dc.html`): Alarms navigation card at the foot of Automations. */
+@Composable
+internal fun AutomationsRidgeAlarmsLinkCard(onClick: () -> Unit) {
+    com.noop.ui.ridge.GlassCard(
+        modifier = Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    stringResource(R.string.nav_alarms),
+                    style = TextStyle(fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold),
+                    color = Ridge.ink,
+                )
+                Text(
+                    stringResource(R.string.auto_ridge_alarms_sub),
+                    style = TextStyle(fontSize = 12.sp, lineHeight = 16.sp),
+                    color = Ridge.inkMuted,
+                )
+            }
+            Icon(
+                com.noop.ui.ridge.RidgeIcons.chevronRight,
+                contentDescription = null,
+                tint = Ridge.inkSubtle,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
 }
 
 /**

@@ -85,6 +85,9 @@ internal fun ScoreHeroRow(
     // A1 (#514/#706): tapping the Charge ring opens the breakdown sheet. A small chevron cue overlays the
     // ring's bottom edge INSIDE the ring frame, so it adds no stacked height (the #762 self-sizing parity).
     onChargeTap: (() -> Unit)? = null,
+    // D2-03: tapping Effort or Rest opens their slide-up orb bottom sheet when provided.
+    onEffortTap: (() -> Unit)? = null,
+    onRestTap: (() -> Unit)? = null,
     // #1164: pending-sync state for today's Rest (strap has banked records not yet offloaded). When true
     // the Rest ring shows "Pending sync" instead of a provisional number that will change.
     restPendingSync: Boolean = false,
@@ -155,8 +158,8 @@ internal fun ScoreHeroRow(
             ) {
                 // CHARGE, recovery 0–100, as a GlowRing with the value counting up in the centre. Honest
                 // empty / calibrating overlay; badges its recovery winner.
-                val effortRingTap = onOpenMetric?.let { open -> { open(HERO_EFFORT_METRIC_KEY) } }
-                val restRingTap = onOpenSleep ?: onOpenMetric?.let { open -> { open(HERO_REST_METRIC_KEY) } }
+                val effortRingTap = onEffortTap ?: onOpenMetric?.let { open -> { open(HERO_EFFORT_METRIC_KEY) } }
+                val restRingTap = onRestTap ?: onOpenSleep ?: onOpenMetric?.let { open -> { open(HERO_REST_METRIC_KEY) } }
                 // C-04 carried state: a prior night's Charge shown on today is dimmed. RS-3d (owner, 26 Nov): no "Last night ·
                 // date" under the orb; the Readiness card's detail line still dates the night it reads.
                 val carriedCharge = lastScoredCharge?.takeIf {

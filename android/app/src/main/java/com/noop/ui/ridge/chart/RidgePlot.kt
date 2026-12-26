@@ -23,11 +23,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -40,6 +44,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -63,6 +68,8 @@ class PlotGeometry(
     val n: Int,
     val bars: Boolean,
     val axis: Axis,
+    /** The slot being scrubbed, for a chart that dims the rest ([RidgePlot]'s `dimOnScrub`); null otherwise. */
+    val scrub: Int? = null,
 ) {
     fun x(i: Int): Float = slotFrac(i, n, bars) * width
     fun y(v: Double): Float = bottom - axis.frac(v) * (bottom - top)
@@ -83,6 +90,12 @@ private val PLOT_INSET = 6.dp
  * B2-2a-2 adds the board's axis-less frame: [yLabels] off drops the label column (the plot takes the full width),
  * [gridlines] off drops the dashed rules, [baseline] draws the one hairline under the plot, and [caption] is a single
  * right-aligned word under it ("Today") for the cards that carry no date labels (checkpoint Q6).
+ *
+ * [scrubCard], when set, replaces the one-line tooltip with a richer card (Calories, `Trends.dc.html` `kc.tt`): the card
+ * sits just over the [scrubY] point with an arrow down to it, held inside the plot at the edges, and the scrub line runs
+ * from that point down to the baseline. [scrubCardBorder] is the card's outline. [dimOnScrub] hands the scrubbed slot to
+ * [draw] as [PlotGeometry.scrub] so the chart can dim the other marks; it is read in the draw phase only, so a scrub
+ * redraws the marks but never recomposes them.
  */
 @Composable
 fun RidgePlot(
@@ -98,34 +111,45 @@ fun RidgePlot(
     bars: Boolean = false,
     scrubY: ((Int) -> Double?)? = null,
     yLabels: Boolean = true,
+    /** Puts the y labels right of the plot, as the V2 heart boards draw them. */
+    yLabelsEnd: Boolean = false,
     gridlines: Boolean = true,
     baseline: Boolean = false,
     caption: String? = null,
     /** Draws the last x label bold and in full ink, as the Sleep debt board marks its latest night. */
     xLabelBoldLast: Boolean = false,
+    /** Draws a subtle light tick mark at every one-day slot along the baseline (RS-7-02). */
+    dailyTicks: Boolean = false,
+    scrubCard: (@Composable (Int) -> Unit)? = null,
+    scrubCardBorder: Color = RidgeChart.tooltipStroke,
+    dimOnScrub: Boolean = false,
+    /** Moves the touched slot to the one that has something to show, such as a month's average point. */
+    scrubSnap: ((Int) -> Int)? = null,
     draw: DrawScope.(PlotGeometry) -> Unit,
 ) {
     var scrub by remember { mutableStateOf<Int?>(null) }
+    val snap by androidx.compose.runtime.rememberUpdatedState(scrubSnap)
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Ridge.space1)) {
         Row(Modifier.fillMaxWidth()) {
             // R1: the labelled ticks, each centred on its grid line.
-            if (yLabels) {
-                Box(Modifier.width(Y_LABEL_WIDTH).height(height)) {
+            val ticks: @Composable () -> Unit = {
+                Box(Modifier.width(Y_LABEL_WIDTH).height(height), contentAlignment = if (yLabelsEnd) Alignment.TopEnd else Alignment.TopStart) {
                     FracColumn(height, axis.ticks.map { 1f - axis.frac(it) }) {
                         axis.ticks.forEach { Text(yLabel(it), style = AXIS_TEXT, color = Ridge.inkSubtle, maxLines = 1) }
                     }
                 }
             }
+            if (yLabels && !yLabelsEnd) ticks()
             Box(
                 Modifier
                     .weight(1f)
                     .height(height)
                     .semantics { this.contentDescription = contentDescription }
-                    .pointerInput(n, bars) { scrubGestures(n, bars) { scrub = it } },
+                    .pointerInput(n, bars) { scrubGestures(n, bars) { touched -> scrub = touched?.let { snap?.invoke(it) ?: it } } },
             ) {
                 Canvas(Modifier.fillMaxSize()) {
                     val inset = PLOT_INSET.toPx()
-                    val g = PlotGeometry(size.width, inset, size.height - inset, n, bars, axis)
+                    val g = PlotGeometry(size.width, inset, size.height - inset, n, bars, axis, if (dimOnScrub) scrub else null)
                     val dash = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 4.dp.toPx()))
                     if (gridlines) {
                         axis.ticks.forEach { t ->
@@ -136,13 +160,18 @@ fun RidgePlot(
                     if (baseline) {
                         drawLine(RidgeChart.axis, Offset(0f, g.bottom), Offset(size.width, g.bottom), 1.dp.toPx())
                     }
+                    if (dailyTicks) {
+                        ridgeDailyTicks(g, xLabels.mapTo(HashSet()) { it.first })
+                    }
                     draw(g)
                 }
-                ScrubOverlay(scrub, n, bars, axis, accent, scrubY, tip)
+                if (scrubCard != null) ScrubCardOverlay(scrub, n, bars, axis, accent, scrubY, scrubCardBorder, scrubCard)
+                else ScrubOverlay(scrub, n, bars, axis, accent, scrubY, tip)
             }
+            if (yLabels && yLabelsEnd) ticks()
         }
         if (xLabels.isNotEmpty()) {
-            Box(Modifier.fillMaxWidth().padding(start = if (yLabels) Y_LABEL_WIDTH else 0.dp)) {
+            Box(Modifier.fillMaxWidth().padding(start = if (yLabels && !yLabelsEnd) Y_LABEL_WIDTH else 0.dp, end = if (yLabels && yLabelsEnd) Y_LABEL_WIDTH else 0.dp)) {
                 FracRow(xLabels.map { slotFrac(it.first, n, bars) }) {
                     xLabels.forEachIndexed { k, label ->
                         val bold = xLabelBoldLast && k == xLabels.lastIndex
@@ -211,6 +240,93 @@ private fun ScrubOverlay(
     }
 }
 
+private val CARD_WIDTH = 156.dp
+private val CARD_GAP = 11.dp
+private val CARD_SHAPE = RoundedCornerShape(12.dp)
+private val ARROW_SIDE = 9.dp
+
+/**
+ * The scrub card for slot [index] (`Trends.dc.html` `kc.tt`): a line from the [scrubY] point down to the plot's bottom,
+ * a ringed dot on the point, and [card]'s content in a 156 dp card whose bottom sits 11 dp over the point. The card is
+ * held inside the plot (2 dp of overhang, as the board allows) and its arrow follows the line, kept clear of the
+ * rounded corners. Nothing when not scrubbing.
+ */
+@Composable
+private fun ScrubCardOverlay(
+    index: Int?,
+    n: Int,
+    bars: Boolean,
+    axis: Axis,
+    accent: Color,
+    scrubY: ((Int) -> Double?)?,
+    border: Color,
+    card: @Composable (Int) -> Unit,
+) {
+    if (index == null || n == 0) return
+    val i = index.coerceIn(0, n - 1)
+    val yValue = scrubY?.invoke(i)
+    val fill = Ridge.bg000.copy(alpha = 0.96f)
+    Canvas(Modifier.fillMaxSize()) {
+        val inset = PLOT_INSET.toPx()
+        val g = PlotGeometry(size.width, inset, size.height - inset, n, bars, axis)
+        val x = g.x(i)
+        val top = yValue?.let { g.y(it) } ?: 0f
+        drawLine(RidgeChart.scrubLine, Offset(x, top), Offset(x, g.bottom), 1.5.dp.toPx())
+        if (yValue != null) {
+            val c = Offset(x, top)
+            drawCircle(accent.copy(alpha = 0.35f), 8.dp.toPx(), c)
+            drawCircle(Ridge.bg100, 5.dp.toPx(), c)
+            drawCircle(accent, 5.dp.toPx(), c, style = Stroke(2.dp.toPx()))
+        }
+    }
+    Layout(
+        content = {
+            Column(
+                Modifier
+                    .width(CARD_WIDTH)
+                    .shadow(10.dp, CARD_SHAPE, ambientColor = Color.Black, spotColor = Color.Black)
+                    .background(fill, CARD_SHAPE)
+                    .border(1.dp, border, CARD_SHAPE)
+                    .padding(start = 10.dp, top = 7.dp, end = 10.dp, bottom = 8.dp)
+                    .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) { card(i) }
+            // The arrow: a 9 dp square turned 45°, in the card's fill, outlined on its two lower sides.
+            Canvas(Modifier.width(ARROW_SIDE * 1.5f).height(ARROW_SIDE * 1.5f)) {
+                val h = ARROW_SIDE.toPx() * 0.7071f
+                val cx = size.width / 2
+                val cy = size.height / 2
+                val diamond = Path().apply {
+                    moveTo(cx, cy - h); lineTo(cx + h, cy); lineTo(cx, cy + h); lineTo(cx - h, cy); close()
+                }
+                drawPath(diamond, fill)
+                val lower = Path().apply { moveTo(cx - h, cy); lineTo(cx, cy + h); lineTo(cx + h, cy) }
+                drawPath(lower, border, style = Stroke(1.dp.toPx()))
+            }
+        },
+        modifier = Modifier.fillMaxSize(),
+    ) { measurables, constraints ->
+        val w = constraints.maxWidth
+        val h = constraints.maxHeight
+        val inset = PLOT_INSET.toPx()
+        val g = PlotGeometry(w.toFloat(), inset, h - inset, n, bars, axis)
+        val x = g.x(i)
+        val top = yValue?.let { g.y(it) } ?: inset
+        val box = measurables[0].measure(Constraints())
+        val arrow = measurables[1].measure(Constraints())
+        val over = 2.dp.toPx()
+        val left = (x - box.width / 2f).coerceIn(-over, (w + over - box.width).coerceAtLeast(-over))
+        val cardTop = top - CARD_GAP.toPx() - box.height
+        // The board's `left: clamp(10, cx - L - 4.5, W - 18)` on the arrow box, as its centre.
+        val half = ARROW_SIDE.toPx() / 2
+        val arrowX = left + 1.dp.toPx() + (x - left - half).coerceIn(10.dp.toPx(), box.width - 18.dp.toPx()) + half
+        layout(w, h) {
+            box.place(left.roundToInt(), cardTop.roundToInt())
+            arrow.place((arrowX - arrow.width / 2f).roundToInt(), (cardTop + box.height - arrow.height / 2f).roundToInt())
+        }
+    }
+}
+
 /** Lifts the tooltip row so its bottom sits just above the plot's top edge, taking no height itself. */
 private fun Modifier.layoutAbove(): Modifier = this.layout { measurable, constraints ->
     val p = measurable.measure(constraints.copy(minHeight = 0))
@@ -270,7 +386,7 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.scrubGes
 
 /** Places each child centred at its x fraction of the row width, clamped so it never leaves the row. */
 @Composable
-private fun FracRow(fracs: List<Float>, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+fun FracRow(fracs: List<Float>, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     Layout(content, modifier.fillMaxWidth()) { measurables, constraints ->
         val placeables = measurables.map { it.measure(constraints.copy(minWidth = 0)) }
         val w = constraints.maxWidth
@@ -346,6 +462,31 @@ fun DrawScope.ridgeBand(g: PlotGeometry, lo: Double, hi: Double, color: Color) {
     drawRect(color, Offset(0f, top), Size(g.width, (g.y(lo) - top).coerceAtLeast(1f)))
 }
 
+/** A shaded normal band that moves with the plot: one range per slot, broken where a slot has none. */
+fun DrawScope.ridgeRollingBand(g: PlotGeometry, bands: List<ClosedFloatingPointRange<Double>?>, color: Color) {
+    var i = 0
+    while (i < bands.size) {
+        if (bands[i] == null) {
+            i++
+            continue
+        }
+        var end = i
+        while (end + 1 < bands.size && bands[end + 1] != null) end++
+        val area = androidx.compose.ui.graphics.Path()
+        if (i == end) {
+            val half = g.barWidth / 2f
+            area.addRect(androidx.compose.ui.geometry.Rect(g.x(i) - half, g.y(bands[i]!!.endInclusive), g.x(i) + half, g.y(bands[i]!!.start)))
+        } else {
+            area.moveTo(g.x(i), g.y(bands[i]!!.endInclusive))
+            for (k in i + 1..end) area.lineTo(g.x(k), g.y(bands[k]!!.endInclusive))
+            for (k in end downTo i) area.lineTo(g.x(k), g.y(bands[k]!!.start))
+            area.close()
+        }
+        drawPath(area, color)
+        i = end + 1
+    }
+}
+
 /** The latest point's ring (the one mark allowed emphasis, R4). */
 fun DrawScope.ridgeEndRing(g: PlotGeometry, i: Int, v: Double, color: Color) {
     val c = Offset(g.x(i), g.y(v))
@@ -385,4 +526,132 @@ fun DrawScope.ridgeGapBar(g: PlotGeometry, i: Int, v: Double) {
         RidgeChart.neutral, Offset(g.x(i) - bw / 2, top), Size(bw, g.y(g.axis.lo) - top), CornerRadius(2.dp.toPx()),
         style = Stroke(1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(2.dp.toPx(), 2.dp.toPx()))),
     )
+}
+
+/**
+ * Draws a neutral dotted horizontal reference line at [value] across [g] (RS-7-01):
+ * 1 dp stroke, 2 dp on / 4 dp off, neutral colour at 45% opacity, drawn behind the data series.
+ */
+fun DrawScope.ridgeReferenceLine(g: PlotGeometry, value: Double) {
+    val y = g.y(value)
+    drawLine(
+        color = Ridge.inkSubtle.copy(alpha = 0.45f),
+        start = Offset(0f, y),
+        end = Offset(g.width, y),
+        strokeWidth = 1.dp.toPx(),
+        pathEffect = PathEffect.dashPathEffect(floatArrayOf(2.dp.toPx(), 4.dp.toPx())),
+    )
+}
+
+/**
+ * Draws light tick marks along [g.bottom] at every one-day interval (RS-7-02), slightly taller and
+ * brighter for [labelledIndices]. Keeps exact 1-day spacing; on ultra-dense >1Y ranges where 1px
+ * exceeds day spacing, steps just enough so ticks stay visually distinct rather than merging into a bar.
+ */
+fun DrawScope.ridgeDailyTicks(g: PlotGeometry, labelledIndices: Set<Int> = emptySet()) {
+    if (g.n <= 0) return
+    if (g.n == 1) {
+        drawLine(
+            Ridge.inkSubtle.copy(alpha = 0.42f),
+            Offset(g.x(0), g.bottom),
+            Offset(g.x(0), g.bottom + 5.dp.toPx()),
+            strokeWidth = 1.dp.toPx(),
+        )
+        return
+    }
+    val pxPerDay = g.width / (g.n - 1).coerceAtLeast(1)
+    val step = if (pxPerDay >= 2f) 1 else kotlin.math.ceil(2f / pxPerDay).toInt().coerceAtLeast(1)
+    val strokeW = minOf(1.dp.toPx(), maxOf(1f, pxPerDay * 0.35f))
+    for (i in 0 until g.n step step) {
+        val x = g.x(i)
+        val labelled = i in labelledIndices
+        val tickH = if (labelled) 5.dp.toPx() else 3.dp.toPx()
+        val alpha = if (labelled) 0.42f else 0.20f
+        drawLine(Ridge.inkSubtle.copy(alpha = alpha), Offset(x, g.bottom), Offset(x, g.bottom + tickH), strokeW)
+    }
+}
+
+/**
+ * Draws a calendar-aligned series across gaps (RS-7-02): consecutive tracked days draw as a solid
+ * stroke, gaps of 1+ missing days draw as a lighter dashed join (never dropping to zero), and a
+ * single reading draws no line.
+ */
+fun DrawScope.ridgeGapJoinedLine(
+    g: PlotGeometry,
+    values: List<Double?>,
+    color: Color,
+    width: Dp = 2.25.dp,
+    gapAlpha: Float = 0.45f,
+) {
+    val segments = dailyLineSegments(values)
+    if (segments.isEmpty()) return
+    // Contiguous consecutive-day runs get a single smooth joined Path.
+    for (run in lineRuns(values, maxGap = 0)) {
+        if (run.size < 2) continue
+        val path = Path().apply {
+            run.forEachIndexed { k, i ->
+                val p = Offset(g.x(i), g.y(values[i]!!))
+                if (k == 0) moveTo(p.x, p.y) else lineTo(p.x, p.y)
+            }
+        }
+        drawPath(
+            path,
+            color,
+            style = Stroke(width.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+    }
+    // Missing-day spans get a lighter dashed join so the gap reads honestly as "no data between these".
+    val dash = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx()))
+    val gapWidth = (width * 0.8f).toPx()
+    val gapColor = color.copy(alpha = gapAlpha)
+    for (seg in segments) {
+        if (!seg.isGap) continue
+        drawLine(
+            gapColor,
+            Offset(g.x(seg.fromIndex), g.y(values[seg.fromIndex]!!)),
+            Offset(g.x(seg.toIndex), g.y(values[seg.toIndex]!!)),
+            strokeWidth = gapWidth,
+            cap = StrokeCap.Round,
+            pathEffect = dash,
+        )
+    }
+}
+
+/**
+ * Marks real readings with dots (RS-7-02); missing days have no dot. Readings adjacent to a gap or
+ * standing alone always get a clear dot; dense daily runs scale dot size to spacing so they stay crisp.
+ */
+fun DrawScope.ridgeReadingDots(
+    g: PlotGeometry,
+    values: List<Double?>,
+    color: Color,
+) {
+    val tracked = dailyTrackedIndices(values)
+    if (tracked.isEmpty()) return
+    val spacing = if (g.n > 1) g.width / (g.n - 1) else g.width
+    val highlighted = HashSet<Int>()
+    if (tracked.size == 1) {
+        highlighted.add(tracked[0])
+    } else {
+        for (seg in dailyLineSegments(values)) {
+            if (seg.isGap) {
+                highlighted.add(seg.fromIndex)
+                highlighted.add(seg.toIndex)
+            }
+        }
+        if (tracked.first() > 0) highlighted.add(tracked.first())
+        if (tracked.last() < values.lastIndex) highlighted.add(tracked.last())
+    }
+    val regularRadius = when {
+        spacing >= 8.dp.toPx() -> 3.dp.toPx()
+        spacing >= 4.dp.toPx() -> 2.25.dp.toPx()
+        spacing >= 2.dp.toPx() -> 1.5.dp.toPx()
+        else -> 0f
+    }
+    val sparseRadius = 3.25.dp.toPx()
+    for (i in tracked) {
+        val r = if (i in highlighted) maxOf(regularRadius, sparseRadius) else regularRadius
+        if (r <= 0f) continue
+        drawCircle(color, r, Offset(g.x(i), g.y(values[i]!!)))
+    }
 }

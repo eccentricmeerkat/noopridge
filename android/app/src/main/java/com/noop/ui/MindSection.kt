@@ -101,7 +101,7 @@ fun MindSection(vm: AppViewModel) {
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(Metrics.gap)) {
-        SectionHeader("Mind", overline = "Mood check-in")
+        if (!ridgeShell) SectionHeader("Mind", overline = "Mood check-in")
 
         NoopCard {
             Column(verticalArrangement = Arrangement.spacedBy(Metrics.gap)) {
@@ -276,7 +276,7 @@ private fun MindCorrelationRow(line: MindLine) {
             )
             Text(
                 String.format(Locale.US, "r = %+.2f", line.r),
-                style = NoopType.captionNumber,
+                style = NoopType.captionNumber.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold),
                 color = Palette.textSecondary,
             )
         }

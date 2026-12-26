@@ -1,13 +1,16 @@
 package com.noop.notif
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import com.noop.R
 import com.noop.ui.NoopPrefs
 import com.noop.ui.appLaunchIntent
@@ -22,7 +25,7 @@ import com.noop.ui.appLaunchIntent
  */
 internal object BatteryAlertPolicy {
     const val LOW_THRESHOLD = 15
-    const val LOW_REARM_ABOVE = 25
+    const val LOW_REARM_ABOVE = 20
     const val FULL_THRESHOLD = 100
 
     data class Decision(
@@ -33,31 +36,34 @@ internal object BatteryAlertPolicy {
         val newFullAlerted: Boolean,
     )
 
+    /** True when the connected strap has a known battery reading strictly below 15% and is not charging. */
+    fun isLow(pct: Int?, connected: Boolean = true, charging: Boolean? = false): Boolean =
+        connected && pct != null && pct < LOW_THRESHOLD && charging != true
+
     /**
-     * @param pct          current strap battery percentage (rounded to Int)
+     * @param pct          current strap battery percentage (rounded to Int, or null when unknown)
      * @param charging     charging state (null = unknown)
      * @param lowAlerted   persisted: has the low alert already fired this discharge cycle?
      * @param fullAlerted  persisted: has the full alert already fired since the last drop below 100?
-     *
-     * `clearFull` (#514): the strap was showing a "fully charged" notification and has now dropped
-     * below 100% — the standing note is stale, so cancel it. It's exactly the full re-arm
-     * transition (fullAlerted && pct < FULL_THRESHOLD), surfaced so the notifier can pull the
-     * delivered full-charge notification by its id.
      */
-    fun evaluate(pct: Int, charging: Boolean?, lowAlerted: Boolean, fullAlerted: Boolean): Decision {
+    fun evaluate(pct: Int?, charging: Boolean?, lowAlerted: Boolean, fullAlerted: Boolean): Decision {
+        if (pct == null) {
+            return Decision(
+                fireLow = false,
+                fireFull = false,
+                clearFull = false,
+                newLowAlerted = lowAlerted,
+                newFullAlerted = fullAlerted,
+            )
+        }
         var low = lowAlerted
         var full = fullAlerted
-        // The stale 100%-full note must be cleared the moment we re-arm below the full line.
         val clearFull = fullAlerted && pct < FULL_THRESHOLD
-        // Re-arm (hysteresis) so jitter near a threshold can't re-fire. #80: re-arm ONLY on genuine recovery
-        // (pct >= LOW_REARM_ABOVE), NOT on charging. The strap reports its charge bit only every ~8 min, so
-        // it flickers true→null; re-arming on `true` then firing on the `null` gap re-fired the low alert
-        // repeatedly WHILE charging. `fireLow`'s `charging != true` still suppresses an explicit charging
-        // reading, and a null-charging strap (generic/FTMS) still alerts.
-        if (pct >= LOW_REARM_ABOVE) low = false
+        // RS-6-01: re-arm only after the battery has been charging or has risen strictly above 20%.
+        if (pct > LOW_REARM_ABOVE || charging == true) low = false
         if (pct < FULL_THRESHOLD) full = false
-        // Fire at most once per genuine crossing.
-        val fireLow = !low && pct <= LOW_THRESHOLD && charging != true
+        // RS-6-01: trigger strictly below 15% when not charging.
+        val fireLow = !low && pct < LOW_THRESHOLD && charging != true
         val fireFull = !full && pct >= FULL_THRESHOLD
         if (fireLow) low = true
         if (fireFull) full = true
@@ -80,6 +86,7 @@ internal object BatteryAlertPolicy {
  */
 object BatteryAlertNotifier {
     private const val CHANNEL_ID = "noop_battery_alert"
+    const val LOW_CHANNEL_ID = "noop_strap_battery_low"
     // #297: each notifier posts under a DISTINCT id (notify() is tagless, so a shared id silently
     // replaces an undismissed notification). Full map: 4201 connection, 4202 illness, 4203 inactivity,
     // 4204 smart alarm, 4205/4206/4207 battery (runtime/low/full), 4208/4209 scheduled report,
@@ -87,10 +94,21 @@ object BatteryAlertNotifier {
     // get their own ids on purpose: they must be able to stand BESIDE an undismissed low/runtime
     // notification, since the whole point is that those two have already fired and gone quiet.
     private const val NOTIF_ID_RUNTIME = 4205
-    private const val NOTIF_ID_LOW = 4206
+    const val NOTIF_ID_LOW = 4206
     private const val NOTIF_ID_FULL = 4207
     private const val NOTIF_ID_CRITICAL = 4211
     private const val NOTIF_ID_BEDTIME = 4212
+
+    fun hasNotificationPermission(context: Context): Boolean {
+        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+        }
+        return true
+    }
 
     /**
      * Predictive twin of [onBatteryUpdate]: run the runtime estimate against
@@ -128,36 +146,45 @@ object BatteryAlertNotifier {
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .build()
             NotificationManagerCompat.from(context).notify(NOTIF_ID_RUNTIME, n)
+            StrapBuzz.fire(context, StrapBuzz.Alert.STRAP)
         }
     }
 
-    @SuppressLint("MissingPermission") // guarded by areNotificationsEnabled() + runCatching
+    @SuppressLint("MissingPermission") // guarded by hasNotificationPermission() + runCatching
     fun onBatteryUpdate(context: Context, currPct: Int?, charging: Boolean?) {
         if (currPct == null) return
         if (!NoopPrefs.batteryAlerts(context)) return
         // Defensive: never let a notify() throw (revoked POST_NOTIFICATIONS, OEM quirk) crash a collector.
         runCatching {
-            if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
-            ensureChannel(context)
             val decision = BatteryAlertPolicy.evaluate(
                 pct = currPct,
                 charging = charging,
                 lowAlerted = NoopPrefs.batteryLowAlerted(context),
                 fullAlerted = NoopPrefs.batteryFullAlerted(context),
             )
+            // ALWAYS persist the updated flags — re-arming must stick even when permission is denied or nothing fired.
+            NoopPrefs.setBatteryLowAlerted(context, decision.newLowAlerted)
+            NoopPrefs.setBatteryFullAlerted(context, decision.newFullAlerted)
+
+            if (!hasNotificationPermission(context)) return
             if (decision.fireLow) {
-                val n = NotificationCompat.Builder(context, CHANNEL_ID)
+                ensureLowBatteryChannel(context)
+                val body = context.getString(R.string.strap_battery_low_body, currPct)
+                val n = NotificationCompat.Builder(context, LOW_CHANNEL_ID)
                     .setSmallIcon(R.drawable.ic_stat_heart)
-                    .setContentTitle(context.getString(R.string.battery_low_title))
-                    .setContentText(context.getString(R.string.battery_low_body))
+                    .setContentTitle(context.getString(R.string.strap_battery_low_title))
+                    .setContentText(body)
+                    .setStyle(NotificationCompat.BigTextStyle().bigText(body))
                     .setContentIntent(openAppIntent(context))
                     .setAutoCancel(true)
                     .setCategory(NotificationCompat.CATEGORY_STATUS)
                     .setPriority(NotificationCompat.PRIORITY_HIGH)
                     .build()
                 NotificationManagerCompat.from(context).notify(NOTIF_ID_LOW, n)
+                StrapBuzz.fire(context, StrapBuzz.Alert.STRAP)
             }
             if (decision.fireFull) {
+                ensureChannel(context)
                 val n = NotificationCompat.Builder(context, CHANNEL_ID)
                     .setSmallIcon(R.drawable.ic_stat_heart)
                     .setContentTitle(context.getString(R.string.battery_full_title))
@@ -168,6 +195,7 @@ object BatteryAlertNotifier {
                     .setPriority(NotificationCompat.PRIORITY_DEFAULT)
                     .build()
                 NotificationManagerCompat.from(context).notify(NOTIF_ID_FULL, n)
+                StrapBuzz.fire(context, StrapBuzz.Alert.STRAP)
             }
             // #514: the strap has dropped below 100% — pull the stale "fully charged" note so it
             // can't linger after the cell discharges. cancel() covers a posted notification; a
@@ -175,9 +203,6 @@ object BatteryAlertNotifier {
             if (decision.clearFull) {
                 NotificationManagerCompat.from(context).cancel(NOTIF_ID_FULL)
             }
-            // ALWAYS persist the updated flags — re-arming must stick even when nothing fired.
-            NoopPrefs.setBatteryLowAlerted(context, decision.newLowAlerted)
-            NoopPrefs.setBatteryFullAlerted(context, decision.newFullAlerted)
         }
     }
 
@@ -230,6 +255,7 @@ object BatteryAlertNotifier {
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .build()
             NotificationManagerCompat.from(context).notify(NOTIF_ID_CRITICAL, n)
+            StrapBuzz.fire(context, StrapBuzz.Alert.STRAP)
         }
     }
 
@@ -289,6 +315,7 @@ object BatteryAlertNotifier {
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .build()
             NotificationManagerCompat.from(context).notify(NOTIF_ID_BEDTIME, n)
+            StrapBuzz.fire(context, StrapBuzz.Alert.STRAP)
         }
     }
 
@@ -298,6 +325,22 @@ object BatteryAlertNotifier {
             appLaunchIntent(context),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+
+    private fun ensureLowBatteryChannel(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        runCatching {
+            val mgr = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            mgr.createNotificationChannel(
+                NotificationChannel(
+                    LOW_CHANNEL_ID,
+                    context.getString(R.string.strap_battery_channel_name),
+                    NotificationManager.IMPORTANCE_HIGH,
+                ).apply {
+                    description = context.getString(R.string.strap_battery_channel_desc)
+                },
+            )
+        }
+    }
 
     private fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return

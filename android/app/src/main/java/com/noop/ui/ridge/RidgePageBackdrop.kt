@@ -10,7 +10,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.asImageBitmap
@@ -50,6 +53,13 @@ object RidgeBackdropCache {
             bitmap = img
         }
     }
+
+    /** Drops the cached render, so a snapshot test that warmed it does not leak mountains into the next one. */
+    @androidx.annotation.VisibleForTesting
+    internal fun clear() {
+        bitmap = null
+        key = null
+    }
 }
 
 /**
@@ -60,6 +70,8 @@ object RidgeBackdropCache {
  */
 @Composable
 fun RidgePageBackdrop() {
+    // RS-9: a third-level page swaps the mountains for its glow.
+    LocalRidgeGlow.current?.let { RidgeGlowBackdrop(it); return }
     val config = LocalConfiguration.current
     val density = LocalDensity.current
     // The full screen, status bar included, since the scaffold bleeds the slot up behind it.
@@ -71,11 +83,36 @@ fun RidgePageBackdrop() {
     // beneath. Read inside graphicsLayer: a layer move per frame, no recomposition.
     val scrollPx = LocalPageScrollPx.current
     Box(
-        Modifier.fillMaxWidth().height(heightDp).graphicsLayer { translationY = -scrollPx() }
+        Modifier.fillMaxWidth().height(heightDp + 1.dp).graphicsLayer { translationY = -scrollPx() }
             .background(Ridge.bg100).clearAndSetSemantics {},
     ) {
         RidgeBackdropCache.bitmap?.let {
             Image(it, contentDescription = null, contentScale = ContentScale.FillBounds, modifier = Modifier.fillMaxWidth().height(heightDp))
         }
+        // RS-9 (owner): the V2 boards' darker night sky. The same mountains, dimmed most at the top and not at all
+        // below half height, where the art has already faded into bg-100.
+        Box(
+            Modifier.fillMaxWidth().height(heightDp).background(
+                Brush.verticalGradient(
+                    0f to Ridge.bg000.copy(alpha = 0.62f),
+                    0.25f to Ridge.bg000.copy(alpha = 0.4f),
+                    0.5f to Color.Transparent,
+                ),
+            ),
+        )
+        // RS-6-02: 56dp bottom fade + 1dp overlap into Ridge.bg100 so density/scaling/scroll never shows a seam.
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(57.dp)
+                .align(Alignment.BottomCenter)
+                .background(
+                    Brush.verticalGradient(
+                        0f to Color.Transparent,
+                        0.85f to Ridge.bg100,
+                        1f to Ridge.bg100,
+                    ),
+                ),
+        )
     }
 }

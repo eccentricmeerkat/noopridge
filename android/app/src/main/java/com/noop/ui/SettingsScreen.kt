@@ -64,13 +64,13 @@ import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Person
-import androidx.compose.material3.AlertDialog
+import com.noop.ui.haptic.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material.icons.filled.ArrowDropDown
-import androidx.compose.material3.DropdownMenu
+import com.noop.ui.haptic.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -110,7 +110,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
+import com.noop.ui.haptic.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -259,6 +259,10 @@ class ProfileStore(private val prefs: SharedPreferences) {
         get() = prefs.getString(KEY_SEX, "male") ?: "male"
         set(v) = prefs.edit().putString(KEY_SEX, v).apply()
 
+    /** Sex only when explicitly set (D2-18): null on a fresh profile until the user chooses one. */
+    val knownSex: String?
+        get() = if (prefs.contains(KEY_SEX)) prefs.getString(KEY_SEX, null)?.takeIf { it.isNotBlank() } else null
+
     var weightKg: Double
         get() = prefs.getFloat(KEY_WEIGHT, 75f).toDouble().coerceIn(WEIGHT_MIN, WEIGHT_MAX)
         set(v) = prefs.edit().putFloat(KEY_WEIGHT, v.coerceIn(WEIGHT_MIN, WEIGHT_MAX).toFloat()).apply()
@@ -282,6 +286,22 @@ class ProfileStore(private val prefs: SharedPreferences) {
         get() = prefs.getInt(KEY_HRMAX, 0).coerceIn(0, 230)
         set(v) = prefs.edit().putInt(KEY_HRMAX, v.coerceIn(0, 230)).apply()
 
+    /** RS-8-04: manual base sleep need override in minutes; 0 = automatic (8h+ floor / 21-night 75th pct). */
+    var sleepNeedOverrideMin: Int
+        get() {
+            val v = prefs.getInt(KEY_SLEEP_NEED_OVERRIDE_MIN, 0)
+            return if (v <= 0) 0 else v.coerceIn(SLEEP_NEED_OVERRIDE_MIN, SLEEP_NEED_OVERRIDE_MAX)
+        }
+        set(v) {
+            val clean = if (v <= 0) 0 else v.coerceIn(SLEEP_NEED_OVERRIDE_MIN, SLEEP_NEED_OVERRIDE_MAX)
+            prefs.edit().putInt(KEY_SLEEP_NEED_OVERRIDE_MIN, clean).apply()
+        }
+
+    /** Step [sleepNeedOverrideMin] up or down in 15-minute increments (starting around 8h when Auto). */
+    fun stepSleepNeed(up: Boolean) {
+        sleepNeedOverrideMin = stepSleepNeedMin(sleepNeedOverrideMin, up)
+    }
+
     /**
      * Step-calibration divisor (#139/#132): counter ticks per real step for the @57 motion
      * counter. 1.0 = raw pass-through (default — no behavior change). Clamped 0.5–30.0
@@ -294,6 +314,13 @@ class ProfileStore(private val prefs: SharedPreferences) {
             .apply()
 
     /**
+     * Resolve the effective body weight for this store: [importedWeight] takes precedence over
+     * typed [weightKg] whenever a valid imported reading is available (RS-7-03).
+     */
+    fun resolvedWeight(importedWeight: com.noop.data.ImportedWeight?): com.noop.data.ResolvedWeight =
+        com.noop.data.EffectiveWeight.resolve(typedWeightKg = weightKg, imported = importedWeight)
+
+    /**
      * The analytics [UserProfile] for this store — the ONE place the mapping lives.
      *
      * Every field matters somewhere and a missing one fails silently rather than loudly. Dropping
@@ -303,11 +330,16 @@ class ProfileStore(private val prefs: SharedPreferences) {
      * profiles, one of them lost the waist, and the card alternated between the two estimators with no
      * visible cause — a fit user with a low resting HR saw it swing by ~14 (#1493). Build the profile
      * here so a caller cannot omit a field by writing one out longhand.
+     *
+     * RS-7-03: when [importedWeight] is available, it takes precedence over typed [weightKg] for
+     * every calculation that consumes [UserProfile].
      */
-    fun toUserProfile(): UserProfile = UserProfile(
-        weightKg = weightKg,
+    fun toUserProfile(importedWeight: com.noop.data.ImportedWeight? = null): UserProfile = UserProfile(
+        weightKg = resolvedWeight(importedWeight).kg,
         heightCm = heightCm,
         age = age.toDouble(),
+        knownAge = knownAge,
+        sleepNeedOverrideMin = sleepNeedOverrideMin.takeIf { it > 0 },
         sex = sex,
         stepTicksPerStep = stepTicksPerStep,
         waistCm = waistCm,
@@ -474,6 +506,17 @@ class ProfileStore(private val prefs: SharedPreferences) {
         private const val KEY_HEIGHT = "height_cm"
         private const val KEY_WAIST = "waist_cm"
         private const val KEY_HRMAX = "hr_max_override"
+        private const val KEY_SLEEP_NEED_OVERRIDE_MIN = "sleep_need_override_min"
+        internal const val SLEEP_NEED_OVERRIDE_MIN = 300
+        internal const val SLEEP_NEED_OVERRIDE_MAX = 720
+        internal const val SLEEP_NEED_STEP_MIN = 15
+
+        /** Step a manual base sleep need override (0 = Auto) in 15-min increments across 5h..12h. */
+        internal fun stepSleepNeedMin(current: Int, up: Boolean): Int {
+            val base = if (current <= 0) 480 else current
+            val delta = if (up) SLEEP_NEED_STEP_MIN else -SLEEP_NEED_STEP_MIN
+            return (base + delta).coerceIn(SLEEP_NEED_OVERRIDE_MIN, SLEEP_NEED_OVERRIDE_MAX)
+        }
         private const val KEY_HR_ZONE_THRESHOLDS = "hr_zone_thresholds"
 
         /** The shared five-boundary invariant (parity with `HRZones.validCustomLowerBounds`). */
@@ -561,6 +604,7 @@ fun SettingsScreen(
     onOpenBackupSync: () -> Unit = {},
     onOpenSelfHostedPush: () -> Unit = {},
     onOpenStepsCalibration: () -> Unit = {},
+    onOpenAbout: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -859,7 +903,7 @@ fun SettingsScreen(
 
     ScreenScaffold(
         title = uiString(R.string.l10n_settings_screen_settings_c7f73bb5),
-        subtitle = "Your numbers, your strap, and how NOOP works. All on this phone.",
+        subtitle = if (ridgeShell) null else "Your numbers, your strap, and how NOOP works. All on this phone.",
         // LIQUID SKY BACKDROP (the pilot pattern — LiquidScreenSky.kt): the static time-of-day sky settles
         // into the theme canvas behind the top of the list, exactly like the liquid Today. This is a long,
         // scroll-heavy list with NO hero gauge, so the liquid finish here is just the sky + liquidPress on
@@ -878,27 +922,7 @@ fun SettingsScreen(
         // history. Uses NoopCard directly (not SettingsSection) to keep the wiring self-contained.
         val streaks by vm.streaks.collectAsStateWithLifecycle()
         if (ridgeShell) {
-            // B2 Hub5a (Settings.dc.html): a round icon, the eyebrow, the run in serif, and the longest run at the right.
-            com.noop.ui.ridge.GlassCard(Modifier.fillMaxWidth(), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 18.dp, vertical = 16.dp)) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Box(
-                        Modifier.size(44.dp).clip(androidx.compose.foundation.shape.CircleShape)
-                            .background(Ridge.brand.copy(alpha = 0.12f)).border(1.dp, Ridge.brand.copy(alpha = 0.3f), androidx.compose.foundation.shape.CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) { Icon(Icons.Filled.LocalFireDepartment, contentDescription = null, tint = Ridge.brand, modifier = Modifier.size(22.dp)) }
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(stringResource(R.string.settings_streak_title).uppercase(), style = RidgeType.eyebrow, color = Ridge.inkSubtle)
-                        Text(
-                            pluralStringResource(R.plurals.set_ridge_days, streaks.current, streaks.current),
-                            style = RidgeType.titleSm.copy(fontSize = 22.sp, lineHeight = 26.sp), color = Ridge.ink,
-                        )
-                    }
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text(stringResource(R.string.set_ridge_longest, streaks.longest), style = androidx.compose.ui.text.TextStyle(fontSize = 12.sp, lineHeight = 16.sp), color = Ridge.inkMuted)
-                        Text(stringResource(R.string.set_ridge_streak_note), style = androidx.compose.ui.text.TextStyle(fontSize = 12.sp, lineHeight = 16.sp), color = Ridge.inkMuted)
-                    }
-                }
-            }
+            SettingsWearStreakCard(current = streaks.current, longest = streaks.longest)
         } else
         NoopCard(tint = Palette.chargeColor) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -914,9 +938,13 @@ fun SettingsScreen(
             }
         }
 
+        // --- Group 1: General (Day cycle, Appearance with Units & Navigation) ---
+        SettingsGroupWrapper(stringResource(R.string.rs12g_settings_group_general)) {
+
         // --- Daily cycle ---
         SettingsCard(
             icon = Icons.Filled.Autorenew,
+            iconTint = Ridge.charge,
             title = uiString(R.string.settings_day_cycle_title),
             eyebrow = SettingsGroup.YOU,
             ridgeEyebrow = stringResource(R.string.set_ridge_e_rhythm),
@@ -924,8 +952,9 @@ fun SettingsScreen(
             blurb = uiString(R.string.settings_day_cycle_description),
         ) {
             Column {
-                SettingsFormRow(label = uiString(R.string.settings_day_cycle_starts)) {
+                SettingsFormRow(label = uiString(R.string.settings_day_cycle_starts), stacked = ridgeShell) {
                     SegmentedPillControl(
+                        adaptsToAvailableWidth = ridgeShell,
                         items = listOf(DayCycleMode.SLEEP_ONSET, DayCycleMode.MIDNIGHT),
                         selection = dayCycleMode,
                         label = {
@@ -950,9 +979,12 @@ fun SettingsScreen(
             }
         }
 
+        if (ridgeShell) SettingsGroupDivider()
+
         // --- Appearance (Theme) ---
         SettingsCard(
             icon = Icons.Filled.Brightness6,
+            iconTint = Ridge.dataHrv,
             title = uiString(R.string.l10n_settings_screen_appearance_41def7a0),
             eyebrow = SettingsGroup.DISPLAY,
             ridgeEyebrow = stringResource(R.string.set_ridge_e_prefs),
@@ -968,28 +1000,46 @@ fun SettingsScreen(
                 else it.autonym
             }
             SettingsFormRow(label = uiString(R.string.settings_language)) {
-                WheelPickerField(
-                    value = languageLabels[languages.indexOf(appLanguage)],
-                    accessibility = uiString(R.string.settings_language),
-                    options = languageLabels,
-                    selectedIndex = languages.indexOf(appLanguage),
-                    dialogTitle = uiString(R.string.settings_choose_language),
-                    onSelected = { index ->
-                        val selected = languages[index]
-                        if (selected != appLanguage) {
-                            appLanguage = selected
-                            AppLanguagePrefs.set(context, selected)
-                            context.hostingActivity()?.recreate()
-                        }
-                    },
-                )
+                if (ridgeShell) {
+                    RidgeChoiceSheetPicker(
+                        title = uiString(R.string.settings_choose_language),
+                        value = languageLabels[languages.indexOf(appLanguage)],
+                        options = languageLabels,
+                        selectedIndex = languages.indexOf(appLanguage),
+                        onSelected = { index ->
+                            val selected = languages[index]
+                            if (selected != appLanguage) {
+                                appLanguage = selected
+                                AppLanguagePrefs.set(context, selected)
+                                context.hostingActivity()?.recreate()
+                            }
+                        },
+                    )
+                } else {
+                    WheelPickerField(
+                        value = languageLabels[languages.indexOf(appLanguage)],
+                        accessibility = uiString(R.string.settings_language),
+                        options = languageLabels,
+                        selectedIndex = languages.indexOf(appLanguage),
+                        dialogTitle = uiString(R.string.settings_choose_language),
+                        onSelected = { index ->
+                            val selected = languages[index]
+                            if (selected != appLanguage) {
+                                appLanguage = selected
+                                AppLanguagePrefs.set(context, selected)
+                                context.hostingActivity()?.recreate()
+                            }
+                        },
+                    )
+                }
             }
             SettingsRowDivider()
             // #1821: Clock format. Sits with Language because it is an app-owned display CONVENTION, and
             // like Language it offers "System default" - which here means the device's own 12/24h switch,
             // not the region default that was silently deciding this for everyone. Twin of the Apple row.
-            SettingsFormRow(label = uiString(R.string.l10n_settings_screen_clock_04f6b3ea)) {
+            SettingsFormRow(label = uiString(R.string.l10n_settings_screen_clock_04f6b3ea), stacked = ridgeShell) {
                 SegmentedPillControl(
+                    adaptsToAvailableWidth = ridgeShell,
                     items = listOf(
                         ClockFormatPreference.SYSTEM,
                         ClockFormatPreference.TWELVE_HOUR,
@@ -1039,8 +1089,9 @@ fun SettingsScreen(
                     )
                 }
                 SettingsRowDivider()
-                SettingsFormRow(label = uiString(R.string.l10n_settings_screen_theme_a797e309)) {
+                SettingsFormRow(label = uiString(R.string.l10n_settings_screen_theme_a797e309), stacked = ridgeShell) {
                     SegmentedPillControl(
+                        adaptsToAvailableWidth = ridgeShell,
                         items = listOf(AppearanceMode.SYSTEM, AppearanceMode.LIGHT, AppearanceMode.DARK),
                         selection = themeMode,
                         label = {
@@ -1077,8 +1128,9 @@ fun SettingsScreen(
                 SettingsRowDivider()
                 // Chrome accent colour — links/buttons/selection tint only. The recovery/strain/sleep DATA
                 // colours follow "Chart colours", never this. Custom reveals RGB sliders.
-                SettingsFormRow(label = uiString(R.string.l10n_settings_screen_accent)) {
+                SettingsFormRow(label = uiString(R.string.l10n_settings_screen_accent), stacked = ridgeShell) {
                     SegmentedPillControl(
+                        adaptsToAvailableWidth = ridgeShell,
                         items = listOf(AccentColor.MINT, AccentColor.WHOOP_BLUE, AccentColor.CUSTOM),
                         selection = accentColor,
                         label = { it.label },
@@ -1122,8 +1174,9 @@ fun SettingsScreen(
             blurb = uiString(R.string.units_settings_blurb),
         ) {
             Column {
-                SettingsFormRow(label = uiString(R.string.units_body_measurements)) {
+                SettingsFormRow(label = uiString(R.string.units_body_measurements), stacked = ridgeShell) {
                     SegmentedPillControl(
+                        adaptsToAvailableWidth = ridgeShell,
                         items = listOf(UnitSystem.METRIC, UnitSystem.IMPERIAL),
                         selection = unitSystem,
                         label = { if (it == UnitSystem.METRIC) "Metric" else "Imperial" },
@@ -1134,8 +1187,9 @@ fun SettingsScreen(
                     )
                 }
                 SettingsRowDivider()
-                SettingsFormRow(label = uiString(R.string.units_exercise_distance_pace)) {
+                SettingsFormRow(label = uiString(R.string.units_exercise_distance_pace), stacked = ridgeShell) {
                     SegmentedPillControl(
+                        adaptsToAvailableWidth = ridgeShell,
                         items = listOf(UnitSystem.METRIC, UnitSystem.IMPERIAL),
                         selection = distanceUnitSystem,
                         label = {
@@ -1149,9 +1203,10 @@ fun SettingsScreen(
                     )
                 }
                 SettingsRowDivider()
-                SettingsFormRow(label = uiString(R.string.l10n_settings_screen_temperature_0a9062a9)) {
+                SettingsFormRow(label = uiString(R.string.l10n_settings_screen_temperature_0a9062a9), stacked = ridgeShell) {
                     // Three-way: the default follows body measurements; °C / °F pin it explicitly.
                     SegmentedPillControl(
+                        adaptsToAvailableWidth = ridgeShell,
                         items = listOf("", TemperatureUnit.CELSIUS.raw, TemperatureUnit.FAHRENHEIT.raw),
                         selection = temperatureRaw,
                         label = {
@@ -1233,15 +1288,48 @@ fun SettingsScreen(
                 )
             }
         }
+
+        // --- Navigation (`Settings.dc.html`: sub-section inside Appearance) ---
+        if (ridgeShell) {
+            SettingsSubSection(
+                icon = Icons.Filled.ViewAgenda,
+                title = stringResource(R.string.rs12g_settings_nav_title),
+                eyebrow = SettingsGroup.DISPLAY,
+                blurb = "",
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    SettingsToggleRow(
+                        title = stringResource(R.string.rs12g_settings_nav_overlay_title),
+                        detail = stringResource(R.string.rs12g_settings_nav_overlay_sub),
+                        checked = BottomBarStyleStore.overlay,
+                        onCheckedChange = { BottomBarStyleStore.set(context, it) },
+                    )
+                    if (BottomBarStyleStore.overlay) {
+                        SettingsRowDivider()
+                        SettingsToggleRow(
+                            title = stringResource(R.string.rs12g_settings_nav_autohide_title),
+                            detail = stringResource(R.string.rs12g_settings_nav_autohide_sub),
+                            checked = BottomBarStyleStore.autoHide,
+                            onCheckedChange = { BottomBarStyleStore.setAutoHide(context, it) },
+                        )
+                    }
+                }
+            }
         }
+        }
+        } // end Group 1: General
+
+        // --- Group 2: Device and health (strap, health and wellness, Charge recalibrate) ---
+        SettingsGroupWrapper(stringResource(R.string.rs12g_settings_group_device_health)) {
 
         // --- Strap ---
         SettingsCard(
             icon = Icons.Filled.Sensors,
+            iconTint = Ridge.brand,
             title = uiString(R.string.l10n_settings_screen_strap_02b88eeb),
             eyebrow = SettingsGroup.DEVICE,
             ridgeEyebrow = stringResource(R.string.set_ridge_e_device),
-            summary = if (live.connected) (live.batteryPct?.let { stringResource(R.string.set_ridge_s_strap_on, it.toInt()) } ?: stringResource(R.string.set_ridge_s_strap_on_nb)) else stringResource(R.string.set_ridge_s_strap_off),
+            summary = if (live.connected) (live.batteryPct?.let { stringResource(R.string.set_ridge_s_strap_on, it.roundToInt()) } ?: stringResource(R.string.set_ridge_s_strap_on_nb)) else stringResource(R.string.set_ridge_s_strap_off),
             blurb = "NOOP pairs directly with your WHOOP over Bluetooth: no WHOOP app, no cloud.",
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -1643,8 +1731,9 @@ fun SettingsScreen(
                 // the whole night (NOOP's long-standing value) or DEEP sleep only (WHOOP-style, reads lower
                 // and more comparable to WHOOP/Polar). Unlike the Effort scale this CHANGES the number, so a
                 // switch forces a re-score + re-baseline.
-                SettingsFormRow(label = uiString(R.string.l10n_settings_screen_hrv_window_e74320b8)) {
+                SettingsFormRow(label = uiString(R.string.l10n_settings_screen_hrv_window_e74320b8), stacked = ridgeShell) {
                     SegmentedPillControl(
+                        adaptsToAvailableWidth = ridgeShell,
                         items = listOf(HrvWindow.WHOLE_NIGHT, HrvWindow.DEEP_SLEEP),
                         selection = hrvWindow,
                         // #153: "Night" (not "Whole night") so the two-segment pill reads the same as the iOS
@@ -1744,9 +1833,12 @@ fun SettingsScreen(
             }
         }
 
+        if (ridgeShell) SettingsGroupDivider()
+
         // --- Health & wellness (v5 opt-in toggles) ---
         SettingsCard(
             icon = Icons.Filled.Science,
+            iconTint = Ridge.dataHeart,
             title = uiString(R.string.l10n_settings_screen_health_wellness_93475778),
             eyebrow = SettingsGroup.HEALTH,
             ridgeEyebrow = stringResource(R.string.set_ridge_e_wellbeing),
@@ -1902,6 +1994,8 @@ fun SettingsScreen(
             }
         }
 
+        if (ridgeShell) SettingsGroupDivider()
+
         // --- Charge (Recovery) advanced ---
         // A manual reset for the personal Charge baseline. If a bad first week poisons it — worn while
         // sick, or the first few nights read high (a common cold-start artefact) — the baseline anchors
@@ -1911,6 +2005,7 @@ fun SettingsScreen(
         // foldHistory drops every night before that epoch and re-seeds. Mirrors the iOS/Mac button.
         SettingsCard(
             icon = Icons.Filled.Favorite,
+            iconTint = Ridge.charge,
             title = uiString(R.string.l10n_settings_screen_charge_d4e1aee4),
             eyebrow = SettingsGroup.HEALTH,
             ridgeEyebrow = stringResource(R.string.set_ridge_e_baseline),
@@ -1936,6 +2031,7 @@ fun SettingsScreen(
                 )
             }
         }
+        } // end Group 2: Device and health
 
         backupFailure?.let { failure ->
             BackupFailureDialog(message = failure, onDismiss = { backupFailure = null })
@@ -2029,7 +2125,14 @@ fun SettingsScreen(
             AlertDialog(
                 onDismissRequest = { showRecalibrateConfirm = false },
                 containerColor = Palette.surfaceOverlay,
-                title = { Text(uiString(R.string.l10n_settings_screen_recalibrate_your_charge_baseline_018e3846), style = NoopType.title2, color = Palette.textPrimary) },
+                title = {
+                    Text(
+                        if (ridgeShell) stringResource(R.string.rs12g_settings_recal_title)
+                        else uiString(R.string.l10n_settings_screen_recalibrate_your_charge_baseline_018e3846),
+                        style = NoopType.title2,
+                        color = Palette.textPrimary,
+                    )
+                },
                 text = {
                     Text(
                         uiString(R.string.l10n_settings_screen_this_restarts_the_roughly_4_night_c610a93d),
@@ -2071,6 +2174,45 @@ fun SettingsScreen(
             )
         }
 
+        // --- Group 3: Data (Backup & restore, Automatic backups, Storage, Privacy) ---
+        SettingsGroupWrapper(stringResource(R.string.rs12g_settings_group_data)) {
+        if (ridgeShell) {
+            // RS-12g / RS-12p1: Backup & restore and Automatic backups open the Backup screen directly.
+            SettingsGroupNavRow(
+                icon = Icons.Filled.SaveAlt,
+                iconTint = Ridge.effort,
+                title = uiString(R.string.l10n_settings_screen_backup_restore_a1616284),
+                summary = stringResource(R.string.rs12g_settings_backup_summary),
+                onClick = onOpenBackupSync,
+            )
+            SettingsGroupDivider()
+            val autoOn = BackupSyncPrefs.autoEnabled(context)
+            val autoTime = formatBackupScheduleTime(
+                minuteOfDay = BackupSyncPrefs.backupMinute(context),
+                is24h = ClockPrefs.uses24Hour(context),
+            )
+            val autoSummary = if (autoOn) {
+                stringResource(R.string.rs12g_settings_auto_summary, autoTime, BackupSyncPrefs.keepCount(context))
+            } else {
+                stringResource(R.string.set_ridge_s_auto_off)
+            }
+            SettingsGroupNavRow(
+                icon = Icons.Filled.CloudSync,
+                iconTint = Ridge.effort,
+                title = uiString(R.string.l10n_settings_screen_automatic_backups_8a772f3c),
+                summary = autoSummary,
+                onClick = onOpenBackupSync,
+            )
+            SettingsGroupDivider()
+            var storageSnap by remember { mutableStateOf<SettingsStorageSnapshot?>(null) }
+            var storageLoading by remember { mutableStateOf(true) }
+            LaunchedEffect(Unit) {
+                storageSnap = runCatching { measureSettingsStorage(context, vm.repo) }.getOrNull()
+                storageLoading = false
+            }
+            SettingsStorageCard(snapshot = storageSnap, loading = storageLoading)
+            SettingsGroupDivider()
+        } else {
         SettingsCard(
             icon = Icons.Filled.Storage,
             title = uiString(R.string.l10n_settings_screen_backup_restore_a1616284),
@@ -2079,60 +2221,6 @@ fun SettingsScreen(
             summary = stringResource(R.string.set_ridge_s_backup),
             blurb = "Move all your NOOP data to another phone. Export saves everything (history, sleeps, workouts, settings) to a single file you can copy across; import replaces this phone's data with a backup.",
         ) {
-            if (ridgeShell) {
-                // B2 Settings refinement: the board's card. A note (the blurb above), three stacked action buttons that say
-                // what they do, a mint status line, a note about overwriting, and the unencrypted warning in orange.
-                val exportName = "noop-backup-${java.time.LocalDate.now()}.noopbak"
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    SettingsActionButton(
-                        label = stringResource(R.string.settings_backup_export),
-                        icon = Icons.Filled.Storage,
-                        iconTint = Ridge.ink,
-                        sub = exportName,
-                        enabled = !backupBusy,
-                        onClick = {
-                            backupBusy = true
-                            backupStatus = null
-                            lastBackupName = exportName
-                            exportLauncher.launch(exportName)
-                        },
-                    )
-                    SettingsActionButton(
-                        label = stringResource(R.string.settings_backup_import),
-                        icon = Icons.Filled.Storage,
-                        iconTint = Ridge.brand,
-                        sub = stringResource(R.string.settings_backup_import_sub),
-                        enabled = !backupBusy,
-                        onClick = {
-                            backupBusy = true
-                            backupStatus = null
-                            importLauncher.launch(arrayOf("*/*"))
-                        },
-                    )
-                    SettingsActionButton(
-                        label = stringResource(R.string.settings_backup_csv),
-                        icon = Icons.Filled.TableChart,
-                        iconTint = Ridge.ink,
-                        sub = stringResource(R.string.settings_backup_csv_sub),
-                        enabled = !backupBusy,
-                        onClick = {
-                            backupBusy = true
-                            backupStatus = null
-                            csvExportLauncher.launch("noop-export-${java.time.LocalDate.now()}.zip")
-                        },
-                    )
-                    if (backupBusy) NoopBusyRow()
-                    backupStatus?.let {
-                        Text(it, style = RidgeType.bodySm, color = Ridge.brand, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-                    }
-                    Text(stringResource(R.string.settings_backup_note), style = RidgeType.bodySm, color = Ridge.inkMuted)
-                    // #644: .noopbak is a plain ZIP, not an encrypted container. Said plainly, in the board's orange.
-                    Text(
-                        uiString(R.string.l10n_settings_screen_this_is_a_plain_unencrypted_archive_b0dfe63d),
-                        style = RidgeType.bodySm, color = Ridge.stateLow,
-                    )
-                }
-            } else
             Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 // Three equal-width buttons share the row (each takes a third via weight) — mirrors the
                 // iOS Backup card's three fullWidth NoopButtonStyle buttons. The busy spinner sits BELOW
@@ -2211,7 +2299,7 @@ fun SettingsScreen(
             }
         }
 
-        // --- Export PDF (#436) — the Trends report, its own card as the board draws it (moved out of Advanced) ---
+        // --- Export PDF (#436) — non-Ridge legacy only (in Ridge, PDF report lives in Your data -> Take data out) ---
         SettingsCard(
             icon = Icons.Filled.PictureAsPdf,
             title = stringResource(R.string.set_ridge_pdf_title),
@@ -2224,9 +2312,6 @@ fun SettingsScreen(
         }
 
         // --- Automatic backups ---
-        // Discoverability signpost: the daily-backup toggle, folder picker and keep-count live on the
-        // separate Backup & Sync screen; surface an entry here, right under the one-off Backup & restore,
-        // since that's where a user looks for "turn on automatic backups".
         SettingsCard(
             icon = Icons.Filled.CloudSync,
             title = uiString(R.string.l10n_settings_screen_automatic_backups_8a772f3c),
@@ -2243,12 +2328,14 @@ fun SettingsScreen(
                 onClick = onOpenBackupSync,
             )
         }
+        }
 
         // --- Privacy ---
         // The owner's board has "Send crash reports". NOOP sends nothing off the device, so the row stays off and
         // disabled until it can open a pre-filled GitHub bug report for the user to review and send themselves.
         SettingsCard(
             icon = Icons.Filled.Shield,
+            iconTint = SettingsPrivacyTint,
             title = uiString(R.string.settings_privacy_title),
             blurb = "",
             eyebrow = SettingsGroup.DATA,
@@ -2263,6 +2350,10 @@ fun SettingsScreen(
                 enabled = false,
             )
         }
+        } // end Group 3: Data
+
+        // --- Group 4: Tools (Test Centre, Advanced, About) ---
+        SettingsGroupWrapper(stringResource(R.string.rs12g_settings_group_tools)) {
 
         // --- Test Centre (the diagnostic home, #507/#509) ---
         // A nav row into the Test Centre: the single home for the diagnostic, log and test controls (spec
@@ -2270,6 +2361,7 @@ fun SettingsScreen(
         // on the same bindings, so this is a faster door to the full set without growing this screen.
         SettingsCard(
             icon = Icons.Filled.BugReport,
+            iconTint = RidgeShade.c5FE6C3,
             title = uiString(R.string.l10n_settings_screen_test_centre_37b36828),
             eyebrow = SettingsGroup.DEVICE,
             ridgeEyebrow = stringResource(R.string.set_ridge_e_tools),
@@ -2284,6 +2376,8 @@ fun SettingsScreen(
                 onClick = onOpenTestCentre,
             )
         }
+
+        if (ridgeShell) SettingsGroupDivider()
 
 
         // Lower-frequency sections collapse behind a single default-closed disclosure (S3) so the
@@ -2936,6 +3030,29 @@ fun SettingsScreen(
         } // end Advanced disclosure content Column
         } // end SettingsDisclosureGroup("Advanced")
 
+        // --- About (RS-12g / RS-12p1: Tools group) ---
+        if (ridgeShell) {
+            SettingsGroupDivider()
+            SettingsGroupNavRow(
+                icon = Icons.Filled.Info,
+                iconTint = Ridge.inkMuted,
+                title = stringResource(R.string.rs12g_settings_about_title),
+                summary = stringResource(R.string.rs12g_settings_about_summary, com.noop.BuildConfig.VERSION_NAME),
+                onClick = onOpenAbout,
+            )
+        }
+        } // end Group 4: Tools
+
+        if (ridgeShell) {
+            Text(
+                text = stringResource(R.string.rs12p1_settings_disclaimer),
+                style = androidx.compose.ui.text.TextStyle(fontSize = 12.sp, lineHeight = 18.sp),
+                color = Ridge.inkMuted,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp),
+            )
+        }
+
         // "WHOOP 4.0 vs 5.0/MG" explainer sheet (FI-2 / #490), opened from the Strap section. Same idiom.
         if (showModelComparison) {
             Dialog(
@@ -2950,6 +3067,19 @@ fun SettingsScreen(
     }
 }
 
+
+/** Wraps a Settings group in the shared RS-12p1 GlassCard under Ridge, or a flat Column in legacy shell. */
+@Composable
+private fun SettingsGroupWrapper(
+    title: String,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
+) {
+    if (ridgeShell) {
+        SettingsGroupSection(title, content)
+    } else {
+        Column(verticalArrangement = Arrangement.spacedBy(Metrics.screenRowSpacing), content = content)
+    }
+}
 
 // MARK: - App icon swap (v3 "Titanium & Gold")
 
@@ -2966,7 +3096,7 @@ private fun AccentCustomPicker(hex: String, onHexChange: (String) -> Unit) {
     // Seed HSV from the current hex once (the picker only mounts while Custom is selected).
     val seed = remember(Unit) {
         FloatArray(3).also {
-            val c = AccentColor.parseHex(hex, Color(0xFF149A78))
+            val c = AccentColor.parseHex(hex, RidgeShade.c149A78)
             android.graphics.Color.RGBToHSV(
                 (c.red * 255).roundToInt(), (c.green * 255).roundToInt(), (c.blue * 255).roundToInt(), it,
             )

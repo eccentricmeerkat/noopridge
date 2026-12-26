@@ -43,23 +43,31 @@ internal fun SleepMetricDetailSheetContent(
     val spec = remember(key) { sleepMetricSpec(key) }
     // R9a V2-1: the one need reads the entered age (#27 rules).
     val context = androidx.compose.ui.platform.LocalContext.current
-    val knownAge = remember { ProfileStore.from(context).knownAge }
+    val profile = ProfileStore.from(context)
+    val knownAge = profile.knownAge
+    val manualNeedMin = profile.sleepNeedOverrideMin.takeIf { it > 0 }
     // R9c (#54): Consistency's points are the tile's per-night scores, read from the same sessions the Sleep tab reads.
     var consistencyByNight by remember { mutableStateOf<List<Pair<String, Double>>?>(null) }
     if (key == "consistency") {
         androidx.compose.runtime.LaunchedEffect(days) {
+            val sourceClock = com.noop.data.ZoneHistoryStore.clock(context)
             consistencyByNight = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 runCatching {
                     consistencyPointsPerNight(
-                        loadSleepTabSessions(vm.repo, vm.activeStrapId),
+                        loadSleepTabSessions(vm.repo, vm.activeStrapId, sourceClock),
                         vm.repo.habitualMidsleepSec(vm.activeStrapId),
+                        sourceClock = sourceClock,
                     )
                 }.getOrNull()
             }
         }
     }
-    val allPoints = remember(days, key, imported, napSleepMinByDay, consistencyByNight) {
-        buildSleepMetricPoints(days, key, imported, napSleepMinByDay, oneNeedAge = knownAge, consistencyByNight = consistencyByNight)
+    val allPoints = remember(days, key, imported, napSleepMinByDay, consistencyByNight, manualNeedMin) {
+        buildSleepMetricPoints(
+            days, key, imported, napSleepMinByDay,
+            oneNeedAge = knownAge, consistencyByNight = consistencyByNight,
+            manualSleepNeedMin = manualNeedMin,
+        )
     }
     val filteredPoints = remember(allPoints, range) { filterSleepMetricPoints(allPoints, range) }
 

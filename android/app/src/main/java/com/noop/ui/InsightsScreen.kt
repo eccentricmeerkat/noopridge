@@ -27,7 +27,7 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material3.DropdownMenu
+import com.noop.ui.haptic.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -169,7 +169,11 @@ private data class InsightModel(
  * numbers, matching the macOS data-display contract.
  */
 @Composable
-fun InsightsScreen(vm: AppViewModel, onOpenInsightsHub: () -> Unit = {}) {
+fun InsightsScreen(
+    vm: AppViewModel,
+    onOpenInsightsHub: () -> Unit = {},
+    initialFocus: String? = null,
+) {
     val days by vm.recentDays.collectAsStateWithLifecycle()
 
     // Journal answers (all history): imported "my-whoop" rows UNIONED with native "noop-journal"
@@ -323,10 +327,31 @@ fun InsightsScreen(vm: AppViewModel, onOpenInsightsHub: () -> Unit = {}) {
     val skyCtx = androidx.compose.ui.platform.LocalContext.current
     val showDayCycleBackground = remember { NoopPrefs.showDayCycleBackground(skyCtx) }
     val skyBehindCards = remember { NoopPrefs.skyBehindCards(skyCtx) }
+    val journalListState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val reduceMotion = rememberReduceMotion()
+    // R2-S2-09: support Journal?focus=caffeine deep link from Today 2.0 Caffeine widgets.
+    androidx.compose.runtime.LaunchedEffect(initialFocus, preFilledFromYesterday) {
+        if (initialFocus.equals("caffeine", ignoreCase = true)) {
+            // Item index: 0 WhatMovesYou, 1 Spacer, [2 PreFilled], 2/3 JournalLog, 3/4 Spacer, 4/5 Mind, 5/6 Spacer, 6/7 Caffeine
+            // RS-9: under Ridge there is no "What moves you" row and the pre-filled line sits in the log: 0, 1, 2 Mind, 3, 4.
+            val caffeineIdx = if (ridgeShell) 4 else if (preFilledFromYesterday) 7 else 6
+            if (reduceMotion) {
+                journalListState.scrollToItem(caffeineIdx)
+            } else {
+                journalListState.animateScrollToItem(caffeineIdx)
+            }
+        }
+    }
+    // RS-9: the board's line under the title (a Ridge tool page ignores the scaffold's subtitle).
+    val journalUnder: (@Composable () -> Unit)? = if (ridgeShell) {
+        { Text(stringResource(R.string.jr_v2_sub), style = RidgeType.bodySm, color = Ridge.inkMuted) }
+    } else null
+    androidx.compose.runtime.CompositionLocalProvider(LocalRidgeUnderTitle provides journalUnder) {
     LazyScreenScaffold(
         // R9d: under Ridge, Insights is the Explore / Compare / Intelligence page; this one is the Journal.
         title = if (ridgeShell) uiString(R.string.hub_journal_title) else uiString(R.string.l10n_insights_screen_insights_b4510362),
         subtitle = if (ridgeShell) stringResource(R.string.jr_ridge_sub) else "Interrogate what affects what.",
+        listState = journalListState,
         topBackground = screenBackdropSlot(showDayCycleBackground, skyBehindCards),
         // Sky-behind-cards fills the viewport so the transparent cards reveal the sky the whole way
         // down (Today / Trends / Sleep / metric-detail parity - same two prefs, same two behaviours).
@@ -336,12 +361,13 @@ fun InsightsScreen(vm: AppViewModel, onOpenInsightsHub: () -> Unit = {}) {
         // --- "What moves you" deep-link into the v5 Insights Hub (ranked, lag-aware ranked-effect feed +
         //     personal alcohol/caffeine dose-response). The honest in-Insights entry point; the hub is its
         //     own destination too. Mirrors the Swift InsightsView.whatMovesYouLink. ---
-        item { WhatMovesYouLink(onOpen = onOpenInsightsHub) }
+        // RS-9: the board has no "What moves you" row on the Journal; the Hub has it.
+        if (!ridgeShell) item { WhatMovesYouLink(onOpen = onOpenInsightsHub) }
 
-        item { Spacer(Modifier.height(Metrics.sectionGap - 20.dp)) }
+        if (!ridgeShell) item { Spacer(Modifier.height(Metrics.sectionGap - 20.dp)) }
 
         // --- Native journal logging (always reachable, the account-free way in) ---
-        if (preFilledFromYesterday) {
+        if (preFilledFromYesterday && !ridgeShell) {
             item {
             Text(
                 uiString(R.string.l10n_insights_screen_pre_filled_from_last_night_tap_ce81097c),
@@ -395,6 +421,7 @@ fun InsightsScreen(vm: AppViewModel, onOpenInsightsHub: () -> Unit = {}) {
             onSetKind = { q, kind -> applyCatalog(setJournalItemKind(catalogItems, q, kind)) },
             onRemoveQuestion = { q -> applyCatalog(removeJournalItem(catalogItems, q)) },
             onRestoreQuestion = { q -> applyCatalog(restoreJournalItem(catalogItems, q)) },
+            preFilled = preFilledFromYesterday,
         )
         }
 
@@ -409,7 +436,16 @@ fun InsightsScreen(vm: AppViewModel, onOpenInsightsHub: () -> Unit = {}) {
         // --- Caffeine window (#526), log an intake + a rough on-device "still active"
         //     hint. Self-contained (owns its own SharedPreferences state). Opt-in: shows
         //     nothing until the user logs one. Twin of macOS CaffeineLogCard. ---
-        item { CaffeineLogCard() }
+        item(key = "caffeine") {
+            CaffeineLogCard(
+                onBridgeJournal = { entry ->
+                    scope.launch {
+                        vm.repo.upsertJournal(listOf(entry))
+                        journalSeq++
+                    }
+                },
+            )
+        }
 
         item { Spacer(Modifier.height(Metrics.sectionGap - 20.dp)) }
 
@@ -520,12 +556,13 @@ fun InsightsScreen(vm: AppViewModel, onOpenInsightsHub: () -> Unit = {}) {
         if (!ridgeShell) item { Spacer(Modifier.height(Metrics.sectionGap - 20.dp)) }
 
         // --- Activity Cost (what each activity costs your recovery) ------------
-        item { ActivityCostSection(activityCosts) }
+        item { if (ridgeShell) RidgeActivityCost(activityCosts) else ActivityCostSection(activityCosts) }
 
         if (!ridgeShell) item { Spacer(Modifier.height(Metrics.sectionGap - 20.dp)) }
 
         // --- Metric relationships ---------------------------------------------
         if (!ridgeShell) item { RelationshipsSection(relationships) }
+    }
     }
 }
 
@@ -976,6 +1013,53 @@ private fun ExperimentSection(
     }
 }
 
+/** RS-9: the board's experiment set-up, one flat column of chips. */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun RidgeExperimentSetup(
+    candidates: List<String>,
+    resolvedBehaviour: String?,
+    outcome: Outcome,
+    length: ExperimentLength,
+    onBehaviour: (String) -> Unit,
+    onOutcome: (Outcome) -> Unit,
+    onLength: (ExperimentLength) -> Unit,
+    onStart: () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(Ridge.space3)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+            Column(Modifier.weight(1f)) {
+                com.noop.ui.ridge.RidgeEyebrow(stringResource(R.string.jr_ridge_experiment))
+                Text(
+                    uiString(R.string.l10n_insights_screen_run_a_clean_personal_test_4da69781),
+                    style = RidgeType.titleSm.copy(fontSize = 22.sp, lineHeight = 26.sp), color = Ridge.ink,
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            StatePill(stringResource(R.string.jr_exp_local), tone = StrandTone.Neutral, showsDot = false)
+        }
+        if (candidates.isEmpty()) {
+            Text(uiString(R.string.l10n_insights_screen_log_at_least_one_behaviour_above_cf7c65a6), style = RidgeType.bodySm, color = Ridge.inkMuted)
+            return@Column
+        }
+        Text(stringResource(R.string.jr_exp_test), style = RidgeType.bodySm, color = Ridge.inkMuted)
+        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            candidates.forEach { RidgeChoice(journalShortName(it), it == (resolvedBehaviour ?: candidates.first())) { onBehaviour(it) } }
+        }
+        Text(stringResource(R.string.jr_exp_against), style = RidgeType.bodySm, color = Ridge.inkMuted)
+        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Outcome.entries.forEach { RidgeChoice(it.label, it == outcome) { onOutcome(it) } }
+        }
+        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            ExperimentLength.entries.forEach { RidgeChoice(it.label, it == length) { onLength(it) } }
+        }
+        com.noop.ui.ridge.RidgeButton(
+            uiString(R.string.l10n_insights_screen_start_experiment_45a4b379), onStart, Modifier.fillMaxWidth(),
+            enabled = resolvedBehaviour != null,
+        )
+    }
+}
+
 @Composable
 private fun ExperimentSetupCard(
     candidates: List<String>,
@@ -987,6 +1071,10 @@ private fun ExperimentSetupCard(
     onLength: (ExperimentLength) -> Unit,
     onStart: () -> Unit,
 ) {
+    if (ridgeShell) {
+        RidgeExperimentSetup(candidates, resolvedBehaviour, outcome, length, onBehaviour, onOutcome, onLength, onStart)
+        return
+    }
     Column(verticalArrangement = Arrangement.spacedBy(Metrics.gap)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1521,7 +1609,7 @@ private fun RelationshipRow(rel: Relationship) {
             )
             Text(
                 String.format(Locale.US, "r = %+.2f", rel.r),
-                style = NoopType.number(16f),
+                style = NoopType.number(16f, weight = androidx.compose.ui.text.font.FontWeight.Bold),
                 color = strength,
             )
             StatePill(

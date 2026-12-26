@@ -1,5 +1,7 @@
 package com.noop.ui
 
+import java.util.Locale
+import androidx.compose.foundation.layout.heightIn
 import com.noop.R
 import androidx.compose.ui.res.stringResource
 import android.content.Context
@@ -203,11 +205,87 @@ fun JournalLogCard(
     onSetKind: (String, JournalKind) -> Unit = { _, _ -> },
     onRemoveQuestion: (String) -> Unit = {},
     onRestoreQuestion: (String) -> Unit = {},
+    preFilled: Boolean = false,
 ) {
     var editing by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<JournalCatalogItem?>(null) }
+    var adding by remember { mutableStateOf(false) }
 
-    Column(verticalArrangement = Arrangement.spacedBy(Metrics.gap)) {
+    // RS-9 (V2 board): day pill, then one card of flat rows.
+    if (ridgeShell) Column(verticalArrangement = Arrangement.spacedBy(Ridge.space3)) {
+        RidgeJournalDayPill(dayOffset, onDayOffset)
+        if (preFilled) {
+            Text(
+                uiString(R.string.l10n_insights_screen_pre_filled_from_last_night_tap_ce81097c),
+                style = RidgeType.bodySm, color = Ridge.inkSubtle, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        com.noop.ui.ridge.GlassCard(Modifier.fillMaxWidth(), contentPadding = androidx.compose.foundation.layout.PaddingValues(18.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        com.noop.ui.ridge.RidgeEyebrow(stringResource(R.string.jr_ridge_log))
+                        Text(
+                            stringResource(if (dayOffset == 0L) R.string.jr_v2_yesterdays else R.string.jr_v2_habits),
+                            style = RidgeType.titleSm.copy(fontSize = 24.sp, lineHeight = 28.sp), color = Ridge.ink,
+                        )
+                    }
+                    RidgeChoice(stringResource(if (editing) R.string.jr_v2_done else R.string.jr_v2_edit), editing) { editing = !editing }
+                }
+                JournalGroup.displayOrder.flatMap { group ->
+                    items.filter { it.group == group }.sortedWith(compareBy({ it.sortIndex }, { it.display }))
+                }.forEach { item ->
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(Ridge.glassStroke))
+                    Row(Modifier.fillMaxWidth().heightIn(min = 60.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                if (item.displayName == null) journalShortName(item.canonical) else item.display,
+                                style = RidgeType.body.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium),
+                                color = if (item.hidden) Ridge.inkSubtle else Ridge.ink,
+                            )
+                            Text(item.group.title.uppercase(Locale.getDefault()), style = RidgeType.eyebrow, color = Ridge.inkSubtle)
+                        }
+                        when {
+                            item.hidden -> RidgeChoice(stringResource(R.string.jr_v2_restore), false) { onRestoreQuestion(item.canonical) }
+                            editing -> JournalItemEditControls(
+                                item = item,
+                                onStartRename = { renaming = item },
+                                onSetGroup = { onSetGroup(item.canonical, it) },
+                                onSetKind = { onSetKind(item.canonical, it) },
+                                onRemove = { onRemoveQuestion(item.canonical) },
+                            )
+                            item.kind.isNumeric -> JournalNumericField(
+                                item = item,
+                                value = numericAnswers[item.canonical],
+                                onCommit = { onNumeric(item.canonical, it) },
+                                onClear = { onClear(item.canonical) },
+                            )
+                            else -> Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                RidgeChoice(stringResource(R.string.jr_v2_yes), answers[item.canonical] == true) {
+                                    if (answers[item.canonical] == true) onClear(item.canonical) else onAnswer(item.canonical, true)
+                                }
+                                RidgeChoice(stringResource(R.string.jr_v2_no), answers[item.canonical] == false) {
+                                    if (answers[item.canonical] == false) onClear(item.canonical) else onAnswer(item.canonical, false)
+                                }
+                            }
+                        }
+                    }
+                }
+                Box(Modifier.fillMaxWidth().height(1.dp).background(Ridge.glassStroke))
+                if (adding) {
+                    Spacer(Modifier.height(8.dp))
+                    JournalAddRow(onAddCustom = { q, kind, group -> onAddCustom(q, kind, group); adding = false })
+                } else {
+                    Text(
+                        stringResource(R.string.jr_v2_add),
+                        style = RidgeType.bodySm.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), color = Ridge.brand,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { adding = true }.padding(top = 14.dp),
+                    )
+                }
+            }
+        }
+    } else Column(verticalArrangement = Arrangement.spacedBy(Metrics.gap)) {
         // Header: title/overline on the left, the Tomorrow/Today/Yesterday toggle (or Edit/Done) on the right.
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
@@ -437,7 +515,7 @@ private fun JournalItemEditControls(
         Box {
             Text("⋯", style = NoopType.body, color = Palette.textSecondary,
                 modifier = Modifier.clickable { menuOpen = true }.padding(horizontal = 8.dp))
-            androidx.compose.material3.DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+            com.noop.ui.haptic.DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                 androidx.compose.material3.DropdownMenuItem(
                     text = { Text(uiString(R.string.l10n_journal_log_rename_94ac9a58)) },
                     onClick = { menuOpen = false; onStartRename() },
@@ -454,7 +532,7 @@ private fun JournalItemEditControls(
                     },
                 )
             }
-            androidx.compose.material3.DropdownMenu(expanded = groupMenuOpen, onDismissRequest = { groupMenuOpen = false }) {
+            com.noop.ui.haptic.DropdownMenu(expanded = groupMenuOpen, onDismissRequest = { groupMenuOpen = false }) {
                 JournalGroup.displayOrder.forEach { g ->
                     androidx.compose.material3.DropdownMenuItem(
                         text = { Text(g.title) },
@@ -475,7 +553,7 @@ private fun JournalRenameDialog(
     onSave: (String) -> Unit,
 ) {
     var draft by remember { mutableStateOf(item.displayName ?: item.canonical) }
-    androidx.compose.material3.AlertDialog(
+    com.noop.ui.haptic.AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(uiString(R.string.l10n_journal_log_rename_item_3d21d6ca)) },
         text = {
@@ -532,7 +610,7 @@ private fun JournalAddRow(onAddCustom: (String, JournalKind, JournalGroup) -> Un
         Box {
             Text(uiString(R.string.l10n_journal_log_group_group_title_1f88621e, group.title), style = NoopType.footnote, color = Palette.textSecondary,
                 modifier = Modifier.clickable { groupMenu = true })
-            androidx.compose.material3.DropdownMenu(expanded = groupMenu, onDismissRequest = { groupMenu = false }) {
+            com.noop.ui.haptic.DropdownMenu(expanded = groupMenu, onDismissRequest = { groupMenu = false }) {
                 JournalGroup.displayOrder.forEach { g ->
                     androidx.compose.material3.DropdownMenuItem(
                         text = { Text(g.title) },
@@ -623,7 +701,9 @@ private fun RidgeJournalDayPill(dayOffset: Long, onDayOffset: (Long) -> Unit) {
         androidx.compose.material3.IconButton(onClick = { onDayOffset((offset + 1).coerceAtMost(JOURNAL_BACKFILL_DAYS.toLong())) }, modifier = Modifier.size(40.dp), enabled = offset < JOURNAL_BACKFILL_DAYS) {
             androidx.compose.material3.Icon(com.noop.ui.ridge.RidgeIcons.back, contentDescription = stringResource(R.string.jr_ridge_prev_day), tint = Ridge.ink, modifier = Modifier.size(18.dp))
         }
-        Text(journalDayChipLabel(offset), style = RidgeType.body.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, fontSize = 15.sp), color = Ridge.ink, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.weight(1f))
+        val date = java.time.LocalDate.now().minusDays(offset)
+            .format(java.time.format.DateTimeFormatter.ofPattern("EEE d MMM", Locale.getDefault()))
+        Text(stringResource(R.string.jr_v2_day, journalDayChipLabel(offset), date), style = RidgeType.body.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, fontSize = 15.sp), color = Ridge.ink, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.weight(1f))
         androidx.compose.material3.IconButton(onClick = { onDayOffset((offset - 1).coerceAtLeast(0L)) }, modifier = Modifier.size(40.dp), enabled = offset > 0) {
             androidx.compose.material3.Icon(com.noop.ui.ridge.RidgeIcons.chevronRight, contentDescription = stringResource(R.string.jr_ridge_next_day), tint = if (offset > 0) Ridge.ink else Ridge.inkSubtle, modifier = Modifier.size(18.dp))
         }

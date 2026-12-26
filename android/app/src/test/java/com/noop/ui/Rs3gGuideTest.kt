@@ -25,7 +25,7 @@ class Rs3gGuideTest {
         assertEquals(ranges(ScoringGuideBands.effort()), ranges(guideContent(GuideScore.EFFORT).bands))
         assertEquals(ranges(ScoringGuideBands.rest()), ranges(guideContent(GuideScore.REST).bands))
         assertEquals(ranges(ScoringGuideBands.stress()), ranges(guideContent(GuideScore.STRESS).bands))
-        listOf(GuideScore.SLEEP_SCORE, GuideScore.DEBT, GuideScore.VO2, GuideScore.BODY_AGE, GuideScore.FIT_AGE, GuideScore.BASELINES)
+        listOf(GuideScore.SLEEP_SCORE, GuideScore.DEBT, GuideScore.SLEEP_NEED, GuideScore.VO2, GuideScore.VITALITY, GuideScore.BODY_AGE, GuideScore.FIT_AGE, GuideScore.BASELINES, GuideScore.WHAT_MOVES_YOU)
             .forEach { assertTrue("$it", guideContent(it).bands.isEmpty()) }
     }
 

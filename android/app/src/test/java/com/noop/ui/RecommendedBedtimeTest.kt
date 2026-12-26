@@ -66,13 +66,13 @@ class RecommendedBedtimeTest {
 
     // --- Debt payback (owner, 24 Nov 2026) ---
 
-    @Test fun aQuarterOfTheDebtIsRepaidUpToAnHour() {
+    @Test fun aQuarterOfTheDebtIsAdded() {
         assertEquals(0, RecommendedBedtime.paybackMin(null))
-        assertEquals(0, RecommendedBedtime.paybackMin(9.0))     // under the 'on target' band
+        assertEquals(2, RecommendedBedtime.paybackMin(9.0))     // no band: a quarter, rounded
         assertEquals(3, RecommendedBedtime.paybackMin(10.0))    // 25% of 10 min, rounded
         assertEquals(30, RecommendedBedtime.paybackMin(120.0))  // 2 h debt -> 30 min
-        assertEquals(60, RecommendedBedtime.paybackMin(240.0))  // exactly the cap
-        assertEquals(60, RecommendedBedtime.paybackMin(600.0))  // 10 h debt is still an hour
+        assertEquals(60, RecommendedBedtime.paybackMin(240.0))
+        assertEquals(90, RecommendedBedtime.paybackMin(360.0))  // the 6 h debt cap
     }
 
     @Test fun debtMovesTheBedtimeEarlierByThePayback() {
@@ -91,8 +91,8 @@ class RecommendedBedtimeTest {
     }
 
     @Test fun paybackWrapsPastMidnightLikeTheRest() {
-        // Wake 05:00 with a 7.5 h need and a 1 h payback: 05:00 - 8.5 h = 20:30.
-        assertEquals(hm(20, 30), RecommendedBedtime.compute(hm(5, 0), null, 7.5, 10, debtMin = 400.0, paybackOn = true)!!.bedMin)
+        // Wake 05:00 with a 7.5 h need and a 100 min payback: 05:00 - 9 h 10 = 19:50.
+        assertEquals(hm(19, 50), RecommendedBedtime.compute(hm(5, 0), null, 7.5, 10, debtMin = 400.0, paybackOn = true)!!.bedMin)
     }
 
     @Test fun theSwitchIsOnInAReleaseBuild() {

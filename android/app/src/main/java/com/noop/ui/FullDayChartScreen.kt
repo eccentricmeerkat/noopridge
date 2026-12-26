@@ -33,6 +33,7 @@ import com.noop.R
 import com.noop.analytics.HrvAnalyzer
 import com.noop.data.OuraRespScale
 import com.noop.protocol.DeviceFamily
+import com.noop.protocol.Whoop4SkinTemp
 import com.noop.protocol.skinTempCelsius
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -478,6 +479,8 @@ private suspend fun readTimeline(
                 .firstOrNull { it.id == deviceId }
             val family = DeviceFamily.forRegistryDevice(d?.model, d?.brand) ?: DeviceFamily.WHOOP5
             runCatching { repo.skinTempSamples(deviceId, from, to, 200_000) }.getOrDefault(emptyList())
+                // RS-10: 4.0 readings stored from the old offset sit above the worn band and are not temperatures.
+                .filter { family != DeviceFamily.WHOOP4 || it.raw <= Whoop4SkinTemp.WORN_MAX_RAW }
                 .map { TimelinePoint(it.ts, skinTempCelsius(it.raw, family)) }
         }
         TimelineMetric.Respiration ->

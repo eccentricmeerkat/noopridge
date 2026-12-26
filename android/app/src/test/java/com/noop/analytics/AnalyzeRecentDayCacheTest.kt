@@ -27,44 +27,26 @@ class AnalyzeRecentDayCacheTest {
      */
     @Test
     fun theHrvDetailDayIsNotReusedAsAnOrdinaryNight() {
-        val detail = AnalyzeRecentDayCache.cacheKey("dev1", 178_000, 1_700_000_000L, 1290.0,
+        val detail = AnalyzeRecentDayCache.cacheKey("dev1", 178_000, 1_700_000_000L,
                                                     baseStreams, hrvWindowDetail = true)
-        val summary = AnalyzeRecentDayCache.cacheKey("dev1", 178_000, 1_700_000_000L, 1290.0,
+        val summary = AnalyzeRecentDayCache.cacheKey("dev1", 178_000, 1_700_000_000L,
                                                      baseStreams, hrvWindowDetail = false)
         assertNotEquals("the detail day must invalidate when it stops being today", detail, summary)
     }
     // Unchanged inputs -> identical key -> the day is reused.
     @Test fun stableInputsReuse() {
-        val a = AnalyzeRecentDayCache.cacheKey("dev1", 178_000, 1_700_000_000L, 1290.0, baseStreams, hrvWindowDetail = false)
-        val b = AnalyzeRecentDayCache.cacheKey("dev1", 178_000, 1_700_000_000L, 1290.0, baseStreams, hrvWindowDetail = false)
+        val a = AnalyzeRecentDayCache.cacheKey("dev1", 178_000, 1_700_000_000L, baseStreams, hrvWindowDetail = false)
+        val b = AnalyzeRecentDayCache.cacheKey("dev1", 178_000, 1_700_000_000L, baseStreams, hrvWindowDetail = false)
         assertEquals(a, b)
     }
 
     // A new HR row (count moves) OR a later newest-ts must invalidate — the day changed.
     @Test fun hrChangeInvalidates() {
-        val base = AnalyzeRecentDayCache.cacheKey("dev1", 178_000, 1_700_000_000L, 1290.0, baseStreams, hrvWindowDetail = false)
-        val moreRows = AnalyzeRecentDayCache.cacheKey("dev1", 178_001, 1_700_000_000L, 1290.0, baseStreams, hrvWindowDetail = false)
-        val laterTs = AnalyzeRecentDayCache.cacheKey("dev1", 178_000, 1_700_000_060L, 1290.0, baseStreams, hrvWindowDetail = false)
+        val base = AnalyzeRecentDayCache.cacheKey("dev1", 178_000, 1_700_000_000L, baseStreams, hrvWindowDetail = false)
+        val moreRows = AnalyzeRecentDayCache.cacheKey("dev1", 178_001, 1_700_000_000L, baseStreams, hrvWindowDetail = false)
+        val laterTs = AnalyzeRecentDayCache.cacheKey("dev1", 178_000, 1_700_000_060L, baseStreams, hrvWindowDetail = false)
         assertNotEquals(base, moreRows)
         assertNotEquals(base, laterTs)
-    }
-
-    // A shifted window-wide skin anchor (another night's skin changed the 4.0 median) must invalidate even
-    // when this night's HR fingerprint is identical — the skin conversion changed.
-    @Test fun anchorShiftInvalidates() {
-        val a = AnalyzeRecentDayCache.cacheKey("dev1", 178_000, 1_700_000_000L, 1290.0, baseStreams, hrvWindowDetail = false)
-        val b = AnalyzeRecentDayCache.cacheKey("dev1", 178_000, 1_700_000_000L, 1290.5, baseStreams, hrvWindowDetail = false)
-        assertNotEquals(a, b)
-    }
-
-    // A night with no anchor (null) is a distinct, self-consistent key: null reuses null, and null != a real
-    // anchor (so it never aliases to a real-anchor night's scan).
-    @Test fun nullAnchorDistinctButStable() {
-        val nilA = AnalyzeRecentDayCache.cacheKey("dev1", 5_000, 1_700_000_000L, null, baseStreams, hrvWindowDetail = false)
-        val nilB = AnalyzeRecentDayCache.cacheKey("dev1", 5_000, 1_700_000_000L, null, baseStreams, hrvWindowDetail = false)
-        val real = AnalyzeRecentDayCache.cacheKey("dev1", 5_000, 1_700_000_000L, 0.0, baseStreams, hrvWindowDetail = false)
-        assertEquals(nilA, nilB)
-        assertNotEquals(nilA, real)
     }
 
     // Multi-strap (4.0 + 5/MG): if a day's resolved owner flips between straps, the key must invalidate
@@ -72,8 +54,8 @@ class AnalyzeRecentDayCacheTest {
     // count+maxTs for the same window. The owner id is part of the key, so it never falsely reuses one
     // strap's scan for the other.
     @Test fun differentOwnerInvalidates() {
-        val whoop4 = AnalyzeRecentDayCache.cacheKey("whoop4-A", 178_000, 1_700_000_000L, 1290.0, baseStreams, hrvWindowDetail = false)
-        val whoop5 = AnalyzeRecentDayCache.cacheKey("whoop5-B", 178_000, 1_700_000_000L, 1290.0, baseStreams, hrvWindowDetail = false)
+        val whoop4 = AnalyzeRecentDayCache.cacheKey("whoop4-A", 178_000, 1_700_000_000L, baseStreams, hrvWindowDetail = false)
+        val whoop5 = AnalyzeRecentDayCache.cacheKey("whoop5-B", 178_000, 1_700_000_000L, baseStreams, hrvWindowDetail = false)
         assertNotEquals(whoop4, whoop5)
     }
 
@@ -89,12 +71,12 @@ class AnalyzeRecentDayCacheTest {
      * Twin of Swift `testAStreamArrivingAfterHrInvalidatesTheReusedNight`.
      */
     @Test fun aStreamArrivingAfterHrInvalidatesTheReusedNight() {
-        // Same night, same HR rows, same anchor — only the other-stream witness moved.
+        // Same night, same HR rows — only the other-stream witness moved.
         val hrOnly = AnalyzeRecentDayCache.cacheKey(
-            "dev1", 178_000, 1_700_000_000L, 1290.0,
+            "dev1", 178_000, 1_700_000_000L,
             "s1|p0:0|r0:0|x0:0|o0:0|g0:0|z0:0|t0:0|e0:0", hrvWindowDetail = false)
         val rrLanded = AnalyzeRecentDayCache.cacheKey(
-            "dev1", 178_000, 1_700_000_000L, 1290.0,
+            "dev1", 178_000, 1_700_000_000L,
             "s1|p0:0|r120000:1700000000|x0:0|o0:0|g0:0|z0:0|t0:0|e0:0", hrvWindowDetail = false)
         assertNotEquals("the night's R-R arrived — its cached scan has no HRV in it", hrOnly, rrLanded)
     }
@@ -104,9 +86,9 @@ class AnalyzeRecentDayCacheTest {
      * turn every pass into a full re-score — that is the drain #1005 closed.
      */
     @Test fun unchangedStreamWitnessStillReuses() {
-        val a = AnalyzeRecentDayCache.cacheKey("dev1", 178_000, 1_700_000_000L, 1290.0, baseStreams,
+        val a = AnalyzeRecentDayCache.cacheKey("dev1", 178_000, 1_700_000_000L, baseStreams,
                                                hrvWindowDetail = false)
-        val b = AnalyzeRecentDayCache.cacheKey("dev1", 178_000, 1_700_000_000L, 1290.0, baseStreams,
+        val b = AnalyzeRecentDayCache.cacheKey("dev1", 178_000, 1_700_000_000L, baseStreams,
                                                hrvWindowDetail = false)
         assertEquals(a, b)
     }

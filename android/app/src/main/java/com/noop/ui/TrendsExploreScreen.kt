@@ -1,5 +1,6 @@
 package com.noop.ui
 
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -127,7 +128,7 @@ internal data class MetricSpec(
 }
 
 /** The built-in DailyMetric-backed metrics, in the macOS ordering (Charge first). */
-private val builtInMetrics: List<MetricSpec> = listOf(
+private val builtInMetrics: List<MetricSpec> get() = listOf(
     MetricSpec(
         key = "recovery", title = uiString(R.string.l10n_trends_explore_screen_charge_d4e1aee4), unit = "%", category = uiString(R.string.explore_category_charge),
         accent = Palette.accent, higherIsBetter = true, decimals = 0,
@@ -136,7 +137,7 @@ private val builtInMetrics: List<MetricSpec> = listOf(
     ),
     MetricSpec(
         key = "strain", title = uiString(R.string.l10n_trends_explore_screen_effort_8c974bc6), unit = "/100", category = uiString(R.string.explore_category_effort),
-        accent = Palette.strain066, higherIsBetter = null, decimals = 1,
+        accent = Palette.effortColor, higherIsBetter = null, decimals = 1,
         dailyPick = { it.strain },
         description = uiString(R.string.explore_description_effort),
     ),
@@ -212,7 +213,12 @@ private fun statOf(values: List<Double>): Stat {
 // MARK: - Screen
 
 @Composable
-fun TrendsExploreScreen(vm: AppViewModel, initialKey: String? = null, ridgeHeader: (@Composable () -> Unit)? = null) {
+fun TrendsExploreScreen(
+    vm: AppViewModel,
+    initialKey: String? = null,
+    ridgeHeader: (@Composable () -> Unit)? = null,
+    onOpenScoringGuide: () -> Unit = {},
+) {
     // The Deep Timeline (#575) is presented INLINE from Explore , no NavHost route needed, so this stays
     // self-contained in the Explore entry-point file. System back / the in-screen reset returns here.
     var showDeepTimeline by remember { mutableStateOf(false) }
@@ -261,15 +267,16 @@ fun TrendsExploreScreen(vm: AppViewModel, initialKey: String? = null, ridgeHeade
     // Known import/check-in keys get their proper titles/units/categories (matching the macOS
     // MetricCatalog); anything else falls back to a prettified key under "Other".
     val imperial = UnitPrefs.system(LocalContext.current) == UnitSystem.IMPERIAL
-    val metrics = remember(extraKeys, imperial) {
+    val metrics = remember(extraKeys, imperial, Palette.active) {
         // B2-X: the full catalogue, grouped by category in its order; the first eight keep their existing specs (titles,
         // descriptions, accents). Any extra stored series the catalogue does not know is added after, under "Other".
+        val builtIns = builtInMetrics
         val catalogued = MetricCatalog.entries.map { en ->
             val catLabel = uiString(en.category.labelRes)
-            val existing = builtInMetrics.firstOrNull { it.key == en.key }
+            val existing = builtIns.firstOrNull { it.key == en.key }
             val daily = en.source is CatSource.Daily
             if (existing != null) {
-                existing.copy(category = catLabel, icon = en.icon, catalogKey = if (daily) null else en.key)
+                existing.copy(accent = en.accent(), category = catLabel, icon = en.icon, catalogKey = if (daily) null else en.key)
             } else {
                 val weightLb = en.source === CatSource.Weight && imperial
                 MetricSpec(
@@ -309,7 +316,8 @@ fun TrendsExploreScreen(vm: AppViewModel, initialKey: String? = null, ridgeHeade
     // R7a-2 (A-03, A-02): a redirected vital or a deep link opens Explore on its metric; an unknown key falls back to
     // the first metric below, as before.
     var selectedKey by remember { mutableStateOf(initialKey?.takeIf { it.isNotBlank() }?.let { MetricCatalog.forKey(it)?.key ?: it } ?: builtInMetrics.first().key) }
-    var range by remember { mutableStateOf(ExploreRange.Month) }
+    var range by remember { mutableStateOf(ExploreRange.Week) }
+    var monthlyAverage by rememberSaveable { mutableStateOf(true) }
     val selected = (metrics.firstOrNull { it.key == selectedKey } ?: metrics.first())
         .copy(effortScale = effortScale)
 
@@ -394,7 +402,11 @@ fun TrendsExploreScreen(vm: AppViewModel, initialKey: String? = null, ridgeHeade
     // Resolve the active window with the macOS sparse-widen rule.
     val series = if (seriesKeyLoaded == selected.key) loadedSeries else emptyList()
     val effectiveRange = remember(series, range) { exploreEffectiveRange(series, range) }
-    val windowed = remember(series, effectiveRange) { series.windowFor(effectiveRange) }
+    // With the monthly average on, the window is whole months (6M on 19 December starts on 1 July).
+    val wholeMonths = effectiveRange.wholeMonths.takeIf { ridgeHeader != null && monthlyAverage && monthlyAveragePossible(range) }
+    val windowed = remember(series, effectiveRange, wholeMonths) {
+        wholeMonths?.let { series.monthWindow(it) } ?: series.windowFor(effectiveRange)
+    }
     val fellBack = effectiveRange != range
 
     // PERF (#707): lazy scaffold so only the on-screen rows (the hero chart card especially) compose +
@@ -404,7 +416,7 @@ fun TrendsExploreScreen(vm: AppViewModel, initialKey: String? = null, ridgeHeade
     // R7b-1 (G-02): under the Ridge shell this screen is one mode of the Insights page: the shared header, Ridge
     // glass cards, the page backdrop.
     val ridgeUi = if (ridgeHeader != null) {
-        rememberRidgeExploreUi(selected, series, windowed, effectiveRange, recentDays, metrics.map { PickerEntry(it.key, it.title, it.category, it.accent, it.icon, it.key in noDataKeys) })
+        rememberRidgeExploreUi(selected, series, windowed, effectiveRange, wholeMonths, recentDays, metrics.map { PickerEntry(it.key, it.title, it.category, it.accent, it.icon, it.key in noDataKeys) })
     } else null
     CompositionLocalProvider(LocalGlassCards provides (ridgeHeader != null)) {
     LazyScreenScaffold(
@@ -413,31 +425,47 @@ title = if (ridgeHeader != null) null else stringResource(R.string.nav_explore),
         ridgeHeader?.let { h -> item { h() } }
         if (ridgeUi != null) {
             // B2 Hub2a: the board's Explore (Insights.dc.html): Deep Timeline, the metric sheet, one range row, the chart
-            // card, the Δ card, the band line, "What it means", then the Summary block.
+            // card, the band line, the Summary card, then "What it means".
             item { RidgeDeepEntry(stringResource(R.string.deep_timeline_title)) { showDeepTimeline = true } }
             if (series.isEmpty()) {
                 item { DataPendingNote(title = stringResource(R.string.explore_import_title), body = stringResource(R.string.explore_import_body)) }
             }
             item { RidgeMetricPicker(ridgeUi.entries, ridgeUi.selected) { selectedKey = it } }
-            item {
-                Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-                    com.noop.ui.ridge.RidgeSegmentedPills(
-                        items = ExploreRange.entries.toList(), selected = range, onSelect = { range = it },
-                        label = { it.label }, fill = false,
-                    )
-                }
-            }
+            item { RidgeExploreRangeRow(range, { range = it }, monthlyAverage) { monthlyAverage = it } }
             if (fellBack) {
                 item { Text(rangeCaption(series, windowed, range, effectiveRange, true), style = TRN_LEGEND, color = Ridge.stateLow) }
             }
-            item { RidgeExploreChartCard(ridgeUi.chart) }
-            item { RidgeExploreDeltaCard(effectiveRange.windowName, ridgeUi.deltaText, ridgeUi.deltaGood) }
+            item { RidgeExploreChartCard(ridgeUi.chart, monthlyAverage && monthlyAveragePossible(range)) }
             ridgeUi.bandText?.let { t -> item { Text(t, style = TRN_LEGEND, color = Ridge.inkSubtle, modifier = Modifier.padding(horizontal = 4.dp)) } }
-            ridgeUi.aboutRes?.let { r -> item { RidgeAboutCard(stringResource(R.string.explore_ridge_what), stringResource(r)) } }
+            item { RidgeExploreSummary(ridgeUi.summary, monthlyAverage && monthlyAveragePossible(range)) }
+            if (ridgeUi.aboutText != null || ridgeUi.aboutRes != null) {
+                item {
+                    val aboutBody = ridgeUi.aboutText ?: stringResource(ridgeUi.aboutRes!!)
+                    RidgeInfoCard(stringResource(R.string.explore_ridge_what), aboutBody, selected.accent)
+                }
+            }
             if (selected.key == "spo2") {
                 item { Text(stringResource(R.string.explore_ridge_spo2_note), style = TRN_LEGEND, color = Ridge.inkSubtle, modifier = Modifier.padding(horizontal = 4.dp)) }
             }
-            item { RidgeExploreSummary(ridgeUi.summary) }
+            if (selected.key == "vitality") {
+                item {
+                    Text(
+                        stringResource(R.string.vital_ridge_vitality_how),
+                        style = TRN_LEGEND.copy(
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                            textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline,
+                        ),
+                        color = Ridge.brand,
+                        modifier = Modifier
+                            .padding(horizontal = 4.dp)
+                            .clickable {
+                                ScoringGuideLink.pending = GuideScore.VITALITY
+                                onOpenScoringGuide()
+                            }
+                            .padding(vertical = 8.dp),
+                    )
+                }
+            }
             return@LazyScreenScaffold
         }
 
@@ -727,13 +755,21 @@ private fun HeroChartCard(
                         // The shared LineChart with a glowing "now" end-cap on its latest sample ,
                         // the Bevel idiom from Today's OverviewHRChart.
                         Box(modifier = Modifier.weight(1f).height(Metrics.chartHeight)) {
+                            val dayTimestamps = remember(windowed) {
+                                windowed.mapNotNull { runCatching { LocalDate.parse(it.day).toEpochDay() * 86_400L }.getOrNull() }
+                                    .takeIf { it.size == windowed.size }
+                            }
                             LineChart(
                                 values = values,
                                 modifier = Modifier.fillMaxSize(),
                                 color = metric.accent,
                                 fill = true,
                                 selectionEnabled = true,
+                                timestamps = dayTimestamps,
                                 selectionLabels = windowed.map { prettyExploreDate(it.day) },
+                                yDomain = if (metric.key == "hours_vs_needed") 100.0..100.0 else null,
+                                baselineValue = if (metric.key == "hours_vs_needed") 100.0 else null,
+                                showsPoints = true,
                                 // #1662, and here it was worse than a decimal: `values` are the RAW
                                 // stored numbers, and `MetricSpec.format` is what rescales Effort to the
                                 // WHOOP 0–21 axis. The Y labels and the hero went through it; the scrub
@@ -963,6 +999,7 @@ private class RidgeExploreUi(
     val deltaGood: Boolean?,
     val bandText: String?,
     val aboutRes: Int?,
+    val aboutText: String? = null,
     val summary: ExploreSummaryModel,
 )
 
@@ -972,42 +1009,79 @@ private fun rememberRidgeExploreUi(
     series: List<SeriesPoint>,
     windowed: List<SeriesPoint>,
     effectiveRange: ExploreRange,
+    wholeMonths: Int?,
     days: List<DailyMetric>,
     entries: List<PickerEntry>,
 ): RidgeExploreUi {
     // The normal band comes from the one registry the Trends and Today cards read, for the metrics it covers.
-    val normal = remember(days, metric.key) {
-        val id = when (metric.key) {
+    val normalId = remember(metric.key) {
+        when (metric.key) {
             "hrv" -> com.noop.metrics.MetricId.HRV
             "rhr" -> com.noop.metrics.MetricId.RESTING_HR
             "resp" -> com.noop.metrics.MetricId.RESP_RATE
             "spo2" -> com.noop.metrics.MetricId.SPO2
             else -> null
         }
-        id?.let {
-            runCatching {
-                com.noop.metrics.V10MetricRegistry(com.noop.metrics.V10MetricInputs(days = days, today = logicalDayNow()))
-                    .normalRange(it, com.noop.metrics.DayKey(logicalDayNow()))
-            }.getOrNull()
-        }?.let { it.low..it.high }
     }
-    // Fix 5: Active calories is a calendar bar chart: the days without a workout stay as empty slots up to today.
+    val registry = remember(days) {
+        com.noop.metrics.V10MetricRegistry(com.noop.metrics.V10MetricInputs(days = days, today = logicalDayNow()))
+    }
+    // Today's range, for the inside / outside line and the caption; the chart draws each date's own.
+    val normal = remember(registry, normalId) {
+        normalId?.let { runCatching { registry.normalRange(it, com.noop.metrics.DayKey(logicalDayNow())) }.getOrNull() }
+            ?.let { it.low..it.high }
+    }
+    // RS-7-02: align the visible readings onto a calendar-day axis (1-day intervals, missing days stay null, never 0).
     val calendarBars = metric.catalogKey?.let { MetricCatalog.forKey(it) }?.style == CatStyle.BAR_DAILY
-    val chartPoints = if (calendarBars) fillEmptyDays(windowed, LocalDate.now()) else windowed
+    val parsedPoints = remember(windowed) {
+        windowed.mapNotNull { p -> runCatching { LocalDate.parse(p.day) to p.value }.getOrNull() }
+    }
+    val endDay = if (parsedPoints.isEmpty()) null
+    else if (calendarBars) maxOf(LocalDate.now(), parsedPoints.maxOf { it.first })
+    else parsedPoints.maxOf { it.first }
+    val startDay = if (endDay == null) null
+    else if (wholeMonths != null) java.time.YearMonth.from(endDay).minusMonths((wholeMonths - 1).toLong()).atDay(1)
+    else effectiveRange.days?.let { endDay.minusDays((it - 1).toLong()) } ?: parsedPoints.minOf { it.first }
+    val cal = remember(parsedPoints, startDay, endDay) {
+        com.noop.ui.ridge.chart.buildCalendarSeries(parsedPoints, startDay = startDay, endDay = endDay)
+    }
+    val bands = remember(registry, normalId, cal.days) {
+        normalId?.let { runCatching { // The general population range is left off (it dwarfs the chart); blood oxygen's fixed one stays.
+        rollingNormalRanges(registry, it, cal.days, personalOnly = it != com.noop.metrics.MetricId.SPO2) }.getOrNull() }
+            .orEmpty()
+    }
+    val longSpan = cal.days.size > 180
+    val axisDates = remember(cal.days, longSpan) {
+        val fmt = DateTimeFormatter.ofPattern(if (longSpan) "MMM ''yy" else "d MMM", Locale.getDefault())
+        cal.days.map { it.format(fmt) }
+    }
+    val tipDates = remember(cal.days, longSpan) {
+        val fmt = DateTimeFormatter.ofPattern(if (longSpan) "d MMM yyyy" else "d MMM", Locale.getDefault())
+        cal.days.map { it.format(fmt) }
+    }
     val values = windowed.map { it.value }
     val s = statOf(values)
     val latest = series.lastOrNull()
-    val prev = previousWindow(series, windowed)
+    val prev = if (wholeMonths != null) series.monthWindow(wholeMonths, back = 1) else previousWindow(series, windowed)
     val prevStat = statOf(prev.map { it.value })
     val hasDelta = s.n > 0 && prevStat.n > 0
-    val delta = if (hasDelta) s.mean - prevStat.mean else Double.NaN
+    // In whole months the headline is the monthly average, so it is compared with the previous months' monthly average.
+    val current = if (wholeMonths != null) windowed.meanOfMonths() else s.mean
+    val before = if (wholeMonths != null) prev.meanOfMonths() else prevStat.mean
+    val delta = if (hasDelta) current - before else Double.NaN
     val good: Boolean? = metric.higherIsBetter?.let { better -> if (!hasDelta || delta == 0.0) null else (delta > 0) == better }
-    val pct = if (hasDelta && prevStat.mean != 0.0) ((s.mean - prevStat.mean) / abs(prevStat.mean)) * 100.0 else null
+    val pct = if (hasDelta && before != 0.0) ((current - before) / abs(before)) * 100.0 else null
     val dash = ","
     val deltaText = if (hasDelta) signed(metric, delta) else dash
     val latestText = latest?.let { metric.format(it.value) } ?: dash
     val fmt = { v: Double -> metric.format(v) }
     val none = if (s.n > 0) null else dash
+    val isHoursVsNeeded = metric.key == "hours_vs_needed"
+    val a11yText = if (isHoursVsNeeded) {
+        stringResource(R.string.explore_ridge_hvn_a11y, metric.title, effectiveRange.windowName, latestText)
+    } else {
+        "${metric.title} over the ${effectiveRange.windowName}, latest $latestText"
+    }
     return RidgeExploreUi(
         entries = entries,
         selected = entries.firstOrNull { it.key == metric.key } ?: PickerEntry(metric.key, metric.title, metric.category, metric.accent, metric.icon),
@@ -1016,27 +1090,40 @@ private fun rememberRidgeExploreUi(
             description = metric.description,
             accent = metric.accent,
             latest = latestText,
-            values = chartPoints.map { it.value },
-            dates = chartPoints.map { prettyExploreDate(it.day) },
+            values = values,
+            dates = axisDates,
             format = fmt,
             normal = normal,
+            bands = bands,
+            months = cal.days.map { it.year * 12 + it.monthValue },
             stats = listOf(
                 stringResource(R.string.explore_latest) to latestText,
                 stringResource(R.string.explore_average) to (none ?: fmt(s.mean)),
                 stringResource(R.string.explore_min) to (none ?: fmt(s.min)),
                 stringResource(R.string.explore_max) to (none ?: fmt(s.max)),
             ),
-            a11y = "${metric.title} over the ${effectiveRange.windowName}, latest $latestText",
+            a11y = a11yText,
             bars = metric.catalogKey?.let { MetricCatalog.forKey(it) }?.style.let { it == CatStyle.BAR || it == CatStyle.BAR_DAILY },
+            seriesValues = cal.values,
+            tipDates = tipDates,
+            dailyTicks = true,
+            referenceLine = if (isHoursVsNeeded) 100.0 else null,
+            referenceLabel = if (isHoursVsNeeded) stringResource(R.string.explore_ridge_hvn_need_label) else null,
+            caption = if (isHoursVsNeeded) stringResource(R.string.explore_ridge_hvn_need_caption) else null,
         ),
         deltaText = deltaText,
         deltaGood = good,
-        bandText = normal?.let { stringResource(R.string.explore_ridge_band, fmt(it.start), fmt(it.endInclusive)) },
+        // Blood oxygen's is a fixed healthy range; the rest follow the person's last 60 nights.
+        bandText = normal?.let {
+            val line = if (metric.key == "spo2") R.string.explore_ridge_band_usual else R.string.explore_ridge_band
+            stringResource(line, fmt(it.start), fmt(it.endInclusive))
+        },
         aboutRes = exploreAboutRes(metric.key),
+        aboutText = exploreAboutText(metric.key),
         summary = ExploreSummaryModel(
-            points = stringResource(R.string.explore_n_pts, s.n),
+            span = wholeMonths?.let { stringResource(R.string.explore_sum_span_months, it) } ?: effectiveRange.days?.let { stringResource(R.string.explore_sum_span, it) } ?: stringResource(R.string.explore_sum_all),
             average = none ?: fmt(s.mean),
-            averageCaption = pluralStringResource(R.plurals.explore_n_days, s.n, s.n),
+            monthlyAverage = none ?: fmt(monthlyAverages(cal.values, cal.days.map { it.year * 12 + it.monthValue }).map { it.value }.average()),
             min = none ?: fmt(s.min),
             max = none ?: fmt(s.max),
             delta = deltaText,
@@ -1044,7 +1131,6 @@ private fun rememberRidgeExploreUi(
             deltaGood = good,
             deltaCaption = if (hasDelta) stringResource(R.string.explore_vs_prev_window, effectiveRange.windowName) else stringResource(R.string.explore_no_prior_window, effectiveRange.windowName),
             latest = latestText,
-            latestCaption = latest?.day,
             accent = metric.accent,
         ),
     )

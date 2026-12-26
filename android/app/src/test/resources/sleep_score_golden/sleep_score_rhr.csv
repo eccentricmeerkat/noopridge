@@ -1,0 +1,9 @@
+# RS-8-02 Option A golden fixtures for SleepScore with sleeping heart rate.
+# Columns: scenario,hoursPct,consistencyPct,efficiencyPct,tonightRhr,baselineBpm,baselineSpread,baselineNights,poorCoverage,expectedHrScore,expectedStatus,expectedScore
+normal_night,90.0,80.0,92.0,54,54.0,2.0,20,false,100.0,NORMAL,89.900000
+low_hr_night,90.0,80.0,92.0,48,54.0,2.0,20,false,100.0,BELOW,89.900000
+mild_high_hr_night,90.0,80.0,92.0,58,54.0,2.0,20,false,46.794360,ABOVE,81.919154
+extreme_high_hr_capped,90.0,80.0,92.0,64,54.0,2.0,20,false,0.0,ABOVE,74.900000
+missing_hr_night,90.0,80.0,92.0,,54.0,2.0,20,false,,MISSING_OR_POOR,88.117647
+poor_hr_coverage_night,90.0,80.0,92.0,64,54.0,2.0,20,true,,MISSING_OR_POOR,88.117647
+learning_range_under_14,90.0,80.0,92.0,64,54.0,2.0,13,false,,LEARNING_RANGE,88.000000

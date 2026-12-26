@@ -12,7 +12,7 @@ class RidgeExploreTest {
 
     @Test
     fun importedSeriesHaveNoMadeUpParagraph() {
-        assertNull(exploreAboutRes("calories_in"))
+        // Food energy now has a short note saying whether higher or lower is better (RS-11e C16); it states no method.
         assertNull(exploreAboutRes("mood"))
     }
 }

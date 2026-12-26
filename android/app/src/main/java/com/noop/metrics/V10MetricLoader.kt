@@ -50,9 +50,11 @@ internal suspend fun loadV10MetricInputs(app: NoopApplication): V10MetricInputs 
 
     val sleeps = runCatching { loadSleepTabSessions(repo, strap) }.getOrDefault(emptyList())
     val midsleep = runCatching { repo.habitualMidsleepSec(strap) }.getOrNull()
+    val sourceClock = runCatching { com.noop.data.ZoneHistoryStore.clock(app) }.getOrNull()
+    val days = runCatching { repo.recentDaysMergedFlow(app.activeDeviceId).first() }.getOrDefault(emptyList())
 
     return V10MetricInputs(
-        days = runCatching { repo.recentDaysMergedFlow(app.activeDeviceId).first() }.getOrDefault(emptyList()),
+        days = days,
         restByDay = runCatching {
             repo.resolvedSeries("sleep_performance", "my-whoop", "0000-00-00", "9999-99-99", strapDeviceId = strap)
                 .values.associate { it.first to it.second }
@@ -65,12 +67,13 @@ internal suspend fun loadV10MetricInputs(app: NoopApplication): V10MetricInputs 
         // R9a V2-7 (#27): null when no age was ever entered and the change is on; the engines keep profile.age.
         age = profile.knownAge,
         maxHrOverride = profile.hrMaxOverride.takeIf { it > 0 }?.toDouble(),
+        manualSleepNeedMin = profile.sleepNeedOverrideMin.takeIf { it > 0 },
         restNeedHours = runCatching { IntelligenceEngine.routineRestNeedHours(repo, profile.age.toDouble()) }.getOrNull(),
         importedNeedMin = stored("sleep_need_min"),
         importedDebtMin = stored("sleep_debt_min"),
-        napSleepMinByDay = runCatching { napSleepMinutesByDay(sleeps, midsleep) }.getOrDefault(emptyMap()),
+        napSleepMinByDay = runCatching { napSleepMinutesByDay(sleeps, midsleep, sourceClock) }.getOrDefault(emptyMap()),
         // RS-3c: the Sleep score's bed and wake times, one bridged main night per local wake day.
-        bedWakeByDay = runCatching { bedWakeByWakeDay(sleeps, midsleep, java.time.ZoneId.systemDefault()) }.getOrDefault(emptyMap()),
+        bedWakeByDay = runCatching { bedWakeByWakeDay(sleeps, midsleep, java.time.ZoneId.systemDefault(), sourceClock) }.getOrDefault(emptyMap()),
         caloriesByDay = runCatching { loadCaloriesByDay(repo, strap) }.getOrDefault(emptyMap()),
         importedStepsByDay = importedSteps,
         stepsEstimateByDay = runCatching {
@@ -84,6 +87,19 @@ internal suspend fun loadV10MetricInputs(app: NoopApplication): V10MetricInputs 
             runCatching {
                 repo.metricSeriesComputedUnion(strap, key, "0000-01-01", "9999-12-31").associate { it.day to it.value }
             }.getOrDefault(emptyMap())
+        },
+        rhrValidSamplesByDay = runCatching {
+            repo.metricSeriesComputedUnion(strap, "rhr_primary_session_valid_samples", "0000-01-01", "9999-12-31")
+                .associate { it.day to it.value }
+        }.getOrDefault(emptyMap()),
+        rhrDurationSecByDay = runCatching {
+            repo.metricSeriesComputedUnion(strap, "rhr_primary_session_duration_s", "0000-01-01", "9999-12-31")
+                .associate { it.day to it.value }
+        }.getOrDefault(emptyMap()),
+        sleepingHrUnavailable = if (strap == "health-connect" && days.none { it.restingHr != null }) {
+            com.noop.ui.SleepScore.RhrStatus.NEEDS_HEALTH_CONNECT
+        } else {
+            null
         },
     )
 }

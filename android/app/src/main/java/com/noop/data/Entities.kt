@@ -406,6 +406,12 @@ data class SleepSession(
     // rows / imported nights read null = unknown. Declared LAST so the ALTER-appended column matches this
     // fresh-schema order.
     val stagingSparse: Boolean? = null,
+    // v42 (RS-8-06, MIGRATION_41_42). The ZoneId (IANA region such as "Europe/London" or fixed UTC offset
+    // such as "+01:00") where the sleeper was for this night, recorded at ingest/sync time so bedtime and
+    // wake stay in the night's local wall-clock time after travel or DST transitions. Nullable TEXT (old rows
+    // read null and fall back to source/Health Connect history, then device timezone). Declared LAST so the
+    // ALTER-appended column matches this fresh-schema order.
+    val zoneId: String? = null,
 ) {
     /** The bed (onset) time to DISPLAY / sort / re-stage by: the user's hand-set onset when edited,
      *  else the immutable detected [startTs]. Mirrors Swift `CachedSleepSession.effectiveStartTs`. */
@@ -423,8 +429,9 @@ data class SleepSession(
      */
     val isNapShaped: Boolean
         get() {
-            val cal = java.util.Calendar.getInstance().apply { timeInMillis = effectiveStartTs * 1000L }
-            val h = cal.get(java.util.Calendar.HOUR_OF_DAY)
+            val z = zoneId?.let { runCatching { java.time.ZoneId.of(it) }.getOrNull() }
+                ?: java.time.ZoneId.systemDefault()
+            val h = java.time.Instant.ofEpochSecond(effectiveStartTs).atZone(z).hour
             val overnightOnset = h >= 20 || h < 10
             return durationHours < NAP_MAX_HOURS || !overnightOnset
         }

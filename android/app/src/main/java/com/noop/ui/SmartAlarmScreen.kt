@@ -1,10 +1,13 @@
 package com.noop.ui
 
 import com.noop.R
+import android.Manifest
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -24,19 +27,24 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -44,8 +52,15 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.noop.ble.BackgroundHealth
+import com.noop.ble.BuzzTestResult
 import com.noop.ble.PuffinExperiment
+import com.noop.notif.BatteryAlertNotifier
+import kotlinx.coroutines.launch
 import com.noop.ui.ridge.GlassCard
 import com.noop.ui.ridge.RidgeEyebrow
 import com.noop.ui.ridge.RidgeIcons
@@ -93,6 +108,8 @@ fun SmartAlarmScreen(vm: AppViewModel) {
  * the Alarms route (kept for deep links such as the alarm notification) shows the same cards.
  */
 internal fun androidx.compose.foundation.lazy.LazyListScope.alarmItems(vm: AppViewModel) {
+    item { AlarmPermissionsCard(vm) }
+
     item { WakeWindowSection(vm) }
 
     // #766: the strap's own firmware wake-alarm (Morning) — its own time + weekdays + per-day overrides.
@@ -109,6 +126,7 @@ internal fun androidx.compose.foundation.lazy.LazyListScope.alarmItems(vm: AppVi
 @Composable
 internal fun AlarmCards(vm: AppViewModel) {
     Column {
+        AlarmPermissionsCard(vm)
         com.noop.ui.ridge.RidgeRowDivider()
         WakeWindowSection(vm)
         com.noop.ui.ridge.RidgeRowDivider()
@@ -117,6 +135,114 @@ internal fun AlarmCards(vm: AppViewModel) {
         WindDownCard(vm)
         com.noop.ui.ridge.RidgeRowDivider()
         ExplanationCard()
+    }
+}
+
+/**
+ * RS-6-04: Surface missing OS permissions required for reliable overnight alarms and strap buzzes
+ * (exact alarms, notifications, and battery optimisation exemption) instead of failing silently.
+ * Refreshes on ON_RESUME so granting a special-access toggle in system Settings clears the prompt immediately.
+ */
+@Composable
+private fun AlarmPermissionsCard(vm: AppViewModel) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var canScheduleExact by remember { mutableStateOf(vm.canScheduleExactAlarms()) }
+    var hasNotifications by remember { mutableStateOf(BatteryAlertNotifier.hasNotificationPermission(context)) }
+    var batteryExempt by remember { mutableStateOf(BackgroundHealth.isBatteryExempt(context)) }
+
+    val notifLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        hasNotifications = granted || BatteryAlertNotifier.hasNotificationPermission(context)
+        if (!hasNotifications) openNotificationSettings(context)
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val obs = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                canScheduleExact = vm.canScheduleExactAlarms()
+                hasNotifications = BatteryAlertNotifier.hasNotificationPermission(context)
+                batteryExempt = BackgroundHealth.isBatteryExempt(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
+
+    if (canScheduleExact && hasNotifications && batteryExempt) return
+
+    GlassCard {
+        Column(verticalArrangement = Arrangement.spacedBy(Ridge.space2)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Ridge.space2),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.WarningAmber,
+                    contentDescription = null,
+                    tint = Ridge.charge,
+                    modifier = Modifier.size(18.dp),
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    RidgeEyebrow(stringResource(R.string.alarm_perms_eyebrow))
+                    Text(
+                        stringResource(R.string.alarm_perms_title),
+                        style = RidgeType.titleSm.copy(fontSize = 18.sp, lineHeight = 22.sp),
+                        color = Ridge.ink,
+                    )
+                }
+            }
+            if (!canScheduleExact) {
+                RidgeRowDivider()
+                PermissionPromptRow(
+                    title = stringResource(R.string.alarm_perm_exact_title),
+                    description = stringResource(R.string.alarm_perm_exact_desc),
+                    onClick = { requestExactAlarmAccess(context) },
+                )
+            }
+            if (!hasNotifications) {
+                RidgeRowDivider()
+                PermissionPromptRow(
+                    title = stringResource(R.string.alarm_perm_notif_title),
+                    description = stringResource(R.string.alarm_perm_notif_desc),
+                    onClick = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            openNotificationSettings(context)
+                        }
+                    },
+                )
+            }
+            if (!batteryExempt) {
+                RidgeRowDivider()
+                PermissionPromptRow(
+                    title = stringResource(R.string.alarm_perm_battery_title),
+                    description = stringResource(R.string.alarm_perm_battery_desc),
+                    onClick = { requestBatteryExemption(context) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PermissionPromptRow(
+    title: String,
+    description: String,
+    onClick: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(Ridge.radiusSm))
+            .clickable(onClick = onClick)
+            .padding(vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(title, style = RidgeType.body, color = Ridge.charge)
+        Text(description, style = RidgeType.bodySm, color = Ridge.inkMuted)
     }
 }
 
@@ -138,9 +264,19 @@ private fun WakeWindowSection(vm: AppViewModel) {
     // else (a 4.0, or nothing connected yet) keeps "WHOOP 4.0", so the label never claims the wrong device.
     val strapName = if (liveState.whoop5Detected) "WHOOP 5/MG" else "WHOOP 4.0"
 
-    // True when exact alarms are permitted. Re-read on each (re)composition because the user can grant
+    // True when exact alarms are permitted. Re-read on ON_RESUME because the user can grant
     // it in Settings and come back — there's no result callback for this special-access permission.
+    val lifecycleOwner = LocalLifecycleOwner.current
     var canSchedule by remember { mutableStateOf(vm.canScheduleExactAlarms()) }
+    DisposableEffect(lifecycleOwner) {
+        val obs = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                canSchedule = vm.canScheduleExactAlarms()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
 
     // #1858: the card names a specific time ("a backup alarm is set for 04:45"), so with per-day
     // wake times it has to show the NEXT one rather than the default — on a day whose time was
@@ -353,6 +489,9 @@ private fun StrapAlarmCard(vm: AppViewModel) {
     // The firmware alarm is EXPERIMENTAL on a WHOOP 5/MG: it only arms when Experimental probes are on,
     // otherwise enabling it silently arms nothing (#111), so the UI says so instead of promising a wake.
     val experimentalOn = PuffinExperiment.from(context).isEnabled
+    val scope = rememberCoroutineScope()
+    var testBuzzBusy by remember { mutableStateOf(false) }
+    var testBuzzResult by remember { mutableStateOf<BuzzTestResult?>(null) }
 
     GlassCard {
         Column(verticalArrangement = Arrangement.spacedBy(Ridge.space2)) {
@@ -433,6 +572,65 @@ private fun StrapAlarmCard(vm: AppViewModel) {
                         )
                         Text(uiString(R.string.smart_alarm_check_strap_alarm_help), style = RidgeType.bodySm, color = Ridge.inkMuted)
                     }
+                }
+            }
+            RidgeRowDivider()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Ridge.space3),
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        stringResource(R.string.alarm_test_buzz_help),
+                        style = RidgeType.bodySm,
+                        color = Ridge.inkMuted,
+                    )
+                    if (testBuzzResult != null) {
+                        val (resultText, resultColor) = when (testBuzzResult) {
+                            BuzzTestResult.SENT -> stringResource(R.string.alarm_test_buzz_sent) to Ridge.brand
+                            BuzzTestResult.NOT_CONNECTED -> stringResource(R.string.alarm_test_buzz_not_connected) to Ridge.charge
+                            BuzzTestResult.NO_RESPONSE -> stringResource(R.string.alarm_test_buzz_no_response) to Ridge.stateDepleted
+                            null -> "" to Ridge.inkMuted
+                        }
+                        Text(resultText, style = RidgeType.label, color = resultColor)
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(Ridge.radiusPill))
+                        .background(Ridge.glassFillStrong)
+                        .border(1.dp, Ridge.glassStroke, RoundedCornerShape(Ridge.radiusPill))
+                        .clickable(enabled = !testBuzzBusy) {
+                            testBuzzBusy = true
+                            testBuzzResult = null
+                            scope.launch {
+                                try {
+                                    testBuzzResult = vm.testAlarmBuzz()
+                                } finally {
+                                    testBuzzBusy = false
+                                }
+                            }
+                        }
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.GraphicEq,
+                        contentDescription = null,
+                        tint = Ridge.brand,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        if (testBuzzBusy) stringResource(R.string.alarm_test_buzz_sending)
+                        else stringResource(R.string.alarm_test_buzz_button),
+                        style = RidgeType.label,
+                        color = Ridge.ink,
+                    )
                 }
             }
         }
@@ -622,6 +820,32 @@ private fun requestExactAlarmAccess(context: android.content.Context) {
             context.startActivity(
                 Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }
+    }
+}
+
+private fun openNotificationSettings(context: android.content.Context) {
+    runCatching {
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+        } else {
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
+        }
+        context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+}
+
+private fun requestBatteryExemption(context: android.content.Context) {
+    runCatching {
+        context.startActivity(
+            BackgroundHealth.batteryExemptionIntent(context).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+    }.onFailure {
+        runCatching {
+            context.startActivity(
+                BackgroundHealth.appBatterySettingsIntent(context).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             )
         }
     }

@@ -12,16 +12,12 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.Color
-import android.view.HapticFeedbackConstants
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -108,16 +104,8 @@ fun LiquidVessel(
 
         // Monotonic seconds clock (from-zero accumulator; only the sinusoid phase matters — same as
         // LiquidSky.kt). Drives sim.step + render.
-        var seconds by remember { mutableDoubleStateOf(0.0) }
-        LaunchedEffect(Unit) {
-            var last = 0L
-            while (true) {
-                withFrameNanos { frame ->
-                    if (last != 0L) seconds += (frame - last) / 1_000_000_000.0
-                    last = frame
-                }
-            }
-        }
+        // RS-5k / PS-1: capped at AMBIENT_FPS (rememberAmbientSeconds).
+        val seconds by rememberAmbientSeconds()
 
         Canvas(
             modifier = modifier
@@ -127,11 +115,7 @@ fun LiquidVessel(
                     interactionSource = remember { MutableInteractionSource() },
                 ) {
                     sim.splash(12)
-                    // A LIGHT tap impact, matching iOS `.sensoryFeedback(.impact(weight: .light))`. Compose's
-                    // HapticFeedbackType on this BOM only offers LongPress (heavy) / TextHandleMove, so route a
-                    // light KEYBOARD_TAP through the platform view — the closest available light-impact tick.
-                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                    // Last: the splash and the tick are local feedback, and the action may navigate away.
+                    // Last: the splash is local feedback (the app-wide tap tick covers the haptic), and the action may navigate away.
                     onTap?.invoke()
                 },
         ) {
@@ -184,16 +168,8 @@ fun LiquidTube(
             onDispose { LiquidMotion.shared.release() }
         }
 
-        var seconds by remember { mutableDoubleStateOf(0.0) }
-        LaunchedEffect(Unit) {
-            var last = 0L
-            while (true) {
-                withFrameNanos { frame ->
-                    if (last != 0L) seconds += (frame - last) / 1_000_000_000.0
-                    last = frame
-                }
-            }
-        }
+        // RS-5k / PS-1: capped at AMBIENT_FPS (rememberAmbientSeconds).
+        val seconds by rememberAmbientSeconds()
 
         Canvas(modifier = modifier.height(height)) {
             sim.step(now = seconds, tilt = LiquidMotion.shared.tilt, target = frac)
@@ -232,16 +208,8 @@ fun LiquidThread(
     val renderStill = rememberPoseStill()
 
     if (animated && !renderStill) {
-        var seconds by remember { mutableDoubleStateOf(0.0) }
-        LaunchedEffect(Unit) {
-            var last = 0L
-            while (true) {
-                withFrameNanos { frame ->
-                    if (last != 0L) seconds += (frame - last) / 1_000_000_000.0
-                    last = frame
-                }
-            }
-        }
+        // RS-5k / PS-1: capped at AMBIENT_FPS (rememberAmbientSeconds).
+        val seconds by rememberAmbientSeconds()
         Canvas(modifier = modifier.height(height)) {
             with(LiquidRender) { thread(size = size, values = bpm, now = seconds, tint = tint) }
         }

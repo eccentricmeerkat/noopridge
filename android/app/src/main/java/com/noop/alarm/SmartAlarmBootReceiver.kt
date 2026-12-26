@@ -9,8 +9,8 @@ import android.content.Intent
  *
  * AlarmManager schedules are cleared by a restart, so without this a phone that reboots overnight
  * would silently drop the alarm — exactly the failure the safety guarantee exists to prevent. On
- * BOOT_COMPLETED (and the OEM "quick boot" variant) we re-schedule the SAME persisted hard deadline
- * via [SmartAlarmScheduler.rearmPersisted], which no-ops if the alarm is disabled or already past.
+ * BOOT_COMPLETED (and the OEM "quick boot" variant) we re-schedule the persisted hard deadline
+ * via [SmartAlarmScheduler.rearmPersisted], which re-arms the next occurrence if past.
  */
 class SmartAlarmBootReceiver : BroadcastReceiver() {
 

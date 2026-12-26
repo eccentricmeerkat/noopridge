@@ -61,7 +61,7 @@ import com.noop.ui.ridge.RidgeButtonKind
 // MARK: - IntervalsScreen (ported from Strand/Screens/IntervalTimerView.swift)
 //
 // Silent haptic HIIT interval timer. Train hands-free: the strap buzzes every
-// transition so you never have to look at the screen. Strong triple-buzz at the
+// transition so you never have to look at the screen. A double buzz at the
 // start of each WORK block, a short single buzz into REST, a 3-2-1 tick on the last
 // seconds of every phase, and a long 5-loop buzz when the whole session finishes.
 // With no strap bonded it still works as a big glanceable visual timer (no haptics).
@@ -75,7 +75,7 @@ private enum class IntervalPhase(val label: String) {
 /**
  * Silent haptic HIIT interval timer: configurable work/rest/rounds, a big glanceable
  * countdown ring, phase + round read-out, Start/Pause/Reset, a session overview, and
- * a strap buzz on every transition (triple into WORK, single into REST, a 3-2-1 tick,
+ * a strap buzz on every transition (double into WORK, single into REST, a 3-2-1 tick,
  * a long 5-loop buzz on completion). Buzz cues are skipped entirely when no strap is
  * bonded, so it degrades cleanly to a pure visual timer.
  */
@@ -154,7 +154,7 @@ fun IntervalsScreen(vm: AppViewModel) {
                     currentRound += 1
                     phase = IntervalPhase.Work
                     remaining = max(1, workSeconds)
-                    buzz(loops = 3)                // strong cue into work
+                    buzz(loops = 2)                // cue into work
                 }
                 IntervalPhase.Done -> return@LaunchedEffect
             }
@@ -201,8 +201,31 @@ fun IntervalsScreen(vm: AppViewModel) {
             val startingFresh = phase == IntervalPhase.Work && currentRound == 1 &&
                 remaining == max(1, workSeconds) && elapsed == 0
             running = true
-            if (startingFresh) buzz(loops = 3)     // opening WORK cue
+            if (startingFresh) buzz(loops = 2)     // opening WORK cue
         }
+    }
+
+    if (ridgeShell) {
+        RidgeIntervals(
+            state = RidgeIntervalsState(
+                phase = phase.label, phaseColor = when (phase) {
+                    IntervalPhase.Work -> Ridge.stateLow
+                    IntervalPhase.Rest -> Ridge.dataBreath
+                    IntervalPhase.Done -> Ridge.brand
+                },
+                round = min(currentRound, rounds), rounds = rounds, clock = intervalClock(remaining),
+                progress = sessionProgress.toFloat(), totalSeconds = totalPlanned, leftSeconds = max(0, totalPlanned - elapsed),
+                workSeconds = workSeconds, restSeconds = restSeconds, running = running,
+                paused = !running && !isFinished && elapsed > 0, canReset = !atCleanStart, bonded = live.bonded,
+            ),
+            onWork = { workSeconds = it }, onRest = { restSeconds = it }, onRounds = { rounds = it },
+            onReset = { running = false; resetToStart() },
+            onToggle = {
+                if (isFinished) resetToStart()
+                toggleRunning()
+            },
+        )
+        return
     }
 
     // PERF (#707): lazy scaffold — each of the four cards is one `item { }`. The running timer ticks
@@ -213,13 +236,6 @@ fun IntervalsScreen(vm: AppViewModel) {
         title = uiString(R.string.l10n_intervals_screen_interval_timer_1d703deb),
         subtitle = uiString(R.string.intervals_ridge_subtitle),
     ) {
-        // The board's one-line subtitle (ScaffoldTitleBlock drops it on a Ridge tool page).
-        if (ridgeShell) {
-            item {
-                Text(uiString(R.string.intervals_ridge_subtitle), style = RidgeType.bodySm, color = Ridge.inkMuted)
-            }
-        }
-
         // --- Status row ---
         item {
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -265,18 +281,7 @@ fun IntervalsScreen(vm: AppViewModel) {
                         modifier = Modifier.fillMaxWidth(),
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (ridgeShell) {
-                            // SQ9 S4b: Today's glass orb: Effort blue while working, Rest mint while resting; the seconds
-                            // left inside, the fill the phase's progress.
-                            LiquidOrb(
-                                fraction = if (isFinished) 1.0 else intervalProgress,
-                                display = if (isFinished) "✓" else remaining.toString(),
-                                liquid = if (phase == IntervalPhase.Work) RidgeLiquid.EFFORT else RidgeLiquid.REST,
-                                diameter = 220.dp,
-                                animated = running,
-                                glass = true,
-                            )
-                        } else BevelGauge(
+                        BevelGauge(
                             fraction = if (isFinished) 1.0 else intervalProgress,
                             stops = phaseStops,
                             tipColor = phaseColor,
@@ -366,7 +371,7 @@ fun IntervalsScreen(vm: AppViewModel) {
                     Overline("Session")
                     Spacer(Modifier.weight(1f))
                     Text(
-                        uiString(R.string.l10n_intervals_screen_timestring_elapsed_timestring_totalplanned_7b68f8d7, timeString(elapsed), timeString(totalPlanned)),
+                        uiString(R.string.l10n_intervals_screen_timestring_elapsed_timestring_totalplanned_7b68f8d7, intervalClock(elapsed), intervalClock(totalPlanned)),
                         style = NoopType.bodyNumber,
                         color = Palette.textPrimary,
                     )
@@ -404,7 +409,7 @@ fun IntervalsScreen(vm: AppViewModel) {
                     OverviewStat(Modifier.weight(1f), "Rounds", rounds.toString(), Palette.textPrimary)
                     OverviewStat(
                         Modifier.weight(1f), "Remaining",
-                        timeString(max(0, totalPlanned - elapsed)), Palette.textSecondary,
+                        intervalClock(max(0, totalPlanned - elapsed)), Palette.textSecondary,
                     )
                 }
             }
@@ -598,7 +603,7 @@ private fun Divider() {
 
 // MARK: - Formatting
 
-private fun timeString(seconds: Int): String {
+internal fun intervalClock(seconds: Int): String {
     val s = max(0, seconds)
     return String.format(Locale.US, "%d:%02d", s / 60, s % 60)
 }

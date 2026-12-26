@@ -1,9 +1,12 @@
 package com.noop.data
 
 import android.content.Context
+import com.noop.notif.SmartHapticsPrefs
 import com.noop.ui.HostedCardPrefs
 import com.noop.ui.NoopPrefs
+import com.noop.ui.NotifPrefs
 import com.noop.ui.ProfileStore
+import com.noop.ui.TodayWidgetLayoutPrefs
 import com.noop.ui.UnitPrefs
 import org.json.JSONObject
 
@@ -64,6 +67,10 @@ object BackupSettingsCodec {
         // built and expects across a restore. Its POSITION (the addedCards slot in today.sectionOrder) is
         // not carried, so on restore the set + internal order return but the section sits at its default.
         HostedCardPrefs.KEY_SELECTION to Kind.STRING,
+        // R2-S2-01: Today 2.0 widget grid layout (versioned JSON carrying ordered widget ids, sizes & setup).
+        TodayWidgetLayoutPrefs.KEY_WIDGET_LAYOUT_V2 to Kind.STRING,
+        // RS-12a: the user's own daily maximums for the limit widgets (`caf=300,sug=25`).
+        com.noop.ui.WidgetLimitPrefs.KEY_LIMITS to Kind.STRING,
         // #1361: the user's own custom journal BEHAVIOURS (a newline-joined list of names). The journal
         // EFFECTS ride the DB backup, but the behaviour DEFINITIONS live only in prefs, so a restore left
         // the entries referencing behaviours the logging catalog no longer offered. Platform-neutral key;
@@ -71,6 +78,22 @@ object BackupSettingsCodec {
         // SCOPE: NAMES only — the wire carries no kind/group, so a numeric custom behaviour restores as a
         // plain .bool toggle (identical on both platforms; historical entries keep their DB numericValue).
         "journal.customBehaviors" to Kind.STRING,
+        // Ridge-S5: Mindfulness user preferences. Deliberately excludes `mind.hcWriteback` (device-specific
+        // Health Connect permission state, matching `noop.hcWriteback` exclusion).
+        MindPrefs.KEY_WEEKLY_TARGET_DAYS to Kind.INT,
+        MindPrefs.KEY_REMINDER_TIME to Kind.STRING,
+        // Ridge-S8: Goals week-start preference ("MONDAY", "SUNDAY", etc.).
+        GoalPrefs.KEY_WEEK_START to Kind.STRING,
+        // RS-12e: Quiet-hours health exceptions breakthrough (0/1) & Smart Haptics user config
+        // (chosen people list ONLY — never message text or notification history).
+        NotifPrefs.QUIET_HEALTH_EXCEPTIONS to Kind.INT,
+        SmartHapticsPrefs.KEY_MASTER to Kind.INT,
+        SmartHapticsPrefs.KEY_CALLS_ENABLED to Kind.INT,
+        SmartHapticsPrefs.KEY_CALLS_TAPS to Kind.INT,
+        SmartHapticsPrefs.KEY_MESSAGES_ENABLED to Kind.INT,
+        SmartHapticsPrefs.KEY_MESSAGES_TAPS to Kind.INT,
+        SmartHapticsPrefs.KEY_IMPORTANT_ONLY to Kind.INT,
+        SmartHapticsPrefs.KEY_PEOPLE to Kind.STRING,
     )
 
     /**
@@ -165,6 +188,11 @@ object BackupSettingsBridge {
         if (noop.contains(HostedCardPrefs.KEY_SELECTION)) {
             noop.getString(HostedCardPrefs.KEY_SELECTION, null)?.let { values[HostedCardPrefs.KEY_SELECTION] = it }
         }
+        if (noop.contains(TodayWidgetLayoutPrefs.KEY_WIDGET_LAYOUT_V2)) {
+            noop.getString(TodayWidgetLayoutPrefs.KEY_WIDGET_LAYOUT_V2, null)?.let {
+                values[TodayWidgetLayoutPrefs.KEY_WIDGET_LAYOUT_V2] = it
+            }
+        }
         // #1361: custom journal behaviours from the LIVE v2 catalog blob (the legacy key is read-once-
         // then-stale). Parse raw to avoid a data→ui dependency; shape mirrors JournalCatalog.
         noop.getString(JOURNAL_CATALOG_V2_PREF, null)?.let { blob ->
@@ -177,6 +205,45 @@ object BackupSettingsBridge {
             }.getOrDefault(emptyList())
             if (names.isNotEmpty()) values["journal.customBehaviors"] = names.joinToString("\n")
         }
+        if (noop.contains(MindPrefs.KEY_WEEKLY_TARGET_DAYS)) {
+            values[MindPrefs.KEY_WEEKLY_TARGET_DAYS] = noop.getInt(
+                MindPrefs.KEY_WEEKLY_TARGET_DAYS,
+                MindPrefs.DEFAULT_WEEKLY_TARGET_DAYS,
+            )
+        }
+        if (noop.contains(MindPrefs.KEY_REMINDER_TIME)) {
+            noop.getString(MindPrefs.KEY_REMINDER_TIME, null)?.let {
+                values[MindPrefs.KEY_REMINDER_TIME] = it
+            }
+        }
+        if (noop.contains(GoalPrefs.KEY_WEEK_START)) {
+            noop.getString(GoalPrefs.KEY_WEEK_START, null)?.let {
+                values[GoalPrefs.KEY_WEEK_START] = it
+            }
+        }
+        // RS-12e: Quiet-hours health exceptions + Smart Haptics config (chosen people only, no history).
+        if (SmartHapticsPrefs.contains(context, NotifPrefs.QUIET_HEALTH_EXCEPTIONS)) {
+            values[NotifPrefs.QUIET_HEALTH_EXCEPTIONS] = if (NotifPrefs.healthExceptionsBreakThrough(context)) 1 else 0
+        }
+        if (SmartHapticsPrefs.contains(context, SmartHapticsPrefs.KEY_MASTER)) {
+            values[SmartHapticsPrefs.KEY_MASTER] = if (SmartHapticsPrefs.masterEnabled(context)) 1 else 0
+        }
+        if (SmartHapticsPrefs.contains(context, SmartHapticsPrefs.KEY_CALLS_ENABLED)) {
+            values[SmartHapticsPrefs.KEY_CALLS_ENABLED] = if (SmartHapticsPrefs.callsEnabled(context)) 1 else 0
+        }
+        if (SmartHapticsPrefs.contains(context, SmartHapticsPrefs.KEY_CALLS_TAPS)) {
+            values[SmartHapticsPrefs.KEY_CALLS_TAPS] = SmartHapticsPrefs.callsTaps(context)
+        }
+        if (SmartHapticsPrefs.contains(context, SmartHapticsPrefs.KEY_MESSAGES_ENABLED)) {
+            values[SmartHapticsPrefs.KEY_MESSAGES_ENABLED] = if (SmartHapticsPrefs.messagesEnabled(context)) 1 else 0
+        }
+        if (SmartHapticsPrefs.contains(context, SmartHapticsPrefs.KEY_MESSAGES_TAPS)) {
+            values[SmartHapticsPrefs.KEY_MESSAGES_TAPS] = SmartHapticsPrefs.messagesTaps(context)
+        }
+        if (SmartHapticsPrefs.contains(context, SmartHapticsPrefs.KEY_IMPORTANT_ONLY)) {
+            values[SmartHapticsPrefs.KEY_IMPORTANT_ONLY] = if (SmartHapticsPrefs.importantOnly(context)) 1 else 0
+        }
+        SmartHapticsPrefs.rawPeopleJson(context)?.let { values[SmartHapticsPrefs.KEY_PEOPLE] = it }
         return BackupSettingsCodec.encode(values)
     }
 
@@ -209,6 +276,9 @@ object BackupSettingsBridge {
         (values["effort.scale"] as? String)?.let { editor.putString(UnitPrefs.KEY_EFFORT_SCALE, it) }
         (values["dayCycle.mode"] as? String)?.let { editor.putString(NoopPrefs.KEY_DAY_CYCLE_MODE, it) }
         (values[HostedCardPrefs.KEY_SELECTION] as? String)?.let { editor.putString(HostedCardPrefs.KEY_SELECTION, it) }
+        (values[TodayWidgetLayoutPrefs.KEY_WIDGET_LAYOUT_V2] as? String)?.let {
+            editor.putString(TodayWidgetLayoutPrefs.KEY_WIDGET_LAYOUT_V2, it)
+        }
         // #1361: restore custom behaviours — write the names to the legacy custom key, clear stale hidden,
         // and drop the v2 blob so the next catalog load re-migrates them (restart-gated, #57). Mirrors iOS.
         (values["journal.customBehaviors"] as? String)?.let { joined ->
@@ -216,6 +286,41 @@ object BackupSettingsBridge {
             editor.remove(JOURNAL_LEGACY_HIDDEN_PREF)
             editor.remove(JOURNAL_CATALOG_V2_PREF)
         }
+        (values[MindPrefs.KEY_WEEKLY_TARGET_DAYS] as? Int)?.let { days ->
+            editor.putInt(MindPrefs.KEY_WEEKLY_TARGET_DAYS, days.coerceIn(1, 7))
+        }
+        (values[MindPrefs.KEY_REMINDER_TIME] as? String)?.takeIf { it.isNotBlank() }?.let { time ->
+            editor.putString(MindPrefs.KEY_REMINDER_TIME, time)
+        }
+        (values[GoalPrefs.KEY_WEEK_START] as? String)?.takeIf { it.isNotBlank() }?.let { raw ->
+            editor.putString(GoalPrefs.KEY_WEEK_START, GoalPrefs.parseWeekStart(raw).name)
+        }
         editor.apply()
+
+        // RS-12e: restore quiet-hours health exceptions & Smart Haptics config (chosen people only).
+        (values[NotifPrefs.QUIET_HEALTH_EXCEPTIONS] as? Int)?.let {
+            NotifPrefs.setHealthExceptionsBreakThrough(context, it != 0)
+        }
+        (values[SmartHapticsPrefs.KEY_MASTER] as? Int)?.let {
+            SmartHapticsPrefs.setMasterEnabled(context, it != 0)
+        }
+        (values[SmartHapticsPrefs.KEY_CALLS_ENABLED] as? Int)?.let {
+            SmartHapticsPrefs.setCallsEnabled(context, it != 0)
+        }
+        (values[SmartHapticsPrefs.KEY_CALLS_TAPS] as? Int)?.let {
+            SmartHapticsPrefs.setCallsTaps(context, it)
+        }
+        (values[SmartHapticsPrefs.KEY_MESSAGES_ENABLED] as? Int)?.let {
+            SmartHapticsPrefs.setMessagesEnabled(context, it != 0)
+        }
+        (values[SmartHapticsPrefs.KEY_MESSAGES_TAPS] as? Int)?.let {
+            SmartHapticsPrefs.setMessagesTaps(context, it)
+        }
+        (values[SmartHapticsPrefs.KEY_IMPORTANT_ONLY] as? Int)?.let {
+            SmartHapticsPrefs.setImportantOnly(context, it != 0)
+        }
+        (values[SmartHapticsPrefs.KEY_PEOPLE] as? String)?.let {
+            SmartHapticsPrefs.applyPeopleJson(context, it)
+        }
     }
 }

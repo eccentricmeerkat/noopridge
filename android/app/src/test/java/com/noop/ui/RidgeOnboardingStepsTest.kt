@@ -58,7 +58,8 @@ class RidgeOnboardingStepsTest {
         assertTrue(string("onb_ridge_cal_n4_when").endsWith("4"))
         assertEquals(14, HRVReadiness.MIN_NIGHTS)
         assertTrue(string("onb_ridge_cal_n14_when").endsWith("${HRVReadiness.MIN_NIGHTS}"))
-        assertEquals(4, FIRST_NIGHTS_UNLOCKS.size)
+        // RS-9: the four unlocks, then the V2 board's VO₂ max and ages row.
+        assertEquals(5, FIRST_NIGHTS_UNLOCKS.size)
     }
 
     @Test

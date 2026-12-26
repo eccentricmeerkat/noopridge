@@ -146,10 +146,9 @@ class SleepScoreTest {
     @Test
     fun theGuideListsItAndTheCardsLinkOpensItOnce() {
         // RS-3e: its own tab, beside Core Metrics rather than under it.
-        assertEquals(listOf(GuideTab.CORE, GuideTab.SLEEP_SCORE), guideTabs(sleepScore = true).take(2))
-        assertTrue(GuideTab.SLEEP_SCORE !in guideTabs(sleepScore = false))
-        assertEquals(GuideTab.SLEEP_SCORE, GuideScore.SLEEP_SCORE.tab())
-        assertTrue(GuideScore.SLEEP_SCORE !in coreScores(readiness = true))
+        assertTrue(GuideScore.SLEEP_SCORE in guideScoresIn(RidgeMetricGroup.SLEEP, sleepScore = true))
+        assertTrue(GuideScore.SLEEP_SCORE !in guideScoresIn(RidgeMetricGroup.SLEEP, sleepScore = false))
+        assertEquals(RidgeMetricGroup.SLEEP, GuideScore.SLEEP_SCORE.group())
         ScoringGuideLink.pending = GuideScore.SLEEP_SCORE
         assertEquals(GuideScore.SLEEP_SCORE, ScoringGuideLink.take())
         assertNull(ScoringGuideLink.take())

@@ -38,41 +38,40 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.noop.R
+import androidx.compose.ui.res.stringResource
 import com.noop.metrics.DayKey
 import com.noop.metrics.MetricId
 import com.noop.metrics.V10MetricRegistry
 import com.noop.ui.ridge.RidgeEyebrow
 import kotlin.math.roundToInt
 
-// BS-x2-4 item 22, redrawn in RS-3g to ScoringGuide.dc.html. A row of pills (Core Metrics holds Readiness, Charge, Effort and
-// Rest; the owner kept that group), and for the chosen score: the orb with today's value, an intro, what it measures, how it's
+// BS-x2-4 item 22, redrawn in RS-3g to ScoringGuide.dc.html. A row of category pills, a row of the category's pages (as
+// Ridge Metrics files them), and for the chosen score: the orb with today's value, an intro, what it measures, how it's
 // captured, what it means with its bands, what goes in and the confidence note. The words are in RidgeScoringGuideText.kt,
 // the cards in RidgeScoringGuideCards.kt.
 //
 // Where the board and the app disagree the APP wins: the bands come from the code's own thresholds (see ScoringGuideBands),
 // and the board's personal example numbers are not copied.
 
-/** The pills along the top. [CORE] holds the three daily scores. */
-internal enum class GuideTab(val label: String) {
-    CORE("Core Metrics"), SLEEP_SCORE("Sleep score"), STRESS("Stress"), DEBT("Sleep debt"), VO2("VO₂ max"), BODY_AGE("Body age"), FIT_AGE("Fitness age"), BASELINES("Baselines"),
-}
-
 /** One band of a score: its word, its range, what it means for the day and the colour of its swatch. */
 internal data class GuideBand(val name: String, val range: String, val note: String, val color: Color)
 
-/** The scores, in the board's order. */
-internal enum class GuideScore { READINESS, CHARGE, EFFORT, REST, SLEEP_SCORE, STRESS, DEBT, VO2, BODY_AGE, FIT_AGE, BASELINES }
+/** The scores, in the board's order. Original 14 tabbed scores plus 27 RS-12h Ridge Metrics guide pages. */
+internal enum class GuideScore {
+    READINESS, CHARGE, EFFORT, REST, SLEEP_SCORE, STRESS, DEBT, SLEEP_NEED, VO2, VITALITY, BODY_AGE, FIT_AGE, BASELINES, WHAT_MOVES_YOU,
+    // RS-12h: remaining Ridge Metrics registry entries
+    TIME_ASLEEP, SLEEP_STAGES, SLEEP_EFFICIENCY, SLEEP_CONSISTENCY, SLEEPING_HR,
+    HRV, RESTING_HR, HEART_RATE, BREATHING_RATE, SKIN_TEMP, BLOOD_OXYGEN,
+    EFFORT_TARGET, HR_ZONES, MAX_HR, TRAINING_LOAD, ACTIVE_ENERGY, STEPS, HRR, TRAINING_VOLUME, MUSCLE_LOAD,
+    WEIGHT, CALORIES_EATEN, ENERGY_BALANCE, FOOD_MACRO_RANGES, HYDRATION, ACTIVE_CAFFEINE, MINDFUL_MINUTES, MOOD,
+}
 
-/** The tab a score lives under. */
-internal fun GuideScore.tab(): GuideTab = when (this) {
-    GuideScore.READINESS, GuideScore.CHARGE, GuideScore.EFFORT, GuideScore.REST -> GuideTab.CORE
-    GuideScore.SLEEP_SCORE -> GuideTab.SLEEP_SCORE
-    GuideScore.STRESS -> GuideTab.STRESS
-    GuideScore.DEBT -> GuideTab.DEBT
-    GuideScore.VO2 -> GuideTab.VO2
-    GuideScore.BODY_AGE -> GuideTab.BODY_AGE
-    GuideScore.FIT_AGE -> GuideTab.FIT_AGE
-    GuideScore.BASELINES -> GuideTab.BASELINES
+/** The Ridge Metrics category a score is filed under. Three pages have no list entry of their own. */
+internal fun GuideScore.group(): RidgeMetricGroup = when (this) {
+    GuideScore.VITALITY -> RidgeMetricGroup.BODY
+    GuideScore.WHAT_MOVES_YOU -> RidgeMetricGroup.CORE
+    GuideScore.FOOD_MACRO_RANGES -> RidgeMetricGroup.FUEL
+    else -> RidgeMetricsRegistry.entries.first { it.guideScore == this }.group
 }
 
 /** The score a deep link from Today's (i) lands on. */
@@ -124,13 +123,22 @@ internal object ScoringGuideBands {
 
 private fun readinessOn() = com.noop.metrics.MetricsV2.on(com.noop.metrics.V2Change.READINESS_SCORE)
 
-/** The scores under Core Metrics, in order. Readiness leads while it is on. */
-internal fun coreScores(readiness: Boolean = readinessOn()): List<GuideScore> =
-    listOfNotNull(GuideScore.READINESS.takeIf { readiness }, GuideScore.CHARGE, GuideScore.EFFORT, GuideScore.REST)
-
-/** The top row of tabs. RS-3e: the Sleep score has its own, shown while it is on. */
-internal fun guideTabs(sleepScore: Boolean = sleepScoreOn()): List<GuideTab> =
-    GuideTab.entries.filter { it != GuideTab.SLEEP_SCORE || sleepScore }
+/** The second row of pills: every page in [group], in Ridge Metrics' order. Pages for switched-off metrics are left out. */
+internal fun guideScoresIn(
+    group: RidgeMetricGroup,
+    readiness: Boolean = readinessOn(),
+    sleepScore: Boolean = sleepScoreOn(),
+    sleepNeed: Boolean = com.noop.metrics.MetricsV2.on(com.noop.metrics.V2Change.ONE_SLEEP_NEED),
+): List<GuideScore> =
+    (RidgeMetricsRegistry.entries.filter { it.group == group }.map { it.guideScore } +
+        listOf(GuideScore.VITALITY, GuideScore.WHAT_MOVES_YOU, GuideScore.FOOD_MACRO_RANGES)
+            .filter { extra -> RidgeMetricsRegistry.entries.none { it.guideScore == extra } }
+            .filter { it.group() == group })
+        .filter {
+            (it != GuideScore.READINESS || readiness) &&
+                (it != GuideScore.SLEEP_SCORE || sleepScore) &&
+                (it != GuideScore.SLEEP_NEED || sleepNeed)
+        }
 
 private fun sleepScoreOn() = com.noop.metrics.MetricsV2.on(com.noop.metrics.V2Change.SLEEP_SCORE)
 
@@ -150,8 +158,17 @@ private fun fractionOf(score: GuideScore, v: Double?): Double = when {
     v == null -> 0.0
     score == GuideScore.STRESS -> v / 3.0
     score == GuideScore.DEBT -> v / 180.0
+    score == GuideScore.SLEEP_NEED || score == GuideScore.TIME_ASLEEP -> v / 12.0
     score == GuideScore.VO2 -> v / 70.0
     score == GuideScore.BODY_AGE || score == GuideScore.FIT_AGE -> v / 100.0
+    score == GuideScore.HRV -> v / 120.0
+    score == GuideScore.RESTING_HR || score == GuideScore.SLEEPING_HR || score == GuideScore.HEART_RATE -> (v / 120.0)
+    score == GuideScore.BREATHING_RATE -> v / 25.0
+    score == GuideScore.SKIN_TEMP -> (v + 2.0) / 4.0
+    score == GuideScore.MAX_HR -> v / 220.0
+    score == GuideScore.TRAINING_LOAD -> v / 2.0
+    score == GuideScore.ACTIVE_ENERGY -> v / 3500.0
+    score == GuideScore.STEPS -> v / 12000.0
     else -> v / 100.0
 }.coerceIn(0.0, 1.0)
 
@@ -159,8 +176,11 @@ private fun displayOf(score: GuideScore, v: Double?): String = when {
     v == null -> "–"
     score == GuideScore.STRESS -> String.format(java.util.Locale.US, "%.1f", v)
     score == GuideScore.DEBT -> durationText(v)
-    score == GuideScore.VO2 -> String.format(java.util.Locale.US, "%.1f", v)
-    score == GuideScore.REST -> "${v.roundToInt()}%"
+    score == GuideScore.SLEEP_NEED || score == GuideScore.TIME_ASLEEP -> durationText(v * 60.0)
+    score == GuideScore.VO2 || score == GuideScore.BREATHING_RATE -> String.format(java.util.Locale.US, "%.1f", v)
+    score == GuideScore.SKIN_TEMP -> String.format(java.util.Locale.US, "%+.1f°", v)
+    score == GuideScore.TRAINING_LOAD -> String.format(java.util.Locale.US, "%.2f", v)
+    score == GuideScore.REST || score == GuideScore.SLEEP_EFFICIENCY || score == GuideScore.BLOOD_OXYGEN -> "${v.roundToInt()}%"
     else -> "${v.roundToInt()}"
 }
 
@@ -172,16 +192,30 @@ private fun metricOf(score: GuideScore): MetricId? = when (score) {
     GuideScore.SLEEP_SCORE -> MetricId.SLEEP_SCORE
     GuideScore.STRESS -> MetricId.STRESS
     GuideScore.DEBT -> MetricId.SLEEP_DEBT
+    GuideScore.SLEEP_NEED -> MetricId.SLEEP_NEED
     GuideScore.VO2 -> MetricId.VO2_MAX
+    GuideScore.VITALITY -> MetricId.VITALITY
     GuideScore.BODY_AGE -> MetricId.BODY_AGE
     GuideScore.FIT_AGE -> MetricId.FITNESS_AGE
-    GuideScore.BASELINES -> null
+    GuideScore.TIME_ASLEEP -> MetricId.SLEEP_DURATION
+    GuideScore.HRV -> MetricId.HRV
+    GuideScore.RESTING_HR -> MetricId.RESTING_HR
+    GuideScore.BREATHING_RATE -> MetricId.RESP_RATE
+    GuideScore.SKIN_TEMP -> MetricId.SKIN_TEMP_DEV
+    GuideScore.BLOOD_OXYGEN -> MetricId.SPO2
+    GuideScore.MAX_HR -> MetricId.MAX_HR
+    GuideScore.TRAINING_LOAD -> MetricId.ACWR
+    GuideScore.ACTIVE_ENERGY -> MetricId.ACTIVE_KCAL
+    GuideScore.STEPS -> MetricId.STEPS
+    else -> null
 }
 
 /** The metrics whose today-values the orbs read. */
 internal val GUIDE_METRICS: List<MetricId> = listOf(
-    MetricId.CHARGE, MetricId.EFFORT, MetricId.REST, MetricId.STRESS, MetricId.SLEEP_DEBT, MetricId.VO2_MAX,
-    MetricId.BODY_AGE, MetricId.FITNESS_AGE, MetricId.SLEEP_SCORE,
+    MetricId.CHARGE, MetricId.EFFORT, MetricId.REST, MetricId.STRESS, MetricId.SLEEP_DEBT, MetricId.SLEEP_NEED, MetricId.VO2_MAX,
+    MetricId.VITALITY, MetricId.BODY_AGE, MetricId.FITNESS_AGE, MetricId.SLEEP_SCORE,
+    MetricId.SLEEP_DURATION, MetricId.HRV, MetricId.RESTING_HR, MetricId.RESP_RATE,
+    MetricId.SKIN_TEMP_DEV, MetricId.SPO2, MetricId.MAX_HR, MetricId.ACWR, MetricId.ACTIVE_KCAL, MetricId.STEPS,
 )
 
 /** The overnight signals the Baselines tab shows a normal band for. */
@@ -216,30 +250,18 @@ private fun rememberGuideToday(vm: AppViewModel?): GuideToday? {
 @Composable
 internal fun RidgeScoringGuideContent(initial: ScoreSection?, vm: AppViewModel?) {
     // RS-3b: with no deep link the page opens on the first core score (Readiness while it is on).
-    val start = remember { initial?.guideScore() ?: ScoringGuideLink.take() ?: coreScores().first() }
-    var tab by rememberSaveable { mutableStateOf(start.tab().name) }
-    // The core row's own choice; a link to a page outside Core Metrics leaves it on the first core score.
-    var core by rememberSaveable { mutableStateOf((start.takeIf { it.tab() == GuideTab.CORE } ?: coreScores().first()).name) }
+    val start = remember { initial?.guideScore() ?: ScoringGuideLink.take() ?: guideScoresIn(RidgeMetricGroup.CORE).first() }
+    var chosen by rememberSaveable { mutableStateOf(start.name) }
     val today = rememberGuideToday(vm)
-    val selectedTab = GuideTab.valueOf(tab)
-    val score = when (selectedTab) {
-        GuideTab.CORE -> GuideScore.valueOf(core)
-        GuideTab.SLEEP_SCORE -> GuideScore.SLEEP_SCORE
-        GuideTab.STRESS -> GuideScore.STRESS
-        GuideTab.DEBT -> GuideScore.DEBT
-        GuideTab.VO2 -> GuideScore.VO2
-        GuideTab.BODY_AGE -> GuideScore.BODY_AGE
-        GuideTab.FIT_AGE -> GuideScore.FIT_AGE
-        GuideTab.BASELINES -> GuideScore.BASELINES
-    }
+    val score = GuideScore.valueOf(chosen)
+    val group = score.group()
     val c = guideContent(score)
 
-    val tabs = guideTabs()
-    Pills(tabs.map { it.label to (it == selectedTab) }) { i -> tab = tabs[i].name }
-    if (selectedTab == GuideTab.CORE) {
-        val cores = coreScores()
-        Pills(cores.map { it.name.lowercase().replaceFirstChar { ch -> ch.uppercase() } to (it == score) }, small = true) { i -> core = cores[i].name }
-    }
+    // The categories, then the pages of the chosen category.
+    val groups = RidgeMetricGroup.entries
+    Pills(groups.map { stringResource(it.titleRes) to (it == group) }) { i -> chosen = guideScoresIn(groups[i]).first().name }
+    val pages = guideScoresIn(group)
+    Pills(pages.map { guideContent(it).title to (it == score) }, small = true) { i -> chosen = pages[i].name }
 
     val value = metricOf(score)?.let { today?.of(it) }
     val glow = glowOf(score)
@@ -258,8 +280,8 @@ internal fun RidgeScoringGuideContent(initial: ScoreSection?, vm: AppViewModel?)
         // Readiness has no orb: Today shows its word alone. The baselines orb holds no number.
         if (score != GuideScore.READINESS) {
             LiquidOrb(
-                fraction = if (score == GuideScore.BASELINES) 0.5 else fractionOf(score, value),
-                display = if (score == GuideScore.BASELINES) "" else displayOf(score, value),
+                fraction = if (score == GuideScore.BASELINES || score == GuideScore.WHAT_MOVES_YOU) 0.5 else fractionOf(score, value),
+                display = if (score == GuideScore.BASELINES || score == GuideScore.WHAT_MOVES_YOU) "" else displayOf(score, value),
                 // The night blue takes the glass orb's white numeral; the dark one would be lost on it.
                 liquid = c.liquid, diameter = 108.dp, glass = c.liquid == RidgeLiquid.NIGHT,
             )
@@ -267,6 +289,8 @@ internal fun RidgeScoringGuideContent(initial: ScoreSection?, vm: AppViewModel?)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(c.title, style = RidgeType.titleXl.copy(fontSize = 32.sp, lineHeight = 36.sp), color = Ridge.ink, modifier = Modifier.semantics { heading() })
             Text(c.scale, style = RidgeType.bodySm.copy(fontWeight = FontWeight.Medium), color = Ridge.inkMuted)
+            // The same "where this comes from" pill the Ridge Metrics list shows beside the name.
+            RidgeMetricsRegistry.entries.firstOrNull { it.guideScore == score }?.let { MetricDataTagPill(tag = it.tag) }
         }
     }
     Text(c.intro, style = RidgeType.body.copy(fontSize = 16.sp, lineHeight = 25.sp), color = Ridge.ink)
@@ -299,12 +323,16 @@ internal fun RidgeScoringGuideContent(initial: ScoreSection?, vm: AppViewModel?)
 }
 
 private fun glowOf(score: GuideScore): Color = when (score) {
-    GuideScore.READINESS, GuideScore.CHARGE -> Ridge.charge
-    GuideScore.EFFORT -> Ridge.effort
+    GuideScore.READINESS, GuideScore.CHARGE, GuideScore.ACTIVE_CAFFEINE -> Ridge.charge
+    GuideScore.EFFORT, GuideScore.EFFORT_TARGET, GuideScore.TRAINING_LOAD, GuideScore.TRAINING_VOLUME, GuideScore.BLOOD_OXYGEN -> Ridge.effort
     GuideScore.SLEEP_SCORE -> RidgeNightSky.orbGlow
-    GuideScore.STRESS -> Ridge.stateModerate
-    GuideScore.BASELINES -> Ridge.dataHrv
-    GuideScore.REST, GuideScore.DEBT, GuideScore.VO2, GuideScore.BODY_AGE, GuideScore.FIT_AGE -> Ridge.brand
+    GuideScore.STRESS, GuideScore.HR_ZONES -> Ridge.stateModerate
+    GuideScore.BASELINES, GuideScore.HRV, GuideScore.SLEEP_STAGES -> Ridge.dataHrv
+    GuideScore.RESTING_HR, GuideScore.SLEEPING_HR, GuideScore.HEART_RATE, GuideScore.MAX_HR, GuideScore.HRR -> Ridge.dataHeart
+    GuideScore.SKIN_TEMP, GuideScore.ACTIVE_ENERGY, GuideScore.WEIGHT, GuideScore.CALORIES_EATEN, GuideScore.ENERGY_BALANCE -> Ridge.dataEnergy
+    GuideScore.BREATHING_RATE, GuideScore.SLEEP_EFFICIENCY, GuideScore.SLEEP_CONSISTENCY -> Ridge.dataBreath
+    GuideScore.MUSCLE_LOAD -> Ridge.stateLow
+    else -> Ridge.brand
 }
 
 /** The board's pill row: scrolls sideways, the chosen pill filled in the brand green. [small] is the second row under Core Metrics. */

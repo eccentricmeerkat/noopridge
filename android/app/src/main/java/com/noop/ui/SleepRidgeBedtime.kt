@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -41,7 +42,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.noop.R
+import com.noop.analytics.LocalClock
 import com.noop.data.SleepSession
+import com.noop.data.ZoneHistoryStore
 import com.noop.ui.ridge.GlassCard
 import java.time.Instant
 import java.time.LocalDate
@@ -62,7 +65,13 @@ internal const val BED_OFF_TARGET_MIN = 45
 internal const val BED_WAKE_MIN_NIGHTS = 3
 
 /** One night: its wake date, bedtime and wake time as minutes since midnight (an evening bedtime is negative). */
-internal data class BedWakeNight(val wakeDate: LocalDate, val bedMin: Int, val wakeMin: Int, val offTarget: Boolean)
+internal data class BedWakeNight(
+    val wakeDate: LocalDate,
+    val bedMin: Int,
+    val wakeMin: Int,
+    val offTarget: Boolean,
+    val isTravelNight: Boolean = false,
+)
 
 /** The nights plus the typical bedtime and wake time (the means, to the minute). */
 internal data class BedWake(val nights: List<BedWakeNight>, val typicalBedMin: Int, val typicalWakeMin: Int) {
@@ -74,16 +83,36 @@ internal data class BedWake(val nights: List<BedWakeNight>, val typicalBedMin: I
  * is the mean over the shown nights; a night is off target when its bedtime is more than [BED_OFF_TARGET_MIN] from the
  * typical one. Null under [BED_WAKE_MIN_NIGHTS] nights.
  */
-internal fun buildBedWake(spans: List<Pair<Long, Long>>, zone: ZoneId): BedWake? {
+internal fun buildBedWake(spans: List<Pair<Long, Long>>, zone: ZoneId): BedWake? =
+    buildBedWake(spans.map { (onset, wake) -> NightSpan(onset, wake, zone) })
+
+/**
+ * RS-8-06: Per-night-zone overload of [buildBedWake]. Each night's bedtime and wake time are extracted in that
+ * night's own [NightSpan.zone] (preserving local wall-clock time across travel and DST). Evening bedtimes (> 12:00)
+ * fold negative (`minuteOfDay - 1440`) so bedtimes spanning midnight (e.g. 22:00 and 01:00 -> -120 and +60 -> mean -30
+ * = 23:30) never average to midday. Morning wakes stay in [0, 1440); if wakes ever span midnight (e.g. 23:30 and 06:00),
+ * their typical wake is averaged around 18:00 so it also wraps cleanly.
+ */
+internal fun buildBedWake(spans: List<NightSpan>): BedWake? {
     if (spans.size < BED_WAKE_MIN_NIGHTS) return null
-    fun minutes(ts: Long): Int = Instant.ofEpochSecond(ts).atZone(zone).let { it.hour * 60 + it.minute }
-    val raw = spans.map { (onset, wake) ->
-        val bed = minutes(onset).let { if (it > 12 * 60) it - 24 * 60 else it } // an evening bedtime sorts above the wake
-        Triple(Instant.ofEpochSecond(wake).atZone(zone).toLocalDate(), bed, minutes(wake))
+    fun minutes(ts: Long, z: ZoneId): Int = Instant.ofEpochSecond(ts).atZone(z).let { it.hour * 60 + it.minute }
+    val raw = spans.map { s ->
+        val bed = minutes(s.onsetTs, s.zone).let { if (it > 12 * 60) it - 24 * 60 else it } // an evening bedtime sorts above the wake
+        val wakeDate = Instant.ofEpochSecond(s.wakeTs).atZone(s.zone).toLocalDate()
+        Triple(wakeDate, bed to minutes(s.wakeTs, s.zone), s.isTravelNight)
     }
-    val typicalBed = raw.map { it.second }.average().roundToInt()
-    val typicalWake = raw.map { it.third }.average().roundToInt()
-    return BedWake(raw.map { (d, b, w) -> BedWakeNight(d, b, w, abs(b - typicalBed) > BED_OFF_TARGET_MIN) }, typicalBed, typicalWake)
+    val typicalBed = raw.map { it.second.first }.average().roundToInt()
+    val typicalWake = raw.map { (_, bw, _) ->
+        val w = bw.second
+        if (w > 18 * 60) w - 24 * 60 else w
+    }.average().roundToInt().let { if (it < 0) it + 24 * 60 else it }
+    return BedWake(
+        nights = raw.map { (d, bw, travel) ->
+            BedWakeNight(d, bw.first, bw.second, abs(bw.first - typicalBed) > BED_OFF_TARGET_MIN, travel)
+        },
+        typicalBedMin = typicalBed,
+        typicalWakeMin = typicalWake,
+    )
 }
 
 private fun dayMinutes(minutes: Int): Int = ((minutes % (24 * 60)) + 24 * 60) % (24 * 60)
@@ -98,8 +127,16 @@ private val AXIS_GUTTER = 62.dp
  * 100); it reads "consistent", the opposite sense of the board's sample "irregular".
  */
 @Composable
-internal fun RidgeBedtimeWakeCard(sleeps: List<SleepSession>, habitualMidsleepSec: Long?, consistencyScore: Double?, uses24Hour: Boolean) {
-    val data = remember(sleeps, habitualMidsleepSec) { buildBedWake(consistencyNightSpans(sleeps, habitualMidsleepSec), ZoneId.systemDefault()) } ?: return
+internal fun RidgeBedtimeWakeCard(
+    sleeps: List<SleepSession>,
+    habitualMidsleepSec: Long?,
+    consistencyScore: Double?,
+    uses24Hour: Boolean,
+    sourceClock: LocalClock = ZoneHistoryStore.clock(LocalContext.current),
+) {
+    val data = remember(sleeps, habitualMidsleepSec, sourceClock) {
+        buildBedWake(consistencyNightSpanRecords(sleeps, habitualMidsleepSec, sourceClock = sourceClock))
+    } ?: return
     val n = data.nights.size
     var selected by remember(data) { mutableStateOf(n - 1) }
     val night = data.nights[selected.coerceIn(0, n - 1)]

@@ -85,17 +85,19 @@ internal fun StrapBatteryOrb(
     size: Dp,
     syncing: Boolean = false,
     scanning: Boolean = false,
+    lowWarning: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val level = pct?.coerceIn(0, 100)
     val tier = level?.let(::strapBatteryTier)
+    val warningColor = Ridge.charge
     val ring = when (state) {
-        StrapOrbState.LEVEL -> tier?.ring ?: Ridge.strapOrbOffRing
+        StrapOrbState.LEVEL -> if (lowWarning) warningColor else (tier?.ring ?: Ridge.strapOrbOffRing)
         StrapOrbState.CHARGING -> Ridge.strapOrbChargingRing
         StrapOrbState.UNKNOWN, StrapOrbState.DISCONNECTED -> Ridge.strapOrbOffRing
     }
     val glow = when (state) {
-        StrapOrbState.LEVEL -> tier?.glow
+        StrapOrbState.LEVEL -> if (lowWarning) warningColor.copy(alpha = 0.5f) else tier?.glow
         StrapOrbState.CHARGING -> Ridge.strapOrbChargingGlow
         else -> null
     }
@@ -138,7 +140,7 @@ internal fun StrapBatteryOrb(
                         lineTo(0f, 40f * k)
                         close()
                     }
-                    drawPath(wave, tier.liquid.copy(alpha = 0.92f))
+                    drawPath(wave, (if (lowWarning) warningColor else tier.liquid).copy(alpha = 0.92f))
                 }
                 Text(
                     level.toString(),

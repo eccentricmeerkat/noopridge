@@ -230,7 +230,7 @@ private fun SagePreviewRow(vm: CoachViewModel) {
     if (open) {
         androidx.compose.runtime.LaunchedEffect(consent) { text = vm.previewGrounding(context) }
         val sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        androidx.compose.material3.ModalBottomSheet(onDismissRequest = { open = false }, sheetState = sheetState, containerColor = Ridge.bg100) {
+        com.noop.ui.haptic.ModalBottomSheet(onDismissRequest = { open = false }, sheetState = sheetState, containerColor = Ridge.bg100) {
             Column(
                 Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp).padding(bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),

@@ -159,7 +159,7 @@ class ReadinessScoreTest {
 
     @Test
     fun readinessLeadsCoreMetricsOnlyWhileItIsOn() {
-        assertEquals(listOf(GuideScore.READINESS, GuideScore.CHARGE, GuideScore.EFFORT, GuideScore.REST), coreScores(readiness = true))
-        assertEquals(listOf(GuideScore.CHARGE, GuideScore.EFFORT, GuideScore.REST), coreScores(readiness = false))
+        assertEquals(listOf(GuideScore.READINESS, GuideScore.CHARGE, GuideScore.EFFORT, GuideScore.REST), guideScoresIn(RidgeMetricGroup.CORE, readiness = true).take(4))
+        assertEquals(listOf(GuideScore.CHARGE, GuideScore.EFFORT, GuideScore.REST), guideScoresIn(RidgeMetricGroup.CORE, readiness = false).take(3))
     }
 }

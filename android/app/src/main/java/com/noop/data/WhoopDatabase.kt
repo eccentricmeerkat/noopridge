@@ -58,8 +58,15 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         LiftProgramItemRow::class,
         LiftSessionRow::class,
         LiftSetEntity::class,
+        FoodEntry::class,
+        FoodDay::class,
+        MindSessionRow::class,
+        GoalRow::class,
+        GoalPeriodRow::class,
+        GoalEventRow::class,
+        AchievementRow::class,
     ],
-    version = 41,
+    version = 47,
     // #775: ON so Room's KSP processor writes the generated schema (every table's exact `CREATE TABLE`,
     // columns in declaration order with affinity/NOT NULL/default, PK and indices) as JSON. That export
     // is what lets a plain JVM test — no device, no Robolectric — read Android's REAL schema and compare
@@ -79,7 +86,7 @@ abstract class WhoopDatabase : RoomDatabase() {
         const val DB_NAME = "noop_whoop.db"
         /** Room schema version — MUST equal the `@Database(version = …)` above. Surfaced in the backup
          *  manifest (#1410) so an export states its schema. Bump both together on a migration. */
-        const val SCHEMA_VERSION = 41
+        const val SCHEMA_VERSION = 47
 
         @Volatile
         private var instance: WhoopDatabase? = null
@@ -1101,6 +1108,171 @@ abstract class WhoopDatabase : RoomDatabase() {
         }
 
         /**
+         * v41 -> v42 (RS-8-06): store the sleep night's ZoneId (`zoneId`, nullable TEXT) so bedtime and
+         * wake stay in the night's local wall-clock time across travel and DST changes.
+         */
+        internal const val SLEEP_ZONE_ID_MIGRATION_SQL =
+            "ALTER TABLE `sleepSession` ADD COLUMN `zoneId` TEXT"
+
+        private fun hasColumn(db: SupportSQLiteDatabase, table: String, column: String): Boolean {
+            @Suppress("USELESS_ELVIS")
+            val cursor = db.query("PRAGMA table_info(`$table`)") ?: return false
+            cursor.use { c ->
+                val idx = c.getColumnIndex("name")
+                if (idx < 0) return false
+                while (c.moveToNext()) {
+                    if (c.getString(idx) == column) return true
+                }
+                return false
+            }
+        }
+
+        internal val MIGRATION_41_42 = object : Migration(41, 42) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                if (!hasColumn(db, "sleepSession", "zoneId")) {
+                    db.execSQL(SLEEP_ZONE_ID_MIGRATION_SQL)
+                }
+            }
+        }
+
+        /**
+         * v42 -> v43 (Ridge-S4 / R2-S4-02): ADDITIVE, adds `foodEntry` (individual Health Connect meals
+         * with optional `micronutrientsJson`) and `foodDay` (per-day aggregated nutrition cache). Water
+         * is deliberately NOT duplicated here — Food reuses `HydrationStore` (`metricSeries`).
+         */
+        internal val FOOD_MIGRATION_SQL: List<String> = listOf(
+            "CREATE TABLE IF NOT EXISTS `foodEntry` (" +
+                "`hcRecordId` TEXT NOT NULL, `day` TEXT NOT NULL, " +
+                "`startTs` INTEGER NOT NULL, `endTs` INTEGER NOT NULL, " +
+                "`mealType` INTEGER NOT NULL, `name` TEXT, " +
+                "`energyKcal` REAL, `proteinG` REAL, `carbsG` REAL, `fatG` REAL, " +
+                "`fibreG` REAL, `sugarG` REAL, `sodiumMg` REAL, `caffeineMg` REAL, " +
+                "`micronutrientsJson` TEXT, `sourcePackage` TEXT NOT NULL, " +
+                "`updatedAt` INTEGER NOT NULL, PRIMARY KEY(`hcRecordId`))",
+            "CREATE INDEX IF NOT EXISTS `idx_foodEntry_day` ON `foodEntry` (`day`)",
+            "CREATE TABLE IF NOT EXISTS `foodDay` (" +
+                "`day` TEXT NOT NULL, `energyKcal` REAL NOT NULL, `proteinG` REAL NOT NULL, " +
+                "`carbsG` REAL NOT NULL, `fatG` REAL NOT NULL, `fibreG` REAL NOT NULL, " +
+                "`sugarG` REAL NOT NULL, `sodiumMg` REAL NOT NULL, `caffeineMg` REAL NOT NULL, " +
+                "`mealCount` INTEGER NOT NULL, `sourcePackages` TEXT NOT NULL, " +
+                "`updatedAt` INTEGER NOT NULL, PRIMARY KEY(`day`))",
+        )
+
+        internal val MIGRATION_42_43 = object : Migration(42, 43) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                for (stmt in FOOD_MIGRATION_SQL) db.execSQL(stmt)
+            }
+        }
+
+        /**
+         * v43 -> v44 (Ridge-S5): ADDITIVE, adds the `mindSession` table combining in-app mindfulness/
+         * breathing sessions with Health Connect `MindfulnessSessionRecord` imports.
+         */
+        internal val MIND_SESSION_CREATE_SQL =
+            "CREATE TABLE IF NOT EXISTS `mindSession` (`id` TEXT NOT NULL, " +
+                "`day` TEXT NOT NULL, `startedAt` INTEGER NOT NULL, `endedAt` INTEGER NOT NULL, " +
+                "`durationSec` INTEGER NOT NULL, `kind` TEXT NOT NULL, `protocolId` TEXT, " +
+                "`source` TEXT NOT NULL, `hcRecordId` TEXT, `clientRecordId` TEXT, " +
+                "`createdAt` INTEGER NOT NULL, PRIMARY KEY(`id`))"
+
+        internal val MIND_SESSION_INDEX_SQL = listOf(
+            "CREATE INDEX IF NOT EXISTS `idx_mindSession_day` ON `mindSession` (`day`)",
+            "CREATE INDEX IF NOT EXISTS `idx_mindSession_hcRecordId` ON `mindSession` (`hcRecordId`)",
+        )
+
+        internal val MIND_SESSION_MIGRATION_SQL: List<String> =
+            listOf(MIND_SESSION_CREATE_SQL) + MIND_SESSION_INDEX_SQL
+
+        internal val MIGRATION_43_44 = object : Migration(43, 44) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                for (stmt in MIND_SESSION_MIGRATION_SQL) db.execSQL(stmt)
+            }
+        }
+
+        /**
+         * v44 -> v45 (Ridge-S8 / R2-S8-01): ADDITIVE, adds the Goals core tables (`goal`,
+         * `goalPeriod`, `goalEvent`). Column order and nullability match [GoalRow],
+         * [GoalPeriodRow], and [GoalEventRow] declaration order exactly.
+         */
+        internal val GOALS_CREATE_SQL: List<String> = listOf(
+            "CREATE TABLE IF NOT EXISTS `goal` (`id` TEXT NOT NULL, `kind` TEXT NOT NULL, " +
+                "`parentGoalId` TEXT, `title` TEXT NOT NULL, `metricKey` TEXT NOT NULL, " +
+                "`comparator` TEXT NOT NULL, `target` REAL NOT NULL, `unit` TEXT NOT NULL, " +
+                "`cadence` TEXT NOT NULL, `mode` TEXT, `startDate` TEXT NOT NULL, " +
+                "`endDate` TEXT, `status` TEXT NOT NULL, `sortOrder` INTEGER NOT NULL, " +
+                "`createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`id`))",
+            "CREATE TABLE IF NOT EXISTS `goalPeriod` (`goalId` TEXT NOT NULL, " +
+                "`periodStart` TEXT NOT NULL, `periodEnd` TEXT NOT NULL, `value` REAL, " +
+                "`met` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, " +
+                "PRIMARY KEY(`goalId`, `periodStart`))",
+            "CREATE TABLE IF NOT EXISTS `goalEvent` (`id` TEXT NOT NULL, `goalId` TEXT NOT NULL, " +
+                "`type` TEXT NOT NULL, `at` INTEGER NOT NULL, `metaJson` TEXT, PRIMARY KEY(`id`))",
+        )
+
+        internal val GOALS_INDEX_SQL: List<String> = listOf(
+            "CREATE INDEX IF NOT EXISTS `idx_goal_kind_status` ON `goal` (`kind`, `status`)",
+            "CREATE INDEX IF NOT EXISTS `idx_goal_parentGoalId` ON `goal` (`parentGoalId`)",
+            "CREATE INDEX IF NOT EXISTS `idx_goalEvent_goalId_at` ON `goalEvent` (`goalId`, `at`)",
+        )
+
+        internal val GOALS_MIGRATION_SQL: List<String> = GOALS_CREATE_SQL + GOALS_INDEX_SQL
+
+        internal val MIGRATION_44_45 = object : Migration(44, 45) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                for (stmt in GOALS_MIGRATION_SQL) db.execSQL(stmt)
+            }
+        }
+
+        /**
+         * v45 -> v46 (Ridge-S12 / R2-S12-02): ADDITIVE, adds the `achievement` table for earned
+         * badges, progress, best value, and silent-backfill notification tracking. Column order
+         * and nullability match [AchievementRow] declaration order exactly.
+         */
+        internal const val ACHIEVEMENT_CREATE_SQL: String =
+            "CREATE TABLE IF NOT EXISTS `achievement` (`id` TEXT NOT NULL, `tier` TEXT NOT NULL, " +
+                "`unlockedAt` INTEGER, `progress` REAL NOT NULL, `bestValue` REAL, " +
+                "`notified` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`id`))"
+
+        internal val ACHIEVEMENT_INDEX_SQL: List<String> = listOf(
+            "CREATE INDEX IF NOT EXISTS `idx_achievement_tier` ON `achievement` (`tier`)",
+            "CREATE INDEX IF NOT EXISTS `idx_achievement_unlockedAt` ON `achievement` (`unlockedAt`)",
+        )
+
+        internal val ACHIEVEMENT_MIGRATION_SQL: List<String> =
+            listOf(ACHIEVEMENT_CREATE_SQL) + ACHIEVEMENT_INDEX_SQL
+
+        internal val MIGRATION_45_46 = object : Migration(45, 46) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                for (stmt in ACHIEVEMENT_MIGRATION_SQL) db.execSQL(stmt)
+            }
+        }
+
+        /**
+         * RS-12d: additive, idempotent columns on `liftSet` for set type, superset grouping,
+         * planned targets, and parsed exercise equipment. Guarded with [hasColumn] so re-runs
+         * or older backup merges never fail.
+         */
+        internal val MIGRATION_46_47 = object : Migration(46, 47) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                if (!hasColumn(db, "liftSet", "setType")) {
+                    db.execSQL("ALTER TABLE `liftSet` ADD COLUMN `setType` TEXT")
+                }
+                if (!hasColumn(db, "liftSet", "supersetId")) {
+                    db.execSQL("ALTER TABLE `liftSet` ADD COLUMN `supersetId` TEXT")
+                }
+                if (!hasColumn(db, "liftSet", "targetReps")) {
+                    db.execSQL("ALTER TABLE `liftSet` ADD COLUMN `targetReps` INTEGER")
+                }
+                if (!hasColumn(db, "liftSet", "targetWeightKg")) {
+                    db.execSQL("ALTER TABLE `liftSet` ADD COLUMN `targetWeightKg` REAL")
+                }
+                if (!hasColumn(db, "liftSet", "equipment")) {
+                    db.execSQL("ALTER TABLE `liftSet` ADD COLUMN `equipment` TEXT")
+                }
+            }
+        }
+
+        /**
          * Every migration the builder registers, as a VALUE rather than an argument list.
          *
          * It was previously spelled inline in `addMigrations(...)`, which meant nothing could check it. A
@@ -1126,7 +1298,8 @@ abstract class WhoopDatabase : RoomDatabase() {
             MIGRATION_22_23, MIGRATION_23_24, MIGRATION_24_25, MIGRATION_25_26,
             MIGRATION_26_27, MIGRATION_27_28, MIGRATION_28_29, MIGRATION_29_30,
             MIGRATION_30_31, MIGRATION_31_32, MIGRATION_32_33, MIGRATION_33_34, MIGRATION_34_35, MIGRATION_35_36,
-            MIGRATION_36_37, MIGRATION_37_38, MIGRATION_38_39, MIGRATION_39_40, MIGRATION_40_41,
+            MIGRATION_36_37, MIGRATION_37_38, MIGRATION_38_39, MIGRATION_39_40, MIGRATION_40_41, MIGRATION_41_42,
+            MIGRATION_42_43, MIGRATION_43_44, MIGRATION_44_45, MIGRATION_45_46, MIGRATION_46_47,
         )
 
         private fun build(appContext: Context): WhoopDatabase =

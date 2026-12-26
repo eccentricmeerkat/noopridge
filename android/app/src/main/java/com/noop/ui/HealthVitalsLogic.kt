@@ -195,6 +195,11 @@ internal enum class VitalCaptionMode {
     RANGE,
 }
 
+/** RS-11 (C4): true when the selected strap is a WHOOP 4.0, whose skin temperature is an unverified estimate. */
+internal fun skinTempMayBeInaccurate(context: android.content.Context): Boolean =
+    context.getSharedPreferences(NoopPrefs.NAME, android.content.Context.MODE_PRIVATE)
+        .getString("noop.selectedWhoopModel", null) == com.noop.ble.WhoopModel.WHOOP4.name
+
 /** Build the vitals, banded against the user's OWN trailing baseline once 14 trusted
  *  nights exist (population ranges before that — VitalBands does the deciding).
  *
@@ -217,6 +222,8 @@ internal fun vitalsFor(
     // #1846: the Settings lead-with choice. Travels like tempUnit so the Health tile agrees with Today
     // and the detail screen — a setting that reaches two of three surfaces is worse than none.
     skinTempPreferred: SkinTempDisplay.Kind = SkinTempDisplay.Kind.ABSOLUTE,
+    // RS-11 (C4): a WHOOP 4.0's skin temperature is an unverified estimate, so its tile says so.
+    skinTempMayBeInaccurate: Boolean = false,
 ): List<Vital> {
     val todayKey = d?.day
     // History strictly before the displayed day, oldest→newest (recentDays is already
@@ -422,6 +429,7 @@ internal fun vitalsFor(
             // #1636: the deviation this absolute was derived from, beneath it. Only on an absolute-led
             // tile — on a deviation-led one it would simply repeat the headline.
             secondary = if (leadsAbsolute) skinTempSecondaryNote(d?.skinTempDevC, fahrenheit) else null,
+            caveat = if (skinTempMayBeInaccurate && skin != null) "estimate · may be inaccurate" else null,
         ),
     )
 }

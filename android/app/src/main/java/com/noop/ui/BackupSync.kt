@@ -3,12 +3,16 @@ package com.noop.ui
 import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
+import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import com.noop.data.BackupFailureKind
+import com.noop.data.BackupOperationLock
 import com.noop.data.DataBackup
+import com.noop.data.classifyBackupFailure
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -40,6 +44,11 @@ object BackupSync {
 
     private const val PREFIX = "noop-backup-"
     private const val SUFFIX = ".noopbak"
+    private const val TEMP_PREFIX = "noop-backup-tmp-"
+    private const val TEMP_SUFFIX = ".tmp"
+
+    /** Temporary staging filename written first and renamed to [snapshotName] on success (RS-12f). */
+    fun tempSnapshotName(epochMs: Long): String = "$TEMP_PREFIX$epochMs$TEMP_SUFFIX"
 
     /** Generic binary MIME for the SAF createDocument call (the bytes are a ZIP container). */
     const val MIME = "application/octet-stream"
@@ -56,11 +65,15 @@ object BackupSync {
      *  a maintenance window, which is fine for a backup. */
     const val BACKUP_MINUTE_OF_DAY = 60
 
-    /** Ms from [nowMs] to the next occurrence of [minuteOfDay] (minutes since midnight) wall-clock —
-     *  today if still ahead, else tomorrow. Pure + injectable so the arithmetic is unit-testable without
-     *  a real clock. Mirrors DebugExportScheduler. */
-    fun delayToNextBackupMs(nowMs: Long = System.currentTimeMillis(), minuteOfDay: Int = BACKUP_MINUTE_OF_DAY): Long {
-        val next = Calendar.getInstance().apply {
+    /** Ms from [nowMs] to the next occurrence of [minuteOfDay] (minutes since midnight) wall-clock in
+     *  [timeZone] — today if still ahead, else tomorrow. Pure + injectable so the arithmetic is
+     *  unit-testable across time zones without a real clock. Mirrors DebugExportScheduler. */
+    fun delayToNextBackupMs(
+        nowMs: Long = System.currentTimeMillis(),
+        minuteOfDay: Int = BACKUP_MINUTE_OF_DAY,
+        timeZone: TimeZone = TimeZone.getDefault(),
+    ): Long {
+        val next = Calendar.getInstance(timeZone).apply {
             timeInMillis = nowMs
             set(Calendar.HOUR_OF_DAY, minuteOfDay / 60)
             set(Calendar.MINUTE, minuteOfDay % 60)
@@ -105,22 +118,32 @@ object BackupSync {
     /**
      * Snapshots to DELETE to keep only the [keep] newest (oldest-first). Empty when within budget.
      * Strict on purpose: only canonical snapshots are prune candidates, so a hand-named `.noopbak`
-     * in the folder is never auto-deleted.
+     * in the folder is never auto-deleted. [keep] is clamped to at least 1 and [protectedNewest] is
+     * never returned, so the newest snapshot is never deleted even on bad input or clock skew.
      */
-    fun snapshotsToPrune(names: List<String>, keep: Int): List<String> {
+    fun snapshotsToPrune(
+        names: List<String>,
+        keep: Int,
+        protectedNewest: String? = null,
+    ): List<String> {
+        val effectiveKeep = keep.coerceAtLeast(1)
         val snaps = names.filter(::isSnapshot).sortedByDescending { snapshotTimeMs(it)!! }
-        return if (snaps.size <= keep) emptyList() else snaps.drop(keep)
+        if (snaps.size <= effectiveKeep) return emptyList()
+        val newest = snaps.first()
+        return snaps.drop(effectiveKeep)
+            .filter { it != newest && it != protectedNewest }
     }
 
     /** One restorable `.noopbak` for the folder picker: its filename and the ms used to order/label it. */
     data class Restorable(val name: String, val timeMs: Long)
 
     /**
-     * One `.noopbak` document as the SAF cursor sees it: display name, its Uri, and the raw last-modified
-     * ms the provider reported (0 when the column is null). Two docs can share [name] (Drive duplicates,
-     * a sync client dropping the same date-only file twice); the [uri] is what keeps them distinct.
+     * One `.noopbak` document as the SAF cursor sees it: display name, its Uri, the raw last-modified
+     * ms the provider reported (0 when the column is null), and its byte size (0 when unknown). Two
+     * docs can share [name] (Drive duplicates, a sync client dropping the same date-only file twice);
+     * the [uri] is what keeps them distinct.
      */
-    data class BackupDoc(val name: String, val uri: Uri, val modifiedMs: Long)
+    data class BackupDoc(val name: String, val uri: Uri, val modifiedMs: Long, val sizeBytes: Long = 0L)
 
     /**
      * ALL `.noopbak` files (any name) ordered newest-first for the restore picker (#852). Canonical
@@ -177,51 +200,163 @@ object BackupSync {
 
     // ── Folder destination I/O (SAF tree via DocumentsContract - no extra dep) ──
 
+    /** Result of a single [backupNowDetailed] run, carrying metadata on success or a classified failure. */
+    sealed interface BackupRunResult {
+        /** Snapshot was written, verified, renamed, and older copies pruned. */
+        data class Success(val fileName: String, val sizeBytes: Long) : BackupRunResult
+        /** Another backup or restore already holds [BackupOperationLock]. */
+        data object Busy : BackupRunResult
+        /** Failed with a classified [kind] and human-readable [message]. */
+        data class Failed(val kind: BackupFailureKind, val message: String) : BackupRunResult
+    }
+
+    /** Metadata for a committed snapshot file written to SAF. */
+    data class WrittenSnapshot(val uri: Uri, val fileName: String, val sizeBytes: Long)
+
+    /**
+     * Pure temp-write-then-rename orchestrator (RS-12f). Writes to a temporary document first,
+     * renames to [finalName] only after [writeContent] succeeds, and deletes the temporary document
+     * on failure. If the storage provider does not support rename ([renameDoc] returns null), falls
+     * back to creating + writing [finalName] directly and deletes the temp file either way.
+     *
+     * Injectable lambdas so unit tests can assert exact ordering (write temp -> rename -> prune)
+     * and failure cleanup without Android SAF.
+     */
+    internal fun <T> writeAndCommitSnapshot(
+        tempName: String,
+        finalName: String,
+        createDoc: (String) -> T?,
+        writeContent: (T) -> Unit,
+        renameDoc: (T, String) -> T?,
+        deleteDoc: (T) -> Unit,
+    ): T? {
+        val tempDoc = createDoc(tempName) ?: return null
+        val wroteTemp = runCatching { writeContent(tempDoc) }.isSuccess
+        if (!wroteTemp) {
+            runCatching { deleteDoc(tempDoc) }
+            return null
+        }
+        val renamed = runCatching { renameDoc(tempDoc, finalName) }.getOrNull()
+        if (renamed != null) return renamed
+        // Provider doesn't support FLAG_SUPPORTS_RENAME: write directly to finalName, then remove temp.
+        val directDoc = createDoc(finalName)
+        if (directDoc == null) {
+            runCatching { deleteDoc(tempDoc) }
+            return null
+        }
+        return runCatching {
+            writeContent(directDoc)
+            runCatching { deleteDoc(tempDoc) }
+            directDoc
+        }.getOrElse {
+            runCatching { deleteDoc(directDoc) }
+            runCatching { deleteDoc(tempDoc) }
+            null
+        }
+    }
+
+    /** True when the app still holds a persisted read+write SAF permission for [treeUri]. */
+    fun hasFolderPermission(context: Context, treeUri: Uri?): Boolean {
+        if (treeUri == null) return false
+        return runCatching {
+            context.contentResolver.persistedUriPermissions.any { perm ->
+                perm.uri == treeUri && perm.isReadPermission && perm.isWritePermission
+            }
+        }.getOrDefault(false)
+    }
+
     /** Create + write one snapshot into the chosen [treeUri]; returns the new file Uri, or null on failure. */
-    fun writeSnapshot(context: Context, treeUri: Uri, nowMs: Long = System.currentTimeMillis()): Uri? {
+    fun writeSnapshot(context: Context, treeUri: Uri, nowMs: Long = System.currentTimeMillis()): Uri? =
+        writeSnapshotDetailed(context, treeUri, nowMs)?.uri
+
+    /**
+     * Write one verified snapshot into [treeUri] via temp-file-then-rename (RS-12f), returning its
+     * final Uri, filename, and compressed byte size, or null on failure.
+     */
+    fun writeSnapshotDetailed(
+        context: Context,
+        treeUri: Uri,
+        nowMs: Long = System.currentTimeMillis(),
+        onError: (Throwable) -> Unit = {},
+    ): WrittenSnapshot? {
         val resolver = context.contentResolver
         val parentDoc = DocumentsContract.buildDocumentUriUsingTree(
             treeUri,
             DocumentsContract.getTreeDocumentId(treeUri),
         )
-        val fileUri = runCatching {
-            DocumentsContract.createDocument(resolver, parentDoc, MIME, snapshotName(nowMs))
-        }.getOrNull() ?: return null
-        // exportTo throws on failure; on a partial write delete the half-written doc so prune/latest
-        // never picks up a corrupt snapshot.
-        return runCatching {
-            // #1014 (write-side): exportTo now verifies the file it just wrote and throws if it is torn,
-            // so the check that used to sit here would be a second full read of the same archive. The
-            // delete below still runs, and now covers every way exportTo can fail rather than only this one.
-            DataBackup.exportTo(context, fileUri)
-            fileUri
-        }.getOrElse {
-            // Deleting here on an UNVERIFIABLE verdict is DELIBERATE, and is the opposite of what the
-            // manual export does with the same verdict. The two contexts want opposite answers: a file
-            // the user chose the location for is theirs to keep and inspect, and they are told so, while
-            // a file in THIS folder silently becomes `latest` in a rotation whose older snapshots are
-            // still intact, with nobody watching to notice it was never confirmed. A snapshot that was
-            // never read back is not one to hand the restore path by default; the next run writes
-            // another.
-            runCatching { DocumentsContract.deleteDocument(resolver, fileUri) }
-            null
-        }
+        val finalName = snapshotName(nowMs)
+        val tempName = tempSnapshotName(nowMs)
+        val finalUri = writeAndCommitSnapshot(
+            tempName = tempName,
+            finalName = finalName,
+            createDoc = { name ->
+                runCatching { DocumentsContract.createDocument(resolver, parentDoc, MIME, name) }
+                    .onFailure(onError)
+                    .getOrNull()
+            },
+            writeContent = { uri ->
+                runCatching { DataBackup.exportTo(context, uri) }
+                    .onFailure(onError)
+                    .getOrThrow()
+            },
+            renameDoc = { uri, target ->
+                runCatching { DocumentsContract.renameDocument(resolver, uri, target) }.getOrNull()
+            },
+            deleteDoc = { uri ->
+                runCatching { DocumentsContract.deleteDocument(resolver, uri) }
+            },
+        ) ?: return null
+        val sizeBytes = runCatching {
+            resolver.openAssetFileDescriptor(finalUri, "r")?.use { it.length.coerceAtLeast(0L) }
+        }.getOrNull() ?: 0L
+        return WrittenSnapshot(finalUri, finalName, sizeBytes)
     }
 
     /** Run one backup into the persisted folder, prune to [BackupSyncPrefs.keepCount], stamp last-backup. */
-    fun backupNow(context: Context): Boolean {
-        val treeUri = BackupSyncPrefs.treeUri(context) ?: return false
-        writeSnapshot(context, treeUri) ?: return false
-        BackupSyncPrefs.setLastBackupMs(context, System.currentTimeMillis())
-        prune(context, treeUri)
-        return true
+    fun backupNow(context: Context): Boolean = backupNowDetailed(context) is BackupRunResult.Success
+
+    /**
+     * Run one backup under [BackupOperationLock], writing via temp+rename, recording last-backup
+     * metadata, and pruning old copies ONLY after the new snapshot is complete (RS-12f).
+     */
+    fun backupNowDetailed(context: Context): BackupRunResult {
+        val treeUri = BackupSyncPrefs.treeUri(context)
+            ?: return BackupRunResult.Failed(
+                BackupFailureKind.FOLDER_UNAVAILABLE,
+                "No backup folder chosen. Choose a folder and try again.",
+            )
+        if (!hasFolderPermission(context, treeUri)) {
+            return BackupRunResult.Failed(
+                BackupFailureKind.FOLDER_UNAVAILABLE,
+                "Backup folder permission was lost. Choose the folder again to continue.",
+            )
+        }
+        return BackupOperationLock.withLock(
+            op = BackupOperationLock.Operation.BACKUP,
+            onBusy = { BackupRunResult.Busy },
+        ) {
+            var lastError: Throwable? = null
+            val written = writeSnapshotDetailed(context, treeUri) { err -> lastError = err }
+            if (written == null) {
+                val msg = lastError?.message ?: "Backup failed — check the backup folder is still available."
+                BackupRunResult.Failed(classifyBackupFailure(msg, lastError), msg)
+            } else {
+                val now = System.currentTimeMillis()
+                BackupSyncPrefs.setLastBackupMs(context, now)
+                BackupSyncPrefs.setLastBackupName(context, written.fileName)
+                BackupSyncPrefs.setLastBackupBytes(context, written.sizeBytes)
+                // Prune ONLY after the new snapshot is complete and renamed; protect the newest.
+                prune(context, treeUri, protectedNewest = written.fileName)
+                BackupRunResult.Success(written.fileName, written.sizeBytes)
+            }
+        }
     }
 
-    /** Best-effort retention: delete snapshots beyond keepCount. Listing failures are ignored. */
-    private fun prune(context: Context, treeUri: Uri) {
+    /** Best-effort retention: delete snapshots beyond keepCount, never deleting [protectedNewest]. */
+    private fun prune(context: Context, treeUri: Uri, protectedNewest: String? = null) {
         val keep = BackupSyncPrefs.keepCount(context)
         val children = runCatching { listSnapshotDocs(context, treeUri) }.getOrDefault(emptyList())
-        val toDelete = snapshotsToPrune(children.map { it.name }, keep).toSet()
+        val toDelete = snapshotsToPrune(children.map { it.name }, keep, protectedNewest).toSet()
         for (doc in children) {
             if (doc.name in toDelete) {
                 runCatching { DocumentsContract.deleteDocument(context.contentResolver, doc.uri) }
@@ -229,11 +364,11 @@ object BackupSync {
         }
     }
 
-    /** One row of the restore picker: display name, its Uri, and the resolved ms used to order + label it. */
-    data class SnapshotDoc(val name: String, val uri: Uri, val timeMs: Long)
+    /** One row of the restore picker: display name, its Uri, resolved ms, and byte size (0 when unknown). */
+    data class SnapshotDoc(val name: String, val uri: Uri, val timeMs: Long, val sizeBytes: Long = 0L)
 
     /**
-     * Every `.noopbak` in the tree, newest-first, as (name, Uri, resolved-ms) rows. Drives
+     * Every `.noopbak` in the tree, newest-first, as (name, Uri, resolved-ms, size) rows. Drives
      * restore-from-folder. Lists ANY `.noopbak`, not just canonically-named ones (#852): a hand-named
      * backup like `noop-backup-2026-06-30.noopbak` still shows. DUPLICATES ARE PRESERVED - two docs
      * sharing a display name (Drive duplicates, a sync client dropping the same file twice) both survive,
@@ -254,6 +389,7 @@ object BackupSync {
                 DocumentsContract.Document.COLUMN_DOCUMENT_ID,
                 DocumentsContract.Document.COLUMN_DISPLAY_NAME,
                 DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+                DocumentsContract.Document.COLUMN_SIZE,
             ),
             null, null, null,
         )?.use { c ->
@@ -261,16 +397,17 @@ object BackupSync {
                 val id = c.getString(0)
                 val name = c.getString(1) ?: continue
                 if (isBackupFile(name)) {
-                    // COLUMN_LAST_MODIFIED can be null for some providers; fall back to 0.
+                    // COLUMN_LAST_MODIFIED / COLUMN_SIZE can be null for some providers; fall back to 0.
                     val modifiedMs = if (c.isNull(2)) 0L else c.getLong(2)
-                    docs.add(BackupDoc(name, DocumentsContract.buildDocumentUriUsingTree(treeUri, id), modifiedMs))
+                    val sizeBytes = if (c.isNull(3)) 0L else c.getLong(3).coerceAtLeast(0L)
+                    docs.add(BackupDoc(name, DocumentsContract.buildDocumentUriUsingTree(treeUri, id), modifiedMs, sizeBytes))
                 }
             }
         }
         // Order + preserve duplicates in the pure helper, then resolve each row's display ms the same way
         // (embedded stamp when present, else the file date) so the screen can label from timeMs directly.
         return restorableDocsNewestFirst(docs, { it.name }, { it.modifiedMs }).map {
-            SnapshotDoc(it.name, it.uri, snapshotTimeMs(it.name) ?: it.modifiedMs)
+            SnapshotDoc(it.name, it.uri, snapshotTimeMs(it.name) ?: it.modifiedMs, it.sizeBytes)
         }
     }
 
@@ -289,11 +426,15 @@ object BackupSync {
             wm.cancelUniqueWork(WORK)
             return
         }
-        // Anchor the first run to the next chosen time-of-day, then repeat daily. KEEP so an already-
-        // scheduled job keeps its anchor rather than resetting on every app-start (matches
-        // DebugExportScheduler); toggling auto off/on OR changing the time via [applyTimeChange]
-        // re-anchors. On-launch [catchUpIfDue] still covers any missed day regardless of timing.
+        // Anchor the first run to the next chosen time-of-day while charging, then repeat daily. KEEP
+        // so an already-scheduled job keeps its anchor rather than resetting on every app-start;
+        // toggling auto off/on, changing the time via [applyTimeChange], or a system time/zone change
+        // via [onTimeOrZoneChanged] re-anchors. On-launch [catchUpIfDue] still covers any missed day.
+        val constraints = Constraints.Builder()
+            .setRequiresCharging(true)
+            .build()
         val req = PeriodicWorkRequestBuilder<BackupSyncWorker>(1, TimeUnit.DAYS)
+            .setConstraints(constraints)
             .setInitialDelay(delayToNextBackupMs(minuteOfDay = BackupSyncPrefs.backupMinute(context)), TimeUnit.MILLISECONDS)
             .build()
         wm.enqueueUniquePeriodicWork(WORK, ExistingPeriodicWorkPolicy.KEEP, req)
@@ -304,6 +445,12 @@ object BackupSync {
     fun applyTimeChange(context: Context) {
         WorkManager.getInstance(context.applicationContext).cancelUniqueWork(WORK)
         reschedule(context)
+    }
+
+    /** Re-anchor the daily backup worker when the system wall clock or time zone changes (RS-12f). */
+    fun onTimeOrZoneChanged(context: Context) {
+        if (!BackupSyncPrefs.autoEnabled(context) || BackupSyncPrefs.treeUri(context) == null) return
+        runCatching { applyTimeChange(context) }
     }
 
     /**
@@ -361,6 +508,22 @@ object BackupSyncPrefs {
 
     fun lastBackupMs(c: Context): Long = p(c).getLong("last_ms", 0L)
     fun setLastBackupMs(c: Context, ms: Long) = p(c).edit().putLong("last_ms", ms).apply()
+
+    /** Display filename of the last backup written on this device (device-specific, not in backup settings). */
+    fun lastBackupName(c: Context): String? = p(c).getString("last_name", null)
+    fun setLastBackupName(c: Context, name: String?) = p(c).edit().apply {
+        if (name == null) remove("last_name") else putString("last_name", name)
+    }.apply()
+
+    /** Compressed size in bytes of the last backup written on this device (0 when unknown). */
+    fun lastBackupBytes(c: Context): Long = p(c).getLong("last_bytes", 0L)
+    fun setLastBackupBytes(c: Context, bytes: Long) = p(c).edit().putLong("last_bytes", bytes.coerceAtLeast(0L)).apply()
+
+    /** One-shot notice shown on Backup screen if a prior restore was killed part-way and rolled back. */
+    fun interruptedRestoreNotice(c: Context): String? = p(c).getString("interrupted_restore_notice", null)
+    fun setInterruptedRestoreNotice(c: Context, notice: String?) = p(c).edit().apply {
+        if (notice == null) remove("interrupted_restore_notice") else putString("interrupted_restore_notice", notice)
+    }.apply()
 
     fun keepCount(c: Context): Int = p(c).getInt("keep", BackupSync.DEFAULT_KEEP)
     fun setKeepCount(c: Context, n: Int) = p(c).edit().putInt("keep", n.coerceIn(1, 100)).apply()

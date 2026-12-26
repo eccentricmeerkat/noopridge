@@ -1,8 +1,10 @@
 package com.noop.ui
 
+import com.noop.analytics.LocalClock
 import com.noop.analytics.RestScorer
 import com.noop.data.DailyMetric
 import com.noop.data.SleepSession
+import java.time.ZoneId
 
 /** A short Rest state word for the hero gauge, same banding the synthesis hero uses. A string resource, so the word is
  *  translated (R10c). */
@@ -39,10 +41,15 @@ internal fun navHeaderClockLabel(
     navDays: List<List<SleepSession>>,
     offset: Int,
     is24h: Boolean,
+    sourceClock: LocalClock? = null,
+    deviceZone: ZoneId = ZoneId.systemDefault(),
 ): String? = heroClockLabel
     ?: navDays.getOrNull(offset)
-        ?.let { com.noop.analytics.SleepGroupEdit.groupWindow(it) }
-        ?.let { (onset, wake) -> clockLabelFor(onset, wake, is24h) }
+        ?.let { blocks ->
+            val window = com.noop.analytics.SleepGroupEdit.groupWindow(blocks) ?: return@let null
+            val nightZone = blocks.lastOrNull()?.let { resolveSleepZone(it, sourceClock, deviceZone) } ?: deviceZone
+            clockLabelFor(window.first, window.second, is24h, nightZone)
+        }
 
 /**
  * Short night-relative label ("Last night" / "1 night ago" / "N nights ago") for the ◀/▶-navigated
@@ -75,10 +82,12 @@ internal fun nightRelativeLabel(offset: Int): String = when (offset) {
 internal fun calendarNightsAgo(
     navDays: List<List<SleepSession>>, offset: Int, zone: java.util.TimeZone,
     today: java.time.LocalDate = logicalDayNow(zone.toZoneId()),
+    sourceClock: LocalClock? = null,
 ): Int {
     if (offset < 0 || offset >= navDays.size) return offset
-    val shownTs = navDays[offset].firstOrNull()?.endTs ?: return offset
-    val z = zone.toZoneId()
+    val shownSession = navDays[offset].firstOrNull() ?: return offset
+    val shownTs = shownSession.endTs
+    val z = resolveSleepZone(shownSession, sourceClock, zone.toZoneId())
     // The shown night keeps its CALENDAR wake-date, because that is the key navDays groups by
     // (`localDayString(endTs)`). Rolling this side too would let two distinct carousel entries collapse
     // onto one label: a night ending 07:00 and the next ending 02:00 are separate groups but the same

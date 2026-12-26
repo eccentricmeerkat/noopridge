@@ -55,6 +55,7 @@ object IllnessAlertNotifier {
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
                 .build()
             NotificationManagerCompat.from(context).notify(NOTIF_ID, n)
+            StrapBuzz.fire(context, StrapBuzz.Alert.HEALTH)
             NoopPrefs.setIllnessLastNotifiedDay(context, today)
         }
     }

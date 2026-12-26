@@ -63,7 +63,7 @@ internal fun ridgeLatestVitals(context: Context, days: List<com.noop.data.DailyM
     val latest = days.lastOrNull() ?: return emptyList()
     val all = vitalsFor(
         latest, days, UnitPrefs.temperature(context), emptyMap(), NoopPrefs.spo2CandidateDisplay(context), emptyMap(),
-        UnitPrefs.skinTempPreferred(context),
+        UnitPrefs.skinTempPreferred(context), skinTempMayBeInaccurate(context),
     )
     val five = listOf("resp", "spo2", "rhr", "hrv", "skin").mapNotNull { k -> all.firstOrNull { it.key == k } }
     return withCarriedHrv(five, latest, days, context.getString(R.string.vital_ridge_hrv_from)) { row ->
@@ -179,7 +179,7 @@ internal fun RidgeVitalSignsScreen(vm: AppViewModel, onVitalClick: (String) -> U
                 }
             }
         }
-        com.noop.ui.RidgeAboutCard(stringResource(R.string.vital_ridge_about), stringResource(R.string.vital_ridge_about_body))
+        com.noop.ui.RidgeInfoCard(stringResource(R.string.vital_ridge_about), stringResource(R.string.vital_ridge_about_body), Ridge.brand)
     }
 }
 
@@ -227,6 +227,13 @@ private fun RidgeVitalTile(v: Vital, modifier: Modifier, onClick: () -> Unit) {
             status, style = TRN_LEGEND.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = chipColor, maxLines = 1,
             modifier = Modifier.clip(RoundedCornerShape(Ridge.radiusPill)).background(chipColor.copy(alpha = 0.13f)).padding(horizontal = 10.dp, vertical = 4.dp),
         )
+        // RS-11 (C4): the owner asked for the reading back, marked as possibly inaccurate.
+        v.caveat?.let {
+            Text(
+                it, style = TRN_LEGEND.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = Ridge.dataEnergy, maxLines = 1,
+                modifier = Modifier.clip(RoundedCornerShape(Ridge.radiusPill)).background(Ridge.dataEnergy.copy(alpha = 0.13f)).padding(horizontal = 10.dp, vertical = 4.dp),
+            )
+        }
     }
 }
 

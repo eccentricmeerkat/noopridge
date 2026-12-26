@@ -219,7 +219,7 @@ class MetricsGoldenV10Test {
             C("16_nights_window_14", series(*Array(16) { 400.0 }), 8.0),
         )
         golden("M-DEBT", "case,nights,needHours,balanceMin,countedNights", cases.map { c ->
-            val l = SleepDebt.ledger(c.s, c.need)
+            val l = SleepDebt.ledger(c.s, manualNeedMin = (c.need * 60).toInt())
             "${c.name},${c.s.size},${f(c.need)},${f(l.balanceMin)},${l.nightCount}"
         })
     }

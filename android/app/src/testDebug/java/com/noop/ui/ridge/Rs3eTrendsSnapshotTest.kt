@@ -44,6 +44,7 @@ class Rs3eTrendsSnapshotTest {
         val m = buildTrendsRidge(
             V10MetricRegistry(V10MetricInputs(days = rows, today = today, caloriesByDay = rows.associate { it.day to it.activeKcalEst!! })),
             rows.associateBy { it.day }, today, RidgeTrendsRange.entries[1],
+            caloriesByDay = rows.associate { it.day to it.activeKcalEst!! },
         )
         compose.setContent {
             Column(Modifier.background(Ridge.bg100).padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Ridge 2.0 Goals home-screen widget metadata (R2-S11-04, D2-04).
+     updatePeriodMillis=0: the OS never polls us — the app pushes updates through
+     GoalsWidgetSnapshotStore whenever goals or underlying workout/sleep metrics change. -->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/widget_goals_description"
+    android:minWidth="180dp"
+    android:minHeight="110dp"
+    android:targetCellWidth="2"
+    android:targetCellHeight="2"
+    android:resizeMode="horizontal|vertical"
+    android:widgetCategory="home_screen"
+    android:updatePeriodMillis="0"
+    android:initialLayout="@layout/glance_default_loading_layout" />

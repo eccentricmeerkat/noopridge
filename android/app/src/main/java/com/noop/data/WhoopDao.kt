@@ -945,6 +945,21 @@ interface WhoopDao : DeviceRegistryDao {
         to: String,
     ): Flow<List<MetricSeriesRow>>
 
+    /** RS-12a: every series point of one source on one day (the timestamped water log). */
+    @Query("SELECT * FROM metricSeries WHERE deviceId = :deviceId AND day = :day")
+    suspend fun metricSeriesForDay(deviceId: String, day: String): List<MetricSeriesRow>
+
+    /**
+     * RS-12a: emits whenever a table a Today widget reads is written (the value means nothing). The strap's per-second
+     * tables are left out on purpose: they would fire constantly while it streams.
+     */
+    @Query(
+        "SELECT EXISTS(SELECT 1 FROM foodEntry) + EXISTS(SELECT 1 FROM foodDay) + EXISTS(SELECT 1 FROM journal) + " +
+            "EXISTS(SELECT 1 FROM workout) + EXISTS(SELECT 1 FROM liftSession) + EXISTS(SELECT 1 FROM liftSet) + " +
+            "EXISTS(SELECT 1 FROM mindSession) + EXISTS(SELECT 1 FROM metricSeries) + EXISTS(SELECT 1 FROM appleDaily)"
+    )
+    fun widgetTablesFlow(): Flow<Int>
+
     /** Distinct metric keys present for a device, sorted ascending (Swift metricKeys, v9). */
     @Query("SELECT DISTINCT key FROM metricSeries WHERE deviceId = :deviceId ORDER BY key ASC")
     suspend fun metricKeys(deviceId: String): List<String>
@@ -1155,6 +1170,16 @@ interface WhoopDao : DeviceRegistryDao {
     /** Scalar COUNT twin of [appleDaily], for badges that were materializing the rows for `.size`. */
     @Query("SELECT COUNT(*) FROM appleDaily WHERE deviceId = :deviceId AND day >= :from AND day <= :to")
     suspend fun appleDailyCount(deviceId: String, from: String, to: String): Int
+
+    /**
+     * Most recent [AppleDaily] row with a valid positive body weight for [deviceId], or null.
+     * Feeds [EffectiveWeight] imported-weight precedence without scanning the full table into memory.
+     */
+    @Query(
+        "SELECT * FROM appleDaily WHERE deviceId = :deviceId AND weightKg IS NOT NULL AND weightKg > 0 " +
+            "ORDER BY day DESC LIMIT 1"
+    )
+    suspend fun latestAppleDailyWithWeight(deviceId: String): AppleDaily?
 
     /** Delete a computed source's workouts of a given [sport] whose startTs is in [from, to].
      *  Retained for explicit maintenance; automatic reconciliation no longer calls it (#2187). */
@@ -1401,4 +1426,326 @@ interface WhoopDao : DeviceRegistryDao {
         clearCoachMessages()
         if (rows.isNotEmpty()) insertCoachMessagesRaw(rows)
     }
+
+    // MARK: - Ridge-S4 (R2-S4-02): Health Connect food & nutrition cache
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertFoodEntries(rows: List<FoodEntry>)
+
+    @Query("DELETE FROM foodEntry WHERE day >= :fromDay AND day <= :toDay")
+    suspend fun deleteFoodEntriesInRange(fromDay: String, toDay: String)
+
+    @Query("DELETE FROM foodEntry WHERE day >= :fromDay AND day <= :toDay AND sourcePackage != :preserveSource")
+    suspend fun deleteFoodEntriesInRangeExceptSource(fromDay: String, toDay: String, preserveSource: String)
+
+    @Query("DELETE FROM foodEntry WHERE day IN (:days) AND sourcePackage = :sourcePackage")
+    suspend fun deleteFoodEntriesForDaysAndSource(days: List<String>, sourcePackage: String)
+
+    @Query("SELECT * FROM foodEntry WHERE day = :day ORDER BY startTs ASC, hcRecordId ASC")
+    suspend fun foodEntriesForDay(day: String): List<FoodEntry>
+
+    @Query("SELECT * FROM foodEntry WHERE day >= :fromDay AND day <= :toDay ORDER BY startTs ASC, hcRecordId ASC")
+    suspend fun foodEntriesInRange(fromDay: String, toDay: String): List<FoodEntry>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertFoodDays(rows: List<FoodDay>)
+
+    @Query("DELETE FROM foodDay WHERE day >= :fromDay AND day <= :toDay")
+    suspend fun deleteFoodDaysInRange(fromDay: String, toDay: String)
+
+    @Query("DELETE FROM foodDay WHERE day >= :fromDay AND day <= :toDay AND sourcePackages != :preserveSource")
+    suspend fun deleteFoodDaysInRangeExceptSource(fromDay: String, toDay: String, preserveSource: String)
+
+    @Query("SELECT COUNT(*) FROM foodDay WHERE sourcePackages = :sourcePackages")
+    suspend fun foodDaysCountForSource(sourcePackages: String): Int
+
+    @Query("SELECT * FROM foodDay WHERE day = :day LIMIT 1")
+    suspend fun foodDay(day: String): FoodDay?
+
+    @Query("SELECT * FROM foodDay WHERE day >= :fromDay AND day <= :toDay ORDER BY day ASC")
+    suspend fun foodDaysInRange(fromDay: String, toDay: String): List<FoodDay>
+
+    /** Replace CSV-imported food entries and daily summaries for [daysToReplace] in one transaction,
+     *  never touching Health Connect rows. */
+    @Transaction
+    suspend fun upsertCsvFoodDays(
+        daysToReplace: List<String>,
+        sourcePackage: String,
+        entries: List<FoodEntry>,
+        days: List<FoodDay>,
+    ) {
+        if (daysToReplace.isNotEmpty()) {
+            daysToReplace.chunked(500).forEach { chunk ->
+                deleteFoodEntriesForDaysAndSource(chunk, sourcePackage)
+            }
+        }
+        if (entries.isNotEmpty()) upsertFoodEntries(entries)
+        if (days.isNotEmpty()) upsertFoodDays(days)
+    }
+
+    /** Replace Health Connect food entries and daily summaries inside [fromDay]..[toDay] in one transaction so
+     *  meals edited or deleted in Health Connect propagate cleanly on re-import, CSV-only days without Health
+     *  Connect data are preserved, and Health Connect replaces any prior CSV data on shared days. */
+    @Transaction
+    suspend fun replaceFoodWindow(
+        fromDay: String,
+        toDay: String,
+        entries: List<FoodEntry>,
+        days: List<FoodDay>,
+    ) {
+        val csvSource = com.noop.ingest.NutritionCsvImporter.SOURCE_ID
+        deleteFoodEntriesInRangeExceptSource(fromDay, toDay, csvSource)
+        deleteFoodDaysInRangeExceptSource(fromDay, toDay, csvSource)
+        val hcDays = days.map { it.day }.distinct()
+        if (hcDays.isNotEmpty()) {
+            hcDays.chunked(500).forEach { chunk ->
+                deleteFoodEntriesForDaysAndSource(chunk, csvSource)
+            }
+        }
+        if (entries.isNotEmpty()) upsertFoodEntries(entries)
+        if (days.isNotEmpty()) upsertFoodDays(days)
+    }
+
+    // MARK: - Ridge-S6 / RS-12d: Lift Log queries and non-destructive import merge
+
+    @Query("SELECT * FROM liftSession WHERE startTs >= :sinceTs ORDER BY startTs DESC")
+    suspend fun liftSessionsSince(sinceTs: Long): List<LiftSessionRow>
+
+    @Query("SELECT * FROM liftSession WHERE startTs < :beforeTs ORDER BY startTs DESC")
+    suspend fun liftSessionsBefore(beforeTs: Long): List<LiftSessionRow>
+
+    @Query("SELECT * FROM liftSession WHERE id = :id LIMIT 1")
+    suspend fun liftSessionById(id: String): LiftSessionRow?
+
+    @Query(
+        "SELECT * FROM liftSession WHERE startTs BETWEEN :fromTs AND :toTs " +
+            "ORDER BY ABS(startTs - :targetTs) ASC LIMIT 1",
+    )
+    suspend fun liftSessionNear(fromTs: Long, toTs: Long, targetTs: Long): LiftSessionRow?
+
+    @Query(
+        "SELECT * FROM liftSession WHERE id = :id OR (deviceId = :deviceId AND startTs = :startTs AND sport = :sport) LIMIT 1",
+    )
+    suspend fun findExistingLiftSession(
+        id: String,
+        deviceId: String,
+        startTs: Long,
+        sport: String,
+    ): LiftSessionRow?
+
+    @Query("SELECT * FROM liftSet WHERE sessionId = :sessionId ORDER BY ord ASC")
+    suspend fun liftSetsForSession(sessionId: String): List<LiftSetEntity>
+
+    @Query("SELECT * FROM liftSet WHERE sessionId IN (:sessionIds) ORDER BY sessionId, ord ASC")
+    suspend fun liftSetsForSessions(sessionIds: List<String>): List<LiftSetEntity>
+
+    @Query("SELECT * FROM liftExercise")
+    suspend fun liftExercises(): List<LiftExerciseRow>
+
+    @Query("UPDATE liftSession SET sessionRpe = :sessionRpe, note = :note WHERE id = :id")
+    suspend fun updateLiftSessionFeedback(id: String, sessionRpe: Double?, note: String?)
+
+    // RS-11 / RS-12d: writes for an imported lifting log (Hevy, Liftosaur). Re-importing fills new fields
+    // on existing sessions and sets without duplicating rows and without overwriting user edits or sessionRpe.
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertLiftSessions(rows: List<LiftSessionRow>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertLiftSets(rows: List<LiftSetEntity>)
+
+    @Query("DELETE FROM liftSet WHERE sessionId IN (:sessionIds)")
+    suspend fun deleteLiftSetsForSessions(sessionIds: List<String>)
+
+    @Transaction
+    suspend fun replaceLiftLog(sessions: List<LiftSessionRow>, sets: List<LiftSetEntity>) {
+        val setsByIncomingSession = sets.groupBy { it.sessionId }
+        val mergedSessions = ArrayList<LiftSessionRow>(sessions.size)
+        val mergedSets = ArrayList<LiftSetEntity>(sets.size)
+        for (incoming in sessions) {
+            val existing = findExistingLiftSession(incoming.id, incoming.deviceId, incoming.startTs, incoming.sport)
+            val effectiveId = existing?.id ?: incoming.id
+            mergedSessions.add(
+                LiftSessionRow(
+                    id = effectiveId,
+                    deviceId = existing?.deviceId ?: incoming.deviceId,
+                    startTs = incoming.startTs,
+                    endTs = existing?.endTs ?: incoming.endTs,
+                    sport = existing?.sport ?: incoming.sport,
+                    programId = existing?.programId ?: incoming.programId,
+                    programName = existing?.programName?.takeIf { it.isNotBlank() } ?: incoming.programName,
+                    sessionRpe = existing?.sessionRpe ?: incoming.sessionRpe,
+                    note = existing?.note?.takeIf { it.isNotBlank() } ?: incoming.note,
+                ),
+            )
+            val existingSets = if (existing != null) liftSetsForSession(effectiveId) else emptyList()
+            val existingByOrd = existingSets.associateBy { it.ord }
+            val existingById = existingSets.associateBy { it.id }
+            val incomingSets = setsByIncomingSession[incoming.id].orEmpty()
+            for (s in incomingSets) {
+                val prev = existingById[s.id] ?: existingByOrd[s.ord]?.takeIf {
+                    it.exercise.equals(s.exercise, ignoreCase = true)
+                }
+                mergedSets.add(
+                    LiftSetEntity(
+                        id = prev?.id ?: if (effectiveId == incoming.id) s.id else "$effectiveId-${s.ord}",
+                        deviceId = prev?.deviceId ?: s.deviceId,
+                        sessionId = effectiveId,
+                        ord = s.ord,
+                        exercise = prev?.exercise?.takeIf { it.isNotBlank() } ?: s.exercise,
+                        primaryMuscle = prev?.primaryMuscle ?: s.primaryMuscle,
+                        secondaryMuscles = prev?.secondaryMuscles ?: s.secondaryMuscles,
+                        setIndex = s.setIndex,
+                        weightKg = prev?.weightKg ?: s.weightKg,
+                        reps = prev?.reps ?: s.reps,
+                        rpe = prev?.rpe ?: s.rpe,
+                        isWarmup = s.isWarmup,
+                        startTs = prev?.startTs ?: s.startTs,
+                        endTs = prev?.endTs ?: s.endTs,
+                        restSec = prev?.restSec ?: s.restSec,
+                        note = prev?.note?.takeIf { it.isNotBlank() } ?: s.note,
+                        setType = prev?.setType ?: s.setType,
+                        supersetId = prev?.supersetId ?: s.supersetId,
+                        targetReps = prev?.targetReps ?: s.targetReps,
+                        targetWeightKg = prev?.targetWeightKg ?: s.targetWeightKg,
+                        equipment = prev?.equipment ?: s.equipment,
+                    ),
+                )
+            }
+        }
+        mergedSessions.chunked(500).forEach { upsertLiftSessions(it) }
+        mergedSets.chunked(500).forEach { upsertLiftSets(it) }
+    }
+
+    // MARK: - Ridge-S5: Mindfulness sessions (mindSession table)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertMindSession(row: MindSessionRow)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertMindSessions(rows: List<MindSessionRow>)
+
+    @Query("SELECT * FROM mindSession WHERE day >= :fromDay AND day <= :toDay ORDER BY startedAt DESC")
+    suspend fun mindSessionsInRange(fromDay: String, toDay: String): List<MindSessionRow>
+
+    @Query("SELECT * FROM mindSession ORDER BY startedAt DESC")
+    suspend fun mindSessionsAll(): List<MindSessionRow>
+
+    @Query("SELECT * FROM mindSession ORDER BY startedAt DESC")
+    fun mindSessionsAllFlow(): Flow<List<MindSessionRow>>
+
+    @Query("SELECT * FROM mindSession ORDER BY startedAt DESC LIMIT :limit")
+    suspend fun mindSessionsRecent(limit: Int = 20): List<MindSessionRow>
+
+    @Query("SELECT * FROM mindSession WHERE hcRecordId = :hcRecordId LIMIT 1")
+    suspend fun mindSessionByHcRecordId(hcRecordId: String): MindSessionRow?
+
+    @Query("SELECT * FROM mindSession WHERE clientRecordId = :clientRecordId LIMIT 1")
+    suspend fun mindSessionByClientRecordId(clientRecordId: String): MindSessionRow?
+
+    @Query(
+        "SELECT * FROM mindSession " +
+            "WHERE source IN ('in-app', 'breathe') AND hcRecordId IS NULL " +
+            "ORDER BY startedAt ASC"
+    )
+    suspend fun mindSessionsPendingHcWriteback(): List<MindSessionRow>
+
+    @Query("UPDATE mindSession SET hcRecordId = :hcRecordId, clientRecordId = :clientRecordId WHERE id = :id")
+    suspend fun markMindSessionWrittenToHc(id: String, hcRecordId: String, clientRecordId: String)
+
+    @Query("DELETE FROM mindSession WHERE id = :id")
+    suspend fun deleteMindSession(id: String)
+
+    @Query("DELETE FROM mindSession WHERE source = :source")
+    suspend fun deleteMindSessionsBySource(source: String)
+
+    // MARK: - Ridge-S8 (R2-S8-01): Goals core (`goal`, `goalPeriod`, `goalEvent`)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertGoal(row: GoalRow)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertGoals(rows: List<GoalRow>)
+
+    @Query("SELECT * FROM goal ORDER BY sortOrder ASC, createdAt ASC")
+    suspend fun goalsAll(): List<GoalRow>
+
+    @Query("SELECT * FROM goal ORDER BY sortOrder ASC, createdAt ASC")
+    fun goalsAllFlow(): Flow<List<GoalRow>>
+
+    @Query("SELECT * FROM goal WHERE kind = :kind ORDER BY sortOrder ASC, createdAt ASC")
+    suspend fun goalsByKind(kind: String): List<GoalRow>
+
+    @Query("SELECT * FROM goal WHERE parentGoalId = :parentGoalId ORDER BY sortOrder ASC, createdAt ASC")
+    suspend fun childGoals(parentGoalId: String): List<GoalRow>
+
+    @Query("SELECT * FROM goal WHERE id = :id LIMIT 1")
+    suspend fun goalById(id: String): GoalRow?
+
+    @Query("DELETE FROM goal WHERE id = :id")
+    suspend fun deleteGoal(id: String)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertGoalPeriod(row: GoalPeriodRow)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertGoalPeriods(rows: List<GoalPeriodRow>)
+
+    @Query("SELECT * FROM goalPeriod WHERE goalId = :goalId ORDER BY periodStart ASC")
+    suspend fun goalPeriodsForGoal(goalId: String): List<GoalPeriodRow>
+
+    @Query("SELECT * FROM goalPeriod ORDER BY periodStart ASC")
+    suspend fun goalPeriodsAll(): List<GoalPeriodRow>
+
+    @Query("SELECT * FROM goalPeriod ORDER BY periodStart ASC")
+    fun goalPeriodsAllFlow(): Flow<List<GoalPeriodRow>>
+
+    @Query("DELETE FROM goalPeriod WHERE goalId = :goalId")
+    suspend fun deleteGoalPeriodsForGoal(goalId: String)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertGoalEvent(row: GoalEventRow)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertGoalEvents(rows: List<GoalEventRow>)
+
+    @Query("SELECT * FROM goalEvent WHERE goalId = :goalId ORDER BY at DESC")
+    suspend fun goalEventsForGoal(goalId: String): List<GoalEventRow>
+
+    @Query("SELECT * FROM goalEvent ORDER BY at DESC LIMIT :limit")
+    suspend fun goalEventsRecent(limit: Int = 50): List<GoalEventRow>
+
+    @Query("SELECT * FROM goalEvent ORDER BY at DESC")
+    fun goalEventsAllFlow(): Flow<List<GoalEventRow>>
+
+    @Query("DELETE FROM goalEvent WHERE goalId = :goalId")
+    suspend fun deleteGoalEventsForGoal(goalId: String)
+
+    // MARK: - Ridge-S12 (R2-S12-02): Achievements (`achievement`)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAchievement(row: AchievementRow)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAchievements(rows: List<AchievementRow>)
+
+    @Query("SELECT * FROM achievement ORDER BY id ASC")
+    suspend fun achievementsAll(): List<AchievementRow>
+
+    @Query("SELECT * FROM achievement ORDER BY id ASC")
+    fun achievementsAllFlow(): Flow<List<AchievementRow>>
+
+    @Query("SELECT * FROM achievement WHERE id = :id LIMIT 1")
+    suspend fun achievementById(id: String): AchievementRow?
+
+    @Query("SELECT * FROM achievement WHERE unlockedAt IS NOT NULL ORDER BY unlockedAt DESC")
+    suspend fun achievementsUnlocked(): List<AchievementRow>
+
+    @Query("SELECT * FROM achievement WHERE unlockedAt IS NOT NULL AND notified = 0 ORDER BY unlockedAt ASC")
+    suspend fun achievementsPendingNotification(): List<AchievementRow>
+
+    @Query("UPDATE achievement SET notified = 1, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun markAchievementNotified(id: String, updatedAt: Long)
+
+    @Query("UPDATE achievement SET notified = 1, updatedAt = :updatedAt WHERE unlockedAt IS NOT NULL AND notified = 0")
+    suspend fun markAllUnlockedAchievementsNotified(updatedAt: Long)
 }

@@ -143,104 +143,62 @@ data class SkinTempSample(val ts: Int, val raw: Int, val unit: String = "raw_adc
 data class RespSample(val ts: Int, val raw: Int, val unit: String = "raw_adc")
 
 /**
- * WHOOP 4.0 (v24) skin-temp mapping constants (#938). The single provisional slope + anchor live in ONE
- * place so the two-point-calibration TODO has an obvious home. Kept in lockstep with the Swift
- * `Whoop4SkinTemp`.
+ * WHOOP 4.0 (v24) skin temperature, read at frame offset 76 as tenths of a degree (RS-10). The scale is the
+ * community reverse engineers' best reading and has not been checked against a thermometer; the app only uses
+ * the change from the wearer's own baseline.
  */
 object Whoop4SkinTemp {
-    /** Worn resting raw register value the GLOBAL anchor pins (first reporter's steady worn baseline, ~826).
-     *  Used as the fallback anchor when a device has too few in-band samples to learn its own (#938). */
-    const val ANCHOR_RAW: Double = 826.0
+    const val RAW_PER_DEGREE: Double = 10.0
 
-    /** Physiological nocturnal wrist skin temperature the anchor raw maps to (°C). */
-    const val ANCHOR_CELSIUS: Double = 33.0
+    /** Plausible worn band. Readings stored from the old offset were all above it, so they drop out and the
+     *  skin-temperature baseline rebuilds from new nights. */
+    const val WORN_MIN_RAW: Int = 200
+    const val WORN_MAX_RAW: Int = 450
 
-    /** PROVISIONAL °C-per-raw-unit slope. TODO(#938): replace with the two-point anchor slope. */
-    const val PROVISIONAL_SLOPE_C_PER_RAW: Double = 0.05
+    /** A night counts only when this share of its samples is no more than [SETTLE_BAND_RAW] below the median:
+     *  a strap still warming up reads low. */
+    const val SETTLE_BAND_RAW: Int = 20
+    const val SETTLED_FRACTION: Double = 0.8
 
-    // ── Per-device worn anchor (#938, second capture) ───────────────────────────────────────────────
-    // The @72 skin-temp field is a raw ADC whose register OFFSET is per-device: two real 4.0 straps show
-    // the IDENTICAL no-contact floor (~509) and 11-bit saturation ceiling (2047), but DIFFERENT worn
-    // bands — the first strap ~760–865 (anchored ANCHOR_RAW=826), a second ~1100–1600 (nightly mean raw
-    // ~1290). Under the single global anchor the second strap maps to 47–72 °C, so 100% of its samples
-    // fail the 28–42 °C worn gate: kept=0, no nightly mean, no baseline, no skin-temp/illness signal. The
-    // floor and ceiling agree across devices; only the worn offset differs → the anchor must be learned
-    // per device from that device's own worn band. Safe because downstream use is deviation-from-own-
-    // baseline (skinTempDevC) and the skin baseline is re-folded from the same scan window's nightly means
-    // on every run, so a constant per-run offset cancels in the deviation.
+    // RS-11 (C4, owner decision D2): nights banked before RS-10 hold the old offset-72 register, a raw ADC all above the band
+    // above. They are not dropped for good: they come back as an ESTIMATE, mapped the way they were before (one anchor, a
+    // provisional slope), and the UI says the reading may be inaccurate. A night with real offset-76 samples never uses this.
 
-    /** Lower raw bound of the plausible WORN band. Clear of the no-contact floor (~509–520 observed on
-     *  two devices); banking stops at removal, so floor-and-below values are doff transients, never worn
-     *  skin — excluding them keeps the learned anchor (a median of worn raws) from being dragged down. (#938) */
-    const val WORN_MIN_RAW: Int = 550
+    /** The old register's worn band; clear of its no-contact floor (~509) and 11-bit saturation (2047). */
+    const val LEGACY_MIN_RAW: Int = 550
+    const val LEGACY_MAX_RAW: Int = 2040
 
-    /** Upper raw bound of the plausible WORN band. Clear of the 11-bit register saturation (2047 observed
-     *  pegged during device charging/fault) — a pegged raw is not a worn reading, so it must not enter the
-     *  anchor median or the nightly mean. (#938) */
-    const val WORN_MAX_RAW: Int = 2040
+    /** The raw that maps to [LEGACY_ANCHOR_CELSIUS] when a device has too few samples to learn its own. */
+    const val LEGACY_ANCHOR_RAW: Double = 826.0
+    const val LEGACY_ANCHOR_CELSIUS: Double = 33.0
+    const val LEGACY_SLOPE_C_PER_RAW: Double = 0.05
+    const val LEGACY_MIN_ANCHOR_SAMPLES: Int = 100
 
-    /** Minimum in-band samples before a per-device anchor is trusted. Below this, callers fall back to the
-     *  global reporter anchor ([ANCHOR_RAW]=826) so sparse-data behavior is byte-identical to today — a
-     *  handful of stray worn raws must not define a device's whole ADC offset. (#938) */
-    const val MIN_ANCHOR_SAMPLES: Int = 100
-
-    /** Per-device worn anchor: median of the in-band raws across the caller's scan window, or null
-     *  when fewer than [MIN_ANCHOR_SAMPLES] in-band samples exist (caller falls back to [ANCHOR_RAW]).
-     *  Median (not mean) so doff/don transients and tails can't drag the anchor. (#938) */
-    fun deviceAnchorRaw(raws: List<Int>): Double? {
-        val inBand = raws.filter { it in WORN_MIN_RAW..WORN_MAX_RAW }.sorted()
-        if (inBand.size < MIN_ANCHOR_SAMPLES) return null
+    /** The device's own worn median over the caller's window, or null with fewer than [LEGACY_MIN_ANCHOR_SAMPLES] in-band samples. */
+    fun legacyAnchorRaw(raws: List<Int>): Double? {
+        val inBand = raws.filter { it in LEGACY_MIN_RAW..LEGACY_MAX_RAW }.sorted()
+        if (inBand.size < LEGACY_MIN_ANCHOR_SAMPLES) return null
         val n = inBand.size
-        return if (n % 2 == 1) inBand[n / 2].toDouble()
-        else (inBand[n / 2 - 1] + inBand[n / 2]) / 2.0
+        return if (n % 2 == 1) inBand[n / 2].toDouble() else (inBand[n / 2 - 1] + inBand[n / 2]) / 2.0
+    }
+
+    fun legacyCelsius(raw: Int, anchorRaw: Double): Double =
+        LEGACY_ANCHOR_CELSIUS + (raw - anchorRaw) * LEGACY_SLOPE_C_PER_RAW
+
+    fun settled(raws: List<Int>): Boolean {
+        if (raws.isEmpty()) return false
+        val floor = raws.sorted()[raws.size / 2] - SETTLE_BAND_RAW
+        return raws.count { it >= floor } >= raws.size * SETTLED_FRACTION
     }
 }
 
 /**
- * Convert a raw `skin_temp_raw` register value to °C, DEVICE-FAMILY-AWARE (#938).
- *
- * The two families bank skin temp on DIFFERENT scales, and applying one family's scale to the other is a
- * real decode bug: the historical `skin_temp_raw` field is a RAW ADC on the WHOOP 4.0 (v24 @72, "degC
- * computed server-side" per the schema) but a CENTIDEGREE register on the 5/MG (v18 @73). A single
- * family-blind `raw/100` sent every 4.0 night ~8 °C low, below the 28 °C worn gate, so skin temp and the
- * illness signal vanished (issue #938, reporter dpguglielmi's 4.0 capture).
- *
- * - [DeviceFamily.WHOOP5]: `raw / 100`. PROVEN on real 5/MG captures (Whoop5HistoricalTests: worn 3057 =
- *   30.6 °C, off-wrist 2247 = 22.5 °C). Unchanged.
- *
- * - [DeviceFamily.WHOOP4]: a single-anchor affine map. The 4.0 firmware (41.17.6.0) banks byte-72 at 1 Hz
- *   ON-WRIST ONLY, so there is ONE solid anchor and NO clean off-wrist room anchor from the strap. The
- *   reporter's doff/don capture gives a steady worn resting value of raw ~826 (worn steady ~830–865; a
- *   no-contact floor ~510–520 at removal, then banking stops). Under `/100` that reads ~8.3 °C — impossible
- *   for a wrist streaming a resting HR (~52 bpm). We anchor the worn value at a defensible nocturnal wrist
- *   skin temperature (33.0 °C ↔ the worn anchor raw) and carry a PROVISIONAL slope until a second
- *   calibration point exists. Because downstream use is a deviation from the user's OWN nightly baseline
- *   (skinTempDevC), the offset is what must be right to clear the absolute 28–42 °C worn gate + 20–42 °C
- *   baseline clamp; a slope error only rescales the deviation and stays directionally correct. All 4.0
- *   values APPROXIMATE.
- *
- *   PER-DEVICE ANCHOR (#938 second capture): [anchorRaw] is the raw that maps to 33.0 °C. It defaults to the
- *   global [Whoop4SkinTemp.ANCHOR_RAW] (826, first reporter's strap) so every existing caller is byte-
- *   identical, but the register OFFSET is per-device — a second real 4.0 strap shows the SAME floor (~509)
- *   and saturation (2047) yet a worn band of ~1100–1600 (nightly mean raw ~1290), which the global 826
- *   anchor maps to 47–72 °C (all samples fail the worn gate). The analytics caller therefore learns
- *   [anchorRaw] from the device's OWN worn median ([Whoop4SkinTemp.deviceAnchorRaw]) so the worn band lands
- *   in range; the constant offset cancels in the deviation-from-own-baseline the app consumes.
- *
- *   TODO(#938): replace the provisional slope with the exact two-point anchor once a second worn point at a
- *   markedly different ambient pins the ADC→°C transfer (including whether it is linear). Until then this is
- *   a defensible worn-range mapping, NOT a claimed-accurate absolute thermometer. Kept in lockstep with the
- *   Swift `skinTempCelsius(raw:family:anchorRaw:)`.
+ * Convert a raw `skin_temp_raw` register value to °C. The families bank it on different scales: hundredths of a
+ * degree on the 5/MG (v18 @73, proven on real captures) and tenths on the WHOOP 4.0 (v24 @76).
  */
-fun skinTempCelsius(
-    raw: Int,
-    family: DeviceFamily,
-    anchorRaw: Double = Whoop4SkinTemp.ANCHOR_RAW,
-): Double = when (family) {
+fun skinTempCelsius(raw: Int, family: DeviceFamily): Double = when (family) {
     DeviceFamily.WHOOP5 -> raw / 100.0
-    DeviceFamily.WHOOP4 ->
-        Whoop4SkinTemp.ANCHOR_CELSIUS +
-            (raw - anchorRaw) * Whoop4SkinTemp.PROVISIONAL_SLOPE_C_PER_RAW
+    DeviceFamily.WHOOP4 -> raw / Whoop4SkinTemp.RAW_PER_DEGREE
 }
 
 /**

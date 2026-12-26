@@ -1,5 +1,6 @@
 package com.noop.metrics
 
+import kotlin.math.roundToInt
 import com.noop.analytics.Baselines
 import com.noop.analytics.HrZones
 import com.noop.analytics.MetricCfg
@@ -74,6 +75,13 @@ data class V10MetricInputs(
     val spo2EstimateOn: Boolean = true,
     /** RS-3c: each night's local bed and wake times by wake day, from the Sleep tab's main-night selector. */
     val bedWakeByDay: Map<String, com.noop.ui.SleepScore.BedWake> = emptyMap(),
+    /** RS-8-04: optional manual base sleep need override in minutes (null/<=0 = automatic 8h+ floor). */
+    val manualSleepNeedMin: Int? = null,
+    /** RS-8-02: primary sleep session HR coverage inputs and optional override flags for Sleep score. */
+    val rhrValidSamplesByDay: Map<String, Double> = emptyMap(),
+    val rhrDurationSecByDay: Map<String, Double> = emptyMap(),
+    val poorHrByDay: Set<String> = emptySet(),
+    val sleepingHrUnavailable: com.noop.ui.SleepScore.RhrStatus? = null,
     /** The R9a corrections in force ([MetricsV2]); empty reproduces v10 exactly. */
     val v2: Set<V2Change> = MetricsV2.active,
 )
@@ -98,27 +106,39 @@ class V10MetricRegistry(private val inputs: V10MetricInputs) : MetricRegistry {
     // Whole-history derivations the Sleep tab computes once per load (latest-anchored, never per browsed day).
     private val sleepTabNeed by lazy { sleepTabNeedMin(ordered) }
     private val debtNeed by lazy { sleepDebtNeedMin(ordered) }
+    // RS-10b: one debt for every surface.
     private val debtByDay by lazy {
         SleepDebt.debtSeries(
-            series = ordered.map { it.day to SleepDebt.creditedSleepMin(it.totalSleepMin, inputs.napSleepMinByDay[it.day] ?: 0.0) },
-            needHours = debtNeed / 60.0,
+            series = ordered.map { it.day to it.totalSleepMin },
+            napMinByDay = inputs.napSleepMinByDay,
             importedDebtMin = inputs.importedDebtMin,
+            manualNeedMin = manualNeed,
         ).toMap()
     }
+    private val manualNeed by lazy { inputs.manualSleepNeedMin.takeIf { v2(V2Change.SLEEP_NEED_OVERRIDE) } }
     private val loads by lazy { ordered.map { TrainingLoadEngine.DailyLoad(it.day, it.strain) } }
 
     private fun v2(change: V2Change) = MetricsV2.isOn(change, inputs.v2)
 
     // R9a V2-1 (S0-3): the one need, per day, and what Hours vs needed and debt measure against with it on.
     private val asleepByDay by lazy { ordered.associate { it.day to it.totalSleepMin } }
-    private fun oneNeedMin(key: String): Double = oneSleepNeedHours(asleepByDay, LocalDate.parse(key), inputs.age) * 60.0
-    private val oneNeedDebtByDay by lazy {
-        val latest = ordered.lastOrNull()?.day ?: return@lazy emptyMap()
-        SleepDebt.debtSeries(
-            series = ordered.map { it.day to SleepDebt.creditedSleepMin(it.totalSleepMin, inputs.napSleepMinByDay[it.day] ?: 0.0) },
-            needHours = oneNeedMin(latest) / 60.0,
-            importedDebtMin = inputs.importedDebtMin,
-        ).toMap()
+    private fun oneNeedMin(key: String): Double =
+        oneSleepNeedHours(
+            asleepByDay,
+            LocalDate.parse(key),
+            inputs.age,
+            manualSleepNeedMin = inputs.manualSleepNeedMin.takeIf { v2(V2Change.SLEEP_NEED_OVERRIDE) },
+        ) * 60.0
+    /**
+     * Tonight's sleep need in minutes for [day] (RS-10b): the base need plus a quarter of the debt, less today's naps.
+     * With [V2Change.SLEEP_NEED_DEBT_PART] off (v10 golden tests), the one need alone.
+     */
+    internal fun totalSleepNeedMin(day: LocalDate): Double {
+        val key = day.toString()
+        if (!v2(V2Change.SLEEP_NEED_DEBT_PART)) return oneNeedMin(key)
+        val debt = ordered.lastOrNull { it.day <= key && debtByDay[it.day] != null }?.let { debtByDay[it.day] } ?: 0.0
+        val base = SleepDebt.baseNeedMin(asleepByDay, key, manualNeed)
+        return SleepDebt.needMin(base, debt, inputs.napSleepMinByDay[key] ?: 0.0)
     }
 
     /**
@@ -136,16 +156,40 @@ class V10MetricRegistry(private val inputs: V10MetricInputs) : MetricRegistry {
             val (that, history) = com.noop.ui.SleepNeedParts.effortInputs(ordered, before)
             com.noop.ui.SleepNeedParts.effortPartMin(that, history) ?: 0
         } else 0
-        val debtIn = if (v2(V2Change.ONE_SLEEP_NEED)) oneNeedDebtByDay else debtByDay
-        val debt = ordered.lastOrNull { it.day < key && debtIn[it.day] != null }?.let { debtIn[it.day] }
+        val debt = ordered.lastOrNull { it.day < key && debtByDay[it.day] != null }?.let { debtByDay[it.day] }
         val payback = if (v2(V2Change.SLEEP_NEED_DEBT_PART)) com.noop.ui.RecommendedBedtime.paybackMin(debt) else 0
-        return com.noop.ui.SleepScore.parts(
+        val needMin = oneNeedMin(before.toString()) + effort + payback
+        val efficiencyPct = row.efficiency?.let { com.noop.ui.efficiencyPercent(it) }
+        val consistency = com.noop.ui.SleepScore.consistency(tonight, prior)
+        if (!v2(V2Change.SLEEP_SCORE_RHR)) {
+            return com.noop.ui.SleepScore.parts(
+                asleepMin = row.totalSleepMin,
+                needMin = needMin,
+                efficiencyPct = efficiencyPct,
+                consistency = consistency,
+            )
+        }
+        val priorRhr = ordered.filter { it.day < key }.map { r ->
+            if (isPoorHr(r.day)) null else r.restingHr?.toDouble()
+        }
+        val rhrBaseline = Baselines.foldHistory(priorRhr, Baselines.restingHRCfg)
+        return com.noop.ui.SleepScore.partsWithRhr(
             asleepMin = row.totalSleepMin,
-            needMin = oneNeedMin(before.toString()) + effort + payback,
-            efficiencyPct = row.efficiency?.let { com.noop.ui.efficiencyPercent(it) },
-            consistency = com.noop.ui.SleepScore.consistency(tonight, prior),
+            needMin = needMin,
+            efficiencyPct = efficiencyPct,
+            consistency = consistency,
+            tonightRhrBpm = row.restingHr,
+            rhrBaseline = rhrBaseline,
+            poorCoverage = isPoorHr(key),
+            unavailableStatus = inputs.sleepingHrUnavailable,
         )
     }
+
+    private fun isPoorHr(dayKey: String): Boolean =
+        dayKey in inputs.poorHrByDay || com.noop.ui.SleepScore.isPoorHrCoverage(
+            inputs.rhrValidSamplesByDay[dayKey],
+            inputs.rhrDurationSecByDay[dayKey],
+        )
 
     override fun value(id: MetricId, day: DayKey): MetricValue = compute(id, day, allowCarry = true)
 
@@ -268,13 +312,16 @@ class V10MetricRegistry(private val inputs: V10MetricInputs) : MetricRegistry {
             MetricId.SLEEP_NEED_STORED -> plain(id, day, RestScorer.defaultSleepNeedHours, unit)
             MetricId.SLEEP_NEED_SLEEP_TAB -> plain(id, day, inputs.importedNeedMin[key] ?: sleepTabNeed, unit)
             MetricId.SLEEP_NEED_DEBT -> plain(id, day, debtNeed, unit)
-            MetricId.SLEEP_NEED -> plain(id, day, oneNeedMin(key) / 60.0, unit)
+            // RS-11 (C13): the Sleep page's Sleep needed, so Insights and the page agree. It is the one need (the upper quartile
+            // of the last 21 nights, floored by age) plus a quarter of the debt (at most an hour), less the day's naps. With the
+            // debt part off it is the one need alone, as before.
+            MetricId.SLEEP_NEED -> plain(id, day, totalSleepNeedMin(LocalDate.parse(key)) / 60.0, unit)
             MetricId.HOURS_VS_NEEDED -> {
                 // R9a-f: with the one need on, an imported WHOOP need no longer wins on its day (owner, 2026-11-14).
                 val need = if (v2(V2Change.ONE_SLEEP_NEED)) oneNeedMin(key) else inputs.importedNeedMin[key] ?: sleepTabNeed
                 plain(id, day, hoursVsNeededPct(row?.totalSleepMin, need), unit)
             }
-            MetricId.SLEEP_DEBT -> plain(id, day, (if (v2(V2Change.ONE_SLEEP_NEED)) oneNeedDebtByDay else debtByDay)[key], unit)
+            MetricId.SLEEP_DEBT -> plain(id, day, (if (v2(V2Change.ONE_SLEEP_NEED)) debtByDay else debtByDay)[key], unit)
             MetricId.SLEEP_SCORE -> plain(
                 id, day, if (v2(V2Change.SLEEP_SCORE)) sleepScoreParts(LocalDate.parse(key))?.score else null, unit,
                 missing = MissingReason.INSUFFICIENT_HISTORY,

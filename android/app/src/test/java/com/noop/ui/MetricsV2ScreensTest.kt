@@ -59,7 +59,8 @@ class MetricsV2ScreensTest {
     fun thePlanNamesTonightsOneNeed() {
         val days = nights()
         val need = planSleepNeedMin(days, today, 40)!!
-        assertEquals(oneSleepNeedHours(days.associate { it.day to it.totalSleepMin }, today, 40) * 60.0, need, 1e-9)
+        val expected = V10MetricRegistry(V10MetricInputs(days = days, today = today, age = 40)).totalSleepNeedMin(today)
+        assertEquals(expected, need, 1e-9)
         assertEquals(8.0 * 60.0, planSleepNeedMin(emptyList(), today, 40)!!, 1e-9)
     }
 

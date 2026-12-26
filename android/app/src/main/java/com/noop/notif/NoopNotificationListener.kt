@@ -1,31 +1,33 @@
 package com.noop.notif
 
 import android.app.Notification
+import android.os.Build
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.noop.NoopApplication
 import com.noop.ui.NotifPrefs
 
 /**
- * Wrist alerts — mirror selected app notifications to a strap buzz.
+ * Wrist alerts & Smart Haptics — mirror selected app, person, and call notifications to a strap buzz.
  *
  * Declaring this service (with BIND_NOTIFICATION_LISTENER_SERVICE in the manifest) is what makes NOOP
- * appear in Android's **Notification Access** list at all (issue #52 — before this, the "Open
- * Notification Access" button opened a list NOOP wasn't in). When the user grants access, Android binds
- * this service and delivers [onNotificationPosted]; we gate on the persisted [NotifPrefs] settings the
- * Notifications screen already writes (master toggle, per-app opt-in, quiet hours, only-when-worn) and
- * buzz the strap with the app's chosen pattern.
+ * appear in Android's **Notification Access** list at all (issue #52). When the user grants access,
+ * Android binds this service and delivers [onNotificationPosted]; we gate on [SmartHapticsDelivery]
+ * in the exact RS-12e delivery order:
+ *   master on -> noise/repeat dedupe -> chosen person or app -> quiet hours -> worn -> importance -> buzz.
  *
- * Everything stays on-device: we never read notification CONTENT — only which package posted, to decide
- * whether to tap the wrist. The buzz uses the same RUN_HAPTICS_PATTERN path as Test buzz, so it works on
- * WHOOP 4.0; on 5/MG the haptic command isn't honoured yet (issue #48).
+ * Privacy contract: we read ONLY package name, channel importance, flags, and in-memory sender label
+ * to match against the user's chosen people list. Message text and notification history are NEVER
+ * read, stored, or logged.
  */
 class NoopNotificationListener : NotificationListenerService() {
 
-    // #1115: notification keys we've already buzzed for a native timer/alarm (CATEGORY_ALARM). onNotification-
-    // Posted fires on every post AND update, and a ringing alarm re-posts repeatedly — so buzz ONCE per key
-    // and forget it on removal, so a re-ring buzzes again but an updating notification can't storm the strap.
+    // #1115: notification keys we've already buzzed for a native timer/alarm (CATEGORY_ALARM).
     private val buzzedAlarmKeys = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    // RS-12e: notification keys we've already buzzed for Smart Haptics / Wrist Alerts so updates
+    // and repeats buzz once; cleared in onNotificationRemoved when the notification is dismissed.
+    private val buzzedNotifKeys = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         val ctx = applicationContext
@@ -34,9 +36,7 @@ class NoopNotificationListener : NotificationListenerService() {
         if (VoipCallClassifier.isKnownVoipPackage(sbn.packageName)) {
             val metadata = VoipCallClassifier.metadataOf(n, isOngoing = sbn.isOngoing)
             if (VoipCallClassifier.isIncomingCallNotification(sbn.packageName, metadata)) {
-                // An incoming VoIP call is handled ONLY by the Calls path — never ALSO as a per-app
-                // alert. Always return: start() is a no-op when Calls is off, but either way a call
-                // notification must not fall through and double-buzz the same app's per-app alert.
+                // An incoming VoIP call is handled ONLY by the Calls path — never ALSO as a per-app alert.
                 CallAlertController.start(ctx, CallAlertSource.VOIP, sbn.key)
                 return
             } else {
@@ -44,61 +44,82 @@ class NoopNotificationListener : NotificationListenerService() {
             }
         }
 
-        // Native Clock timer/alarm → wrist buzz (#1115 follow-up, Android-only — iOS can't observe another
-        // app's notifications). Matched by CATEGORY_ALARM (any clock app, no package list) so it also
-        // catches a RINGING alarm, whose ONGOING notification the per-app path below deliberately skips.
-        // Own opt-in (default OFF), still under the notification master + quiet-hours + only-when-worn.
-        // Only INTERCEPTS when the toggle is on (then returns, so it can't also double-buzz via per-app);
-        // with the toggle off a Clock notification falls through to the per-app path unchanged.
-        // EXCLUDE NOOP's OWN notifications: our SmartAlarmNotifier + SmartAlarmReceiver also set
-        // CATEGORY_ALARM, and this service receives its own app's posts — without this guard the toggle
-        // would buzz for NOOP's OWN smart alarm (a surprise for a "phone Clock" toggle, and a double-buzz
-        // with its firmware-alarm path). NOOP's alarm keeps its own settings; an app-buzz for it is a
-        // separate, deliberate feature, not this.
+        // Native Clock timer/alarm -> wrist buzz (#1115 follow-up).
         if (n.category == Notification.CATEGORY_ALARM &&
             sbn.packageName != ctx.packageName &&
             NotifPrefs.getBool(ctx, NotifPrefs.MASTER, false) &&
             NotifPrefs.getBool(ctx, NotifPrefs.ALARM_TIMER, false)) {
             val ble = (application as? NoopApplication)?.ble
-            // Buzz at most ONCE per notification key. `add()` is the LAST term, so a key is recorded only
-            // when we actually buzz (deliverable) — a re-posting/updating notification can't storm, and a
-            // genuine re-ring gets a fresh key (cleared in onNotificationRemoved) so it buzzes again.
             if (ble != null && !NotifPrefs.inQuietHours(ctx) &&
                 (!NotifPrefs.getBool(ctx, NotifPrefs.WORN, true) || ble.state.value.worn) &&
                 buzzedAlarmKeys.add(sbn.key)) {
-                ble.buzz(3)   // a strong triple cue; send() no-ops if the strap isn't connected
+                ble.buzz(3)
             }
             return
         }
 
-        // Master gate + per-app opt-in (both default off — nothing buzzes until the user turns it on).
-        // The "all other apps" catch-all (#168) lets anything outside the curated catalog through, since
-        // Android package-visibility limits mean we can't list every installed app for per-app opt-in.
-        if (!NotifPrefs.getBool(ctx, NotifPrefs.MASTER, false)) return
-        if (!NotifPrefs.appEnabled(ctx, sbn.packageName) &&
-            !NotifPrefs.getBool(ctx, NotifPrefs.ALL_OTHER, false)) return
-
-        // Skip noise: ongoing/foreground-service notifications and group summaries aren't user-facing alerts.
-        if (sbn.isOngoing) return
-        if ((n.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
-        if ((n.flags and Notification.FLAG_FOREGROUND_SERVICE) != 0) return
-
-        if (NotifPrefs.inQuietHours(ctx)) return
+        // Never mirror NOOP's own notifications back to the strap.
+        if (sbn.packageName == ctx.packageName) return
 
         val ble = (application as? NoopApplication)?.ble ?: return
-        // Only-when-worn (default on): don't buzz an empty strap on the desk.
-        if (NotifPrefs.getBool(ctx, NotifPrefs.WORN, true) && !ble.state.value.worn) return
 
-        // Buzz with the app's chosen pattern. send() is a safe no-op if the strap isn't connected.
-        ble.buzz(NotifPrefs.appLoops(ctx, sbn.packageName))
+        val channelImportance = resolveChannelImportance(sbn.key)
+        val incoming = SmartHapticsDelivery.extractMetadata(
+            key = sbn.key,
+            packageName = sbn.packageName,
+            notification = n,
+            isOngoing = sbn.isOngoing,
+            channelImportance = channelImportance,
+        )
+
+        val smartMaster = SmartHapticsPrefs.masterEnabled(ctx)
+        val wristMaster = NotifPrefs.getBool(ctx, NotifPrefs.MASTER, false)
+        val enabledApps = buildMap<String, Int> {
+            if (NotifPrefs.appEnabled(ctx, sbn.packageName)) {
+                val taps = if (smartMaster) {
+                    val spec = SmartHapticsPrefs.APP_CATALOG.firstOrNull { it.packageName == sbn.packageName }
+                    SmartHapticsPrefs.appTaps(ctx, sbn.packageName, spec?.defaultTaps ?: NotifPrefs.appLoops(ctx, sbn.packageName))
+                } else {
+                    NotifPrefs.appLoops(ctx, sbn.packageName)
+                }
+                put(sbn.packageName, taps)
+            }
+        }
+
+        val config = SmartHapticsDelivery.Config(
+            smartHapticsMaster = smartMaster,
+            wristAlertsMaster = wristMaster,
+            messagesEnabled = SmartHapticsPrefs.messagesEnabled(ctx),
+            messagesTaps = SmartHapticsPrefs.messagesTaps(ctx),
+            people = SmartHapticsPrefs.people(ctx),
+            enabledApps = enabledApps,
+            allOtherApps = NotifPrefs.getBool(ctx, NotifPrefs.ALL_OTHER, false),
+            importantOnly = SmartHapticsPrefs.importantOnly(ctx),
+            inQuietHours = NotifPrefs.inQuietHours(ctx),
+            onlyWhenWorn = NotifPrefs.getBool(ctx, NotifPrefs.WORN, true),
+            strapWorn = ble.state.value.worn,
+        )
+
+        val decision = SmartHapticsDelivery.evaluate(incoming, config, buzzedNotifKeys)
+        if (decision.shouldBuzz) {
+            ble.buzz(decision.taps)
+        }
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
         if (VoipCallClassifier.isKnownVoipPackage(sbn.packageName)) {
             CallAlertController.stop(CallAlertSource.VOIP, sbn.key)
         }
-        // #1115: the alarm/timer is dismissed → forget its key so a genuinely new alarm with a re-used key
-        // (some clock apps reuse ids) buzzes again. Cheap no-op for any non-alarm key.
         buzzedAlarmKeys.remove(sbn.key)
+        buzzedNotifKeys.remove(sbn.key)
+    }
+
+    private fun resolveChannelImportance(key: String): Int? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null
+        return runCatching {
+            val rankingMap = currentRanking ?: return null
+            val ranking = Ranking()
+            if (rankingMap.getRanking(key, ranking)) ranking.importance else null
+        }.getOrNull()
     }
 }

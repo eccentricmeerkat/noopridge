@@ -559,9 +559,8 @@ class AiCoach(
 
     /** `yyyy-MM-dd` in the wearer's own zone, matching Swift's `dateString` for the same line. */
     private fun workoutDay(startTs: Long): String =
-        java.time.LocalDate.ofInstant(
-            java.time.Instant.ofEpochSecond(startTs), java.time.ZoneId.systemDefault(),
-        ).toString()
+        // RS-5e / FBF-02: not `LocalDate.ofInstant`, which is API 34+ (minSdk is 26).
+        java.time.Instant.ofEpochSecond(startTs).atZone(java.time.ZoneId.systemDefault()).toLocalDate().toString()
 
     /**
      * SUMMARY-ONLY on-device signals context (v5): the user's strongest associations (from the same

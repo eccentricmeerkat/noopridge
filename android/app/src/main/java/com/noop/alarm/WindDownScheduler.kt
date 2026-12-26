@@ -16,7 +16,7 @@ import java.util.Calendar
 /**
  * The wind-down nudge (#207) — a gentle, NON-safety-critical evening local notification.
  *
- * Deliberately INEXACT: a missed wind-down nudge costs nothing, so we use a daily repeating inexact
+ * Deliberately INEXACT: a missed wind-down nudge costs nothing, so we use a one-shot windowed
  * alarm (no exact-alarm permission needed) rather than the privileged primitive the wake alarm uses.
  * The nudge minute is derived from the user's earliest wake time via [WindDownStore.nudgeMinuteOfDay].
  *
@@ -27,6 +27,9 @@ object WindDownScheduler {
 
     private const val REQUEST_CODE = 7311
     const val ACTION_NUDGE = "com.noop.alarm.action.WIND_DOWN_NUDGE"
+    const val ACTION_REMIND_LATER = "com.noop.alarm.action.WIND_DOWN_REMIND_LATER"
+    const val SNOOZE_MINUTES = 15
+    private const val WINDOW_MILLIS = 10 * 60_000L
     const val CHANNEL_ID = "noop_wind_down"
     private const val NOTIF_ID = 4311
 
@@ -47,15 +50,9 @@ object WindDownScheduler {
         // running after a switch back to daily, or a stale daily one firing beside the seven.
         cancel(context)
 
-        if (perDayWake.isEmpty()) {
-            val first = nextOccurrence(store.nudgeMinuteOfDay(wakeMinutes))
-            // Inexact, repeating, NOT wakeup — a wind-down reminder doesn't need to punch through Doze.
-            am.setInexactRepeating(
-                AlarmManager.RTC,
-                first.timeInMillis,
-                AlarmManager.INTERVAL_DAY,
-                nudgePendingIntent(context),
-            )
+        if (perDayWake.isEmpty() || store.planIgnoresWeekdays) {
+            val first = nextOccurrence(store.nudgeMinuteOfDay(store.planWake(wakeMinutes)))
+            arm(am, first.timeInMillis, nudgePendingIntent(context))
             return
         }
 
@@ -67,19 +64,21 @@ object WindDownScheduler {
         // A weekly repeat is a daily interval times seven; each day carries its own request code so the
         // seven PendingIntents are distinct rather than overwriting one another.
         for (weekday in 1..7) {
-            val wake = perDayWake[weekday] ?: wakeMinutes
+            val wake = store.planWake(perDayWake[weekday] ?: wakeMinutes)
             // The nudge is pinned to the day it FIRES on, which is not always the day you wake on: an
             // early wake pushes it back over midnight. See [WindDownStore.nudgeDayShift].
             val nudgeWeekday = shiftWeekday(weekday, store.nudgeDayShift(wake))
             val first = nextWeeklyOccurrence(store.nudgeMinuteOfDay(wake), nudgeWeekday)
-            am.setInexactRepeating(
-                AlarmManager.RTC,
-                first.timeInMillis,
-                AlarmManager.INTERVAL_DAY * 7,
-                nudgePendingIntent(context, weekday),
-            )
+            arm(am, first.timeInMillis, nudgePendingIntent(context, weekday))
         }
     }
+
+    /**
+     * One shot inside a short window; [WindDownReceiver] arms the next one after it fires. A repeating inexact
+     * alarm may be held for most of a day, which is no use for a reminder tied to bedtime. No permission needed.
+     */
+    private fun arm(am: AlarmManager, atMillis: Long, intent: PendingIntent) =
+        am.setWindow(AlarmManager.RTC_WAKEUP, atMillis, WINDOW_MILLIS, intent)
 
     /** Cancel every shape the nudge can be scheduled in — the single daily one AND all seven weekday
      *  pins. Unconditional on purpose: the caller does not always know which shape is live, and a
@@ -87,6 +86,7 @@ object WindDownScheduler {
     fun cancel(context: Context) {
         val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         am.cancel(nudgePendingIntent(context))
+        am.cancel(snoozePendingIntent(context))
         for (weekday in 1..7) am.cancel(nudgePendingIntent(context, weekday))
     }
 
@@ -100,8 +100,16 @@ object WindDownScheduler {
             )
             val n = NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_stat_heart)
-                .setContentTitle("Time to wind down")
-                .setContentText("A calm hour now helps you hit your wake time well-rested.")
+                .setContentTitle(context.getString(R.string.wind_down_title))
+                .setContentText(bedtimeText(context))
+                .addAction(
+                    R.drawable.ic_stat_heart, context.getString(R.string.wind_down_remind_me, SNOOZE_MINUTES),
+                    PendingIntent.getBroadcast(
+                        context, REQUEST_CODE + 8,
+                        Intent(context, WindDownReceiver::class.java).setAction(ACTION_REMIND_LATER),
+                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                    ),
+                )
                 .setContentIntent(open)
                 .setCategory(NotificationCompat.CATEGORY_REMINDER)
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
@@ -112,6 +120,31 @@ object WindDownScheduler {
                 .notify(NOTIF_ID, n)
         }
     }
+
+    private fun bedtimeText(context: Context): String {
+        val bed = WindDownStore.from(context).planBedMinute
+            ?: return context.getString(R.string.wind_down_body_generic)
+        val time = android.text.format.DateFormat.getTimeFormat(context).format(
+            Calendar.getInstance().apply {
+                set(Calendar.HOUR_OF_DAY, bed / 60)
+                set(Calendar.MINUTE, bed % 60)
+            }.time,
+        )
+        return context.getString(R.string.tonight_plan_lights_down, time)
+    }
+
+    /** "Remind me": clear the notification and raise it again once, [SNOOZE_MINUTES] from now. */
+    fun remindLater(context: Context) {
+        (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(NOTIF_ID)
+        (context.getSystemService(Context.ALARM_SERVICE) as AlarmManager).set(
+            AlarmManager.RTC, System.currentTimeMillis() + SNOOZE_MINUTES * 60_000L, snoozePendingIntent(context),
+        )
+    }
+
+    private fun snoozePendingIntent(context: Context): PendingIntent = PendingIntent.getBroadcast(
+        context, REQUEST_CODE + 9, Intent(context, WindDownReceiver::class.java).setAction(ACTION_NUDGE),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
 
     /** [weekday] null = the single daily nudge; 1..7 = that weekday's own pin, on its own request code
      *  so the seven do not collide with each other or with the daily one. */
@@ -189,7 +222,17 @@ object WindDownScheduler {
  *  safe. Not exported. */
 class WindDownReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
-        if (intent?.action != WindDownScheduler.ACTION_NUDGE) return
-        WindDownScheduler.fireNotification(context)
+        when (intent?.action) {
+            WindDownScheduler.ACTION_NUDGE -> {
+                // Arm the next one first: the alarm that just fired does not repeat by itself.
+                val store = WindDownStore.from(context)
+                if (store.enabled) {
+                    val alarm = SmartAlarmStore.from(context)
+                    WindDownScheduler.schedule(context, store, alarm.targetMinutes, alarm.targetOverrides)
+                }
+                WindDownScheduler.fireNotification(context)
+            }
+            WindDownScheduler.ACTION_REMIND_LATER -> WindDownScheduler.remindLater(context)
+        }
     }
 }

@@ -30,6 +30,8 @@ internal object SleepSessionUpsertPolicy {
             startTsAdjusted = if (existing.userEdited) existing.startTsAdjusted else candidate.startTsAdjusted,
             motionJSON = existing.motionJSON,
             sleepStateJSON = existing.sleepStateJSON,
+            // Preserve the night's original recorded zoneId; backfill only when existing lacks one.
+            zoneId = existing.zoneId ?: candidate.zoneId,
         )
     }
 

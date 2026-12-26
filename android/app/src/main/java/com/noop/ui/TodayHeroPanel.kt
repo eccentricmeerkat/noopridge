@@ -1,5 +1,7 @@
 package com.noop.ui
 
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.runtime.mutableFloatStateOf
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -25,9 +27,8 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.findRootCoordinates
-import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -98,19 +99,22 @@ internal fun RidgeHeroPanel(
         targetValue = if (blurBackdrop && blurred != null) 1f else 0f,
         animationSpec = tween(180),
     )
-    val placed = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    // State, so the panel redraws whenever it moves. The photo stops moving once it has left the screen; drawn only on
+    // the photo's own scroll, the copy could keep the offset of an earlier position and miss the panel altogether.
+    var at by remember { mutableStateOf(Offset.Zero) }
+    var rootWidth by remember { mutableFloatStateOf(0f) }
     Box(
         modifier = modifier
             .clip(shape)
-            .onPlaced { placed[0] = it }
+            .onGloballyPositioned {
+                at = it.positionInRoot()
+                rootWidth = it.findRootCoordinates().size.width.toFloat()
+            }
             .drawBehind {
-                val coords = placed[0]
-                if (blurred != null && ready > 0f && coords != null && coords.isAttached) {
+                if (blurred != null && ready > 0f && rootWidth > 0f) {
                     // Reading the backdrop's scroll here redraws the copy on every scroll frame, lined up with the photo.
                     val progress = backdropExitProgress(scrollPx(), exitPx())
-                    val rootWidth = coords.findRootCoordinates().size.width.toFloat()
                     val photoHeight = rootWidth * (PHOTO_H / PHOTO_W)
-                    val at = coords.positionInRoot()
                     translate(left = -at.x, top = -photoHeight * progress - at.y) {
                         drawImage(
                             blurred, dstSize = IntSize(rootWidth.roundToInt(), photoHeight.roundToInt()),
@@ -166,6 +170,36 @@ internal object RidgeHeroBlur {
             val out = withContext(Dispatchers.Default) {
                 val opts = BitmapFactory.Options().apply { inSampleSize = BLUR_SAMPLE }
                 val small = BitmapFactory.decodeResource(context.resources, slot.drawable, opts) ?: return@withContext null
+                val px = IntArray(small.width * small.height)
+                small.getPixels(px, 0, small.width, 0, 0, small.width, small.height)
+                val blurred = gaussianBlurRgb(px, small.width, small.height, sigma)
+                Bitmap.createBitmap(blurred, small.width, small.height, Bitmap.Config.ARGB_8888).asImageBitmap()
+            } ?: return
+            key = k
+            bitmap = out
+        }
+    }
+}
+
+/**
+ * One blurred copy of a full-width page photo per process and screen size, made like the Today hero's
+ * ([RidgeHeroBlur]): decoded at 1/8 scale off the main thread, then blurred by [blurSigmaPx] at screen scale.
+ */
+internal class BlurredPagePhoto(private val drawable: Int, private val photoWidth: Float) {
+    private val lock = Mutex()
+    var bitmap by mutableStateOf<ImageBitmap?>(null)
+        private set
+    private var key: Pair<Int, Int>? = null
+
+    suspend fun prewarm(context: Context, screenWidthPx: Int, blurSigmaPx: Float) {
+        if (screenWidthPx <= 0) return
+        val sigma = blurSigmaPx / (BLUR_SAMPLE * (screenWidthPx / photoWidth))
+        val k = screenWidthPx to (sigma * 10f).roundToInt()
+        lock.withLock {
+            if (key == k && bitmap != null) return
+            val out = withContext(Dispatchers.Default) {
+                val opts = BitmapFactory.Options().apply { inSampleSize = BLUR_SAMPLE }
+                val small = BitmapFactory.decodeResource(context.resources, drawable, opts) ?: return@withContext null
                 val px = IntArray(small.width * small.height)
                 small.getPixels(px, 0, small.width, 0, 0, small.width, small.height)
                 val blurred = gaussianBlurRgb(px, small.width, small.height, sigma)

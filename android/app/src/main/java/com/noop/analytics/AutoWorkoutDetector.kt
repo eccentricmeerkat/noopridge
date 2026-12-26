@@ -226,7 +226,7 @@ object AutoWorkoutDetector {
     const val cardStayReserveFraction: Double = 0.25
 
     /** Consecutive minutes at or above the start gate before a session can begin. */
-    const val cardStartMinutes: Int = 5
+    const val cardStartMinutes: Int = 10
 
     /** The whole session must last at least this many minutes before it is offered. */
     const val cardMinSessionMinutes: Int = 10

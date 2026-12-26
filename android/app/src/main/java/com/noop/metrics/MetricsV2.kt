@@ -29,13 +29,18 @@ enum class V2Change(val decision: String, val summary: String) {
     BODY_AGE_PACE("RS-1-3 · D2", "Baseline: Pace of aging and Trend View (the Healthspan white paper's 30-day vs 6-month projection on NOOP's body-age engine)"),
     READINESS_SCORE("RS-3b · owner, 26 Nov 2026", "Readiness (Charge^0.8 × Rest^0.2, less up to half for Effort) replaces Synthesis; Charge is a number with no category"),
     SLEEP_SCORE("RS-3c · owner, 26 Nov 2026", "Sleep score: 50% hours vs the night's need, 25% bed and wake consistency, 25% efficiency; feeds nothing else"),
+    SLEEP_NEED_OVERRIDE("RS-8-04 · owner approved", "Editable Sleep need setting (manual base sleep need override in Profile)"),
+    FOOD_MACRO_RANGES("RS-11g · C8.5", "Food: carbs, fat and protein targets split the energy you burn 55 / 28 / 17% (the Google reference), not 50 / 25 / 25"),
+    SLEEP_SCORE_RHR("RS-8-02 · owner approved", "Sleep score adds sleeping heart rate (45% hours, 20% consistency, 20% efficiency, 15% sleeping HR vs >=14-night baseline; low HR never penalised; historical recompute)"),
+    CHARGE_FORECAST_V2("RS-14 #1 · owner approved", "Tomorrow's Charge: 14-calendar-day window respecting baseline reset, AR(1) anchor, personal Sleep need, 14d typical sleep, and before-18:00 positive Effort cap"),
     ;
 
     /** A change that only makes sense with another on: both read the one need. */
     val requires: V2Change?
         get() = when (this) {
-            PLAN_SLEEP_HALF -> ONE_SLEEP_NEED
+            PLAN_SLEEP_HALF, SLEEP_NEED_OVERRIDE -> ONE_SLEEP_NEED
             NAP_PLAN_TARGET -> PLAN_SLEEP_HALF
+            SLEEP_SCORE_RHR -> SLEEP_SCORE
             else -> null
         }
 }
@@ -66,6 +71,14 @@ object MetricsV2 {
         V2Change.READINESS_SCORE,
         // RS-3c: the sleep score, option A (26 Nov 2026). Remove to hide it.
         V2Change.SLEEP_SCORE,
+        // RS-8-04: editable manual base sleep need override in Profile.
+        V2Change.SLEEP_NEED_OVERRIDE,
+        // RS-8-02: sleeping heart rate component in Sleep score (Option A: 45/20/20/15, >=14-night baseline).
+        V2Change.SLEEP_SCORE_RHR,
+        // RS-11g (C8.5): Food macros as reference bands. Remove to bring back the single 50/25/25 split.
+        V2Change.FOOD_MACRO_RANGES,
+        // RS-14 #1: Tomorrow's Charge forecast V2 (AR(1) anchor, 14-calendar-day window + reset, personal Sleep need, daytime Effort cap).
+        V2Change.CHARGE_FORECAST_V2,
     )
 
     @Volatile

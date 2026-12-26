@@ -1,5 +1,7 @@
 package com.noop.ui
 
+import com.noop.analytics.SleepDebtCharge
+import androidx.compose.runtime.produceState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -318,7 +320,8 @@ private fun RidgeTryToday(days: List<DailyMetric>, day: DailyMetric?, onOpenCoac
     val recovery = day?.recovery
     val ceiling = planEffortCeiling(recovery, UnitPrefs.effortScale(context)) ?: return
     val need = if (MetricsV2.on(V2Change.PLAN_SLEEP_HALF)) {
-        remember(days) { planSleepNeedMin(days, logicalDayNow(), ProfileStore.from(context).knownAge) }
+        val naps = rememberNapMinutesByDay(days)
+        remember(days, naps) { planSleepNeedMin(days, logicalDayNow(), ProfileStore.from(context).knownAge, napMinByDay = naps) }
     } else null
     val nights = remember(days) {
         val ordered = days.sortedBy { it.day }
@@ -422,6 +425,20 @@ private fun RidgeBreakdownLink(title: String, subtitle: String, onClick: () -> U
 // ScoreConfidence.forCharge: they are read, not recomputed. Hidden entirely when the day can't score
 // (cold-start / no drivers). Byte-aligned with the iOS "What shaped it" section. No em-dashes.
 
+internal suspend fun loadSleepCharge(context: android.content.Context, day: String): SleepDebtCharge.Parts? {
+    val app = context.applicationContext as? com.noop.NoopApplication ?: return null
+    val repo = com.noop.data.WhoopRepository.from(app)
+    val strap = app.sourceCoordinator.activeDeviceId.value ?: app.activeDeviceId
+    suspend fun at(key: String) = runCatching {
+        repo.metricSeriesComputedUnion(strap, key, day, day).firstOrNull()?.value
+    }.getOrNull()
+    return SleepDebtCharge.Parts(
+        sleepPct = at(SleepDebtCharge.KEY_PCT) ?: return null,
+        debtMin = at(SleepDebtCharge.KEY_DEBT_MIN) ?: return null,
+        hrvGuard = at(SleepDebtCharge.KEY_HRV_GUARD)?.toInt() ?: 0,
+    )
+}
+
 @Composable
 internal fun RecoveryDriversSection(
     days: List<DailyMetric>,
@@ -435,7 +452,13 @@ internal fun RecoveryDriversSection(
     // Read the row the Charge ring itself reads: today's own when scored, else the carried last-scored
     // day (#543) so the breakdown matches the carried ring instead of vanishing at the rollover.
     val readDay = carriedDay ?: displayDay
-    val drivers = remember(days, readDay, hrvEpoch) { recoveryChargeDrivers(days, readDay, hrvEpoch) }
+    // RS-10b: the sleep figures the stored Charge was scored with; none on days scored before, or imported.
+    val sleepCharge by produceState<SleepDebtCharge.Parts?>(null, days, readDay?.day) {
+        value = readDay?.day?.let { loadSleepCharge(context, it) }
+    }
+    val drivers = remember(days, readDay, hrvEpoch, sleepCharge) {
+        recoveryChargeDrivers(days, readDay, hrvEpoch, sleepCharge)
+    }
     if (drivers.isEmpty()) return
 
     val tier = remember(days, readDay, hrvEpoch) { chargeConfidenceTier(days, readDay, hrvEpoch) }
@@ -502,7 +525,12 @@ private fun driverText(driver: ChargeDriver): DriverText {
     val valueText = when (driver.unit) {
         ChargeDriverUnit.MILLISECONDS -> uiString(R.string.today_driver_value_ms, driver.value.roundToInt())
         ChargeDriverUnit.BEATS_PER_MINUTE -> uiString(R.string.today_driver_value_bpm, driver.value.roundToInt())
-        ChargeDriverUnit.PERCENT -> uiString(R.string.today_driver_value_percent, driver.value.roundToInt())
+        ChargeDriverUnit.PERCENT -> if (driver.debtMin >= 1.0) {
+            val debt = driver.debtMin.roundToInt()
+            val time = if (debt >= 60) uiString(R.string.today_driver_debt_hm, debt / 60, debt % 60)
+            else uiString(R.string.today_driver_debt_m, debt)
+            uiString(R.string.today_driver_sleep_debt, driver.value.roundToInt(), time)
+        } else uiString(R.string.today_driver_value_percent, driver.value.roundToInt())
         ChargeDriverUnit.BREATHS_PER_MINUTE -> uiString(
             R.string.today_driver_value_br_min, String.format(Locale.getDefault(), "%.1f", driver.value),
         )

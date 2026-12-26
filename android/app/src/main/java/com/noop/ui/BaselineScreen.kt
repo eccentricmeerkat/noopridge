@@ -49,6 +49,7 @@ import com.noop.ui.ridge.chart.RidgePlot
 import com.noop.ui.ridge.chart.ScrubTip
 import com.noop.ui.ridge.chart.axisLabelSlots
 import com.noop.ui.ridge.chart.ridgeBand
+import com.noop.ui.ridge.chart.ridgeRollingBand
 import com.noop.ui.ridge.chart.ridgeDots
 import com.noop.ui.ridge.chart.ridgeEndRing
 import com.noop.ui.ridge.chart.ridgeLine
@@ -67,7 +68,12 @@ import kotlin.math.roundToInt
 // [buildBaseline], which reads the registry over the same inputs the debug metric inspector loads.
 
 @Composable
-fun BaselineScreen(vm: AppViewModel, onOpenSettings: () -> Unit) {
+fun BaselineScreen(
+    vm: AppViewModel,
+    onOpenSettings: () -> Unit,
+    onOpenScoringGuide: () -> Unit = {},
+    openTrendInitially: Boolean = false,
+) {
     val context = LocalContext.current
     var inputs by remember { mutableStateOf<V10MetricInputs?>(null) }
     LaunchedEffect(Unit) {
@@ -118,7 +124,7 @@ fun BaselineScreen(vm: AppViewModel, onOpenSettings: () -> Unit) {
             }.getOrNull()
         }
     }
-    var showTrend by rememberSaveable { mutableStateOf(false) }
+    var showTrend by rememberSaveable { mutableStateOf(openTrendInitially) }
     val showDayCycleBackground = remember { NoopPrefs.showDayCycleBackground(context) }
     val skyBehindCards = remember { NoopPrefs.skyBehindCards(context) }
 
@@ -144,7 +150,15 @@ fun BaselineScreen(vm: AppViewModel, onOpenSettings: () -> Unit) {
         item { LongRunHeartCard(m) }
         item { HrrCard(buildHrr(hrrSessions, m.vo2.days), m.range) }
         // R9c: the drivers explain body age, so with no age entered (body age asks for one) they are not shown.
-        if (chronoAge != null) item { DriversCard(drivers.orEmpty()) }
+        if (chronoAge != null) item {
+            DriversCard(
+                drivers = drivers.orEmpty(),
+                onOpenVitalityGuide = {
+                    ScoringGuideLink.pending = GuideScore.VITALITY
+                    onOpenScoringGuide()
+                },
+            )
+        }
     }
     trend?.takeIf { showTrend }?.let { t -> TrendViewSheet(t) { showTrend = false } }
 }
@@ -227,7 +241,7 @@ private fun HrrCard(t: HrrTrend, range: BaselineRange) {
 // MARK: - Drivers (R5-3)
 
 @Composable
-private fun driverLabel(key: String): String = stringResource(
+internal fun driverLabel(key: String): String = stringResource(
     when (key) {
         "rhr" -> R.string.baseline_driver_rhr
         "vo2max" -> R.string.baseline_driver_vo2
@@ -239,7 +253,7 @@ private fun driverLabel(key: String): String = stringResource(
 )
 
 @Composable
-private fun DriversCard(drivers: List<Driver>) {
+private fun DriversCard(drivers: List<Driver>, onOpenVitalityGuide: () -> Unit = {}) {
     TrendCard(
         eyebrow = stringResource(R.string.baseline_drivers_eyebrow),
         title = stringResource(R.string.baseline_drivers_title),
@@ -300,6 +314,14 @@ private fun DriversCard(drivers: List<Driver>) {
         Text(stringResource(R.string.baseline_how_title), style = TRN_SUB.copy(fontWeight = FontWeight.SemiBold), color = Ridge.ink)
         Text(stringResource(R.string.baseline_how_body), style = TRN_LEGEND, color = Ridge.inkMuted)
         Text(stringResource(R.string.l10n_health_screen_a_wellness_estimate_from_your_habits_d00f36de), style = TRN_LEGEND, color = Ridge.inkSubtle)
+        Text(
+            stringResource(R.string.vital_ridge_vitality_how),
+            style = TRN_LEGEND.copy(fontWeight = FontWeight.SemiBold, textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline),
+            color = Ridge.brand,
+            modifier = Modifier
+                .clickable(onClick = onOpenVitalityGuide)
+                .padding(vertical = 8.dp),
+        )
     }
 }
 
@@ -354,15 +376,7 @@ private fun BodyAgeCard(b: BodyAge?, chronoAge: Int?, onOpenSettings: () -> Unit
         val next = nextBodyAgeUpdate(LocalDate.now())
         stringResource(R.string.baseline_body_next, next.dayOfWeek.getDisplayName(java.time.format.TextStyle.FULL, Locale.getDefault()))
     }
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .ridgeGlass(radius = Ridge.radiusLg)
-            .clip(RoundedCornerShape(Ridge.radiusLg))
-            // The board's card sits darker than plain glass, which is what lets the contours' mint read.
-            .background(Ridge.bg000.copy(alpha = 0.45f)),
-    ) {
-        BodyAgeCardRidges(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(120.dp))
+    BodyAgeBackdropCard {
         Column(
             // 18 dp matches TrendCard's inner padding, so this card's eyebrow lines up with the others.
             Modifier.fillMaxWidth().padding(18.dp),
@@ -593,7 +607,8 @@ private fun LongRunPlot(m: BaselineModel, s: LongRunSeries, color: Color, label:
                 ScrubTip(if (v == null) notTracked else unitFmt.format(whole(v)), dayLabel(m.slots[i]))
             },
         ) { g ->
-            s.band?.let { ridgeBand(g, it.start, it.endInclusive, color.copy(alpha = 0.08f)) }
+            if (s.bands.isNotEmpty()) ridgeRollingBand(g, s.bands, color.copy(alpha = 0.12f))
+            else s.band?.let { ridgeBand(g, it.start, it.endInclusive, color.copy(alpha = 0.08f)) }
             ridgeDots(g, s.nightly, color, radius = 2.dp, alpha = { _, _ -> 0.3f })
             ridgeLine(g, s.mean30, color, width = 2.5.dp)
             if (last >= 0) ridgeEndRing(g, last, s.mean30[last]!!, color)

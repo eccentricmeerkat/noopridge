@@ -50,6 +50,27 @@ object HydrationStore {
      */
     const val KEY_IMPORTED: String = "hydrationImported"
 
+    /**
+     * RS-12a: when each drink was logged, for the water burn-up. One metric-series row per change to the hand-logged total,
+     * keyed by its epoch milliseconds (negative for a removal), beside the day total and never read as one.
+     */
+    const val LOG_SOURCE_ID: String = "hydrationLog"
+
+    private suspend fun appendLog(repo: WhoopRepository, deltaMl: Double, ts: Long) {
+        if (deltaMl == 0.0) return
+        val day = dayKey(ts)
+        val used = repo.metricSeriesForDay(LOG_SOURCE_ID, day).mapTo(HashSet()) { it.key }
+        // Two taps in the same second would share a key and overwrite each other.
+        val key = generateSequence(ts * 1000L) { it + 1 }.map { it.toString() }.first { it !in used }
+        repo.upsertMetricSeries(listOf(MetricSeriesRow(LOG_SOURCE_ID, day, key, deltaMl)))
+    }
+
+    /** The day's logged drinks as (unix seconds, ml), oldest first. Empty for days before RS-12a. */
+    suspend fun intakeLog(repo: WhoopRepository, day: String): List<Pair<Long, Double>> =
+        repo.metricSeriesForDay(LOG_SOURCE_ID, day)
+            .mapNotNull { r -> r.key.toLongOrNull()?.let { it / 1000L to r.value } }
+            .sortedBy { it.first }
+
     /** Seconds EAST of UTC for the device's current zone — the offset [AnalyticsEngine.dayString] needs
      *  to bucket a timestamp on the LOCAL calendar day (matches the dashboard's local "today" read). */
     private fun localOffsetSec(atMillis: Long = System.currentTimeMillis()): Long =
@@ -75,6 +96,7 @@ object HydrationStore {
         val current = manualTotal(repo, ts)
         val next = current + amountMl
         repo.upsertMetricSeries(listOf(MetricSeriesRow(SOURCE_ID, day, KEY, next)))
+        appendLog(repo, amountMl.toDouble(), ts)
         mutationSeq.value += 1   // #989: tell Today's card directly (see mutationSeq)
         return next + importedTotal(repo, ts)
     }
@@ -105,7 +127,9 @@ object HydrationStore {
         val next = clampedTotal(totalMl)
         // Sets the HAND-LOGGED row only (#949). Imported water is not the user's to correct from here —
         // it belongs to the app that logged it, and an import would overwrite the edit on the next run.
+        val before = manualTotal(repo, ts)
         repo.upsertMetricSeries(listOf(MetricSeriesRow(SOURCE_ID, day, KEY, next)))
+        appendLog(repo, next - before, ts)
         mutationSeq.value += 1   // #989: edits/deletes route through here too
         return next + importedTotal(repo, ts)
     }

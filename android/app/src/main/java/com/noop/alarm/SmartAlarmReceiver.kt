@@ -45,6 +45,18 @@ class SmartAlarmReceiver : BroadcastReceiver() {
         // resurrect itself.
         runCatching { if (store.enabled) SmartAlarmScheduler.arm(context, store, afterFire = true) }
 
+        // If the companion strap-buzz option is enabled and the strap is currently connected, trigger
+        // the strap buzz immediately when the wake alarm fires (covers early light-sleep advances and
+        // 5/MG straps whose standalone firmware RTC alarm is still unconfirmed).
+        runCatching {
+            if (com.noop.ui.NoopPrefs.buzzWhoop4WithAlarm(context)) {
+                val ble = (context.applicationContext as? com.noop.NoopApplication)?.ble
+                if (ble != null && ble.state.value.connected) {
+                    ble.buzzStrapOnce()
+                }
+            }
+        }
+
         ensureChannel(context)
         // Defensive: a notify() throw (OEM quirk / revoked POST_NOTIFICATIONS) must not crash the
         // broadcast. The system alarm sound below is the fallback-of-the-fallback audible cue.

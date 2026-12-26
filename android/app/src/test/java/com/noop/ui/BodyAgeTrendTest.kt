@@ -98,4 +98,19 @@ class BodyAgeTrendTest {
         assertTrue(pts.zipWithNext().all { (a, b) -> b.day.isAfter(a.day) && b.calendarAge > a.calendarAge })
         assertEquals(pts, BodyAgeTrendModel.build(history(65), today, age, { 40.0 + (it.toEpochDay() - today.toEpochDay()) / 365.2425 }, null, null, stored).weekly)
     }
+
+    @Test fun trendComparisonWindowAndDirectionHelpers() {
+        val rhrImproving = TrendRow(TrendFactor.RESTING_HR, now = 54.0, avg6 = 58.0, avg30 = 54.0, years = -1.4)
+        assertEquals(-4.0, TrendRowComparison.delta30vs6m(rhrImproving), 1e-9)
+        assertTrue(TrendRowComparison.isImproving(rhrImproving))
+        assertEquals(58.0, TrendRowComparison.headlineValue(rhrImproving, TrendComparisonWindow.SIX_MONTH), 1e-9)
+        assertEquals(54.0, TrendRowComparison.headlineValue(rhrImproving, TrendComparisonWindow.THIRTY_DAY), 1e-9)
+        assertEquals(54.0, TrendRowComparison.headlineValue(rhrImproving, TrendComparisonWindow.COMPARE), 1e-9)
+
+        val vo2Improving = TrendRow(TrendFactor.VO2_MAX, now = 47.4, avg6 = 45.8, avg30 = 47.4, years = null)
+        assertTrue(TrendRowComparison.isImproving(vo2Improving))
+
+        val steadyHrv = TrendRow(TrendFactor.HRV, now = 48.2, avg6 = 48.0, avg30 = 48.2, years = 0.0)
+        assertTrue(TrendRowComparison.isSteady(steadyHrv))
+    }
 }

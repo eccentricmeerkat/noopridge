@@ -185,7 +185,6 @@ fun ScoringGuideScreen(
 
     if (ridgeShell) {
         RidgeSheetPage(
-            eyebrow = stringResource(R.string.nav_hub),
             // One name everywhere: the Hub entry and the board say "How your numbers work" (BS-x2-4 item 22).
             title = stringResource(R.string.hub_scoring_title),
             subtitle = stringResource(R.string.hub_scoring_sub),

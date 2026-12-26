@@ -41,7 +41,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
+import com.noop.ui.haptic.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.noop.analytics.Baselines
@@ -239,7 +239,10 @@ fun CoupledScreen(
             } else {
                 sleepNeedForDay(todayRow, days, importedNeed)
             },
-            bedWakeSpan = bedWakeSpan(sleeps, habitualMidsleepSec, ClockPrefs.uses24Hour(LocalContext.current)),
+            bedWakeSpan = bedWakeSpan(
+                sleeps, habitualMidsleepSec, ClockPrefs.uses24Hour(LocalContext.current),
+                com.noop.data.ZoneHistoryStore.clock(LocalContext.current),
+            ),
             onOpenSleep = onOpenSleep,
         )
         Text(
@@ -675,12 +678,19 @@ private fun sleepNeedForDay(day: DailyMetric?, days: List<DailyMetric>, imported
  * session" pick, which could name a different block -- and so a different span -- than the Sleep tab and
  * Today's HR graph for a night stored as more than one block (#294).
  */
-private fun bedWakeSpan(sleeps: List<SleepSession>, habitualMidsleepSec: Long?, is24h: Boolean): String? {
+private fun bedWakeSpan(
+    sleeps: List<SleepSession>,
+    habitualMidsleepSec: Long?,
+    is24h: Boolean,
+    sourceClock: com.noop.analytics.LocalClock? = null,
+): String? {
     val windowStart = System.currentTimeMillis() / 1000L - 36 * 3600L // within the last 36h counts as last night
     val candidates = sleeps.filter { it.endTs > windowStart }
-    val span = mainSleepSpan(candidates, habitualMidsleepSec) ?: return null
-    val fmt = SimpleDateFormat(ClockFormat.hourMinutePattern(is24h), Locale.getDefault())   // #1821
-    return "${fmt.format(Date(span.first * 1000L))} - ${fmt.format(Date(span.second * 1000L))}"
+    val group = mainSleepGroup(candidates, habitualMidsleepSec, sourceClock)
+    val first = group.firstOrNull() ?: return null
+    val last = group.lastOrNull() ?: return null
+    val nightZone = resolveSleepZone(last, sourceClock)
+    return "${clockTimeLabel(first.effectiveStartTs, is24h, nightZone)} - ${clockTimeLabel(last.endTs, is24h, nightZone)}"
 }
 
 // MARK: - OPTIMAL strain range (task #43) — pure display-only recovery->strain mapping

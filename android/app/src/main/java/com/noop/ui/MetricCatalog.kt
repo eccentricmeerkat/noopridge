@@ -74,6 +74,19 @@ internal sealed interface CatSource {
     /** Health Connect's own general-activity energy per day (the "Active energy" metric). Only ever from Health Connect. */
     data object HcActive : CatSource
 
+    /** RS-11a (C11.2): a day's food total from Health Connect nutrition (the local foodDay table, so it is in the
+     *  backup). Days it lacks fall back to the imported nutrition CSV series [csvKey], if any. */
+    class Food(
+        val csvKey: String?,
+        /** Adds the caffeine logged in Ridge, which no food app knows about, to each day. */
+        val withLoggedCaffeine: Boolean = false,
+        val pick: (com.noop.data.FoodDay) -> Double,
+    ) : CatSource
+
+    /** RS-11b: mindfulness from the local mindSession table (Ridge sessions plus Health Connect imports, e.g. Headspace).
+     *  [daysOnly] false: minutes per day; true: 1 for each day with a qualifying session. */
+    class Mindful(val daysOnly: Boolean) : CatSource
+
     /** A day's mean or peak of the heart-rate samples (BS-x2-3 item 18), from the strap's 5-minute buckets. */
     class HrDaily(val stat: HrDayStat) : CatSource
 }
@@ -109,17 +122,17 @@ internal object MetricCatalog {
     /** Every chartable metric, grouped by category in list order. */
     val entries: List<CatalogEntry> = listOf(
         // Effort
-        e("strain", R.string.l10n_trends_explore_screen_effort_8c974bc6, "/100", CatCategory.EFFORT, Icons.Filled.Bolt, { Palette.strain066 }, null, 1, CatSource.Daily { it.strain }, "effort"),
+        e("strain", R.string.l10n_trends_explore_screen_effort_8c974bc6, "/100", CatCategory.EFFORT, Icons.Filled.Bolt, { Palette.effortColor }, null, 1, CatSource.Daily { it.strain }, "effort"),
         // Steps read through the registry (strap, else the phone import, else the on-device estimate): the same figure the Steps page shows.
         e("steps", R.string.cat_ridge_steps, "", CatCategory.EFFORT, Icons.Filled.DirectionsWalk, { Palette.metricCyan }, true, 0, CatSource.Registry(MetricId.STEPS), "steps_est"),
-        e("active_kcal", R.string.cat_ridge_active_kcal, "kcal", CatCategory.EFFORT, Icons.Filled.LocalFireDepartment, { Palette.metricAmber }, null, 0, CatSource.Registry(MetricId.ACTIVE_KCAL)),
+        e("active_kcal", R.string.cat_ridge_active_kcal, "kcal", CatCategory.EFFORT, Icons.Filled.LocalFireDepartment, { Palette.metricAmber }, null, 0, CatSource.Registry(MetricId.ACTIVE_KCAL)).copy(style = CatStyle.BAR), // RS-5c: bars, not a line
         e("workout_kcal", R.string.cat_ridge_workout_kcal, "kcal", CatCategory.EFFORT, Icons.Filled.FitnessCenter, { Palette.metricAmber }, null, 0, CatSource.WorkoutKcal).copy(style = CatStyle.BAR_DAILY),
         e("hc_active_kcal", R.string.cat_ridge_hc_active_kcal, "kcal", CatCategory.EFFORT, Icons.Filled.Whatshot, { Palette.metricAmber }, null, 0, CatSource.HcActive),
-        e("exercise_count", R.string.cat_ridge_exercise_count, "", CatCategory.EFFORT, Icons.Filled.FitnessCenter, { Palette.strain066 }, null, 0, CatSource.Daily { it.exerciseCount?.toDouble() }),
-        e("ctl", R.string.cat_ridge_ctl, "", CatCategory.EFFORT, Icons.Filled.Timeline, { Palette.strain066 }, null, 1, CatSource.Registry(MetricId.TRAINING_LOAD_CTL)),
-        e("atl", R.string.cat_ridge_atl, "", CatCategory.EFFORT, Icons.Filled.Timeline, { Palette.strain066 }, null, 1, CatSource.Registry(MetricId.TRAINING_LOAD_ATL)),
-        e("form", R.string.cat_ridge_form, "", CatCategory.EFFORT, Icons.Filled.Timeline, { Palette.strain066 }, true, 1, CatSource.Registry(MetricId.TRAINING_FORM)),
-        e("acwr", R.string.cat_ridge_acwr, "", CatCategory.EFFORT, Icons.Filled.Speed, { Palette.strain066 }, null, 2, CatSource.Registry(MetricId.ACWR)),
+        e("exercise_count", R.string.cat_ridge_exercise_count, "", CatCategory.EFFORT, Icons.Filled.FitnessCenter, { Palette.effortColor }, null, 0, CatSource.Daily { it.exerciseCount?.toDouble() }),
+        e("ctl", R.string.cat_ridge_ctl, "", CatCategory.EFFORT, Icons.Filled.Timeline, { Palette.effortColor }, null, 1, CatSource.Registry(MetricId.TRAINING_LOAD_CTL)),
+        e("atl", R.string.cat_ridge_atl, "", CatCategory.EFFORT, Icons.Filled.Timeline, { Palette.effortColor }, null, 1, CatSource.Registry(MetricId.TRAINING_LOAD_ATL)),
+        e("form", R.string.cat_ridge_form, "", CatCategory.EFFORT, Icons.Filled.Timeline, { Palette.effortColor }, true, 1, CatSource.Registry(MetricId.TRAINING_FORM)),
+        e("acwr", R.string.cat_ridge_acwr, "", CatCategory.EFFORT, Icons.Filled.Speed, { Palette.effortColor }, null, 2, CatSource.Registry(MetricId.ACWR)),
         // Recovery
         e("recovery", R.string.l10n_trends_explore_screen_charge_d4e1aee4, "%", CatCategory.RECOVERY, Icons.Filled.Favorite, { Palette.accent }, true, 0, CatSource.Daily { it.recovery }, "charge"),
         e("hrv", R.string.cat_ridge_hrv, "ms", CatCategory.RECOVERY, Icons.Filled.MonitorHeart, { Palette.metricPurple }, true, 0, CatSource.Daily { it.avgHrv }),
@@ -132,7 +145,7 @@ internal object MetricCatalog {
         // Sleep
         e("sleep", R.string.l10n_trends_explore_screen_sleep_3cac34e6, "h", CatCategory.SLEEP, Icons.Filled.Bedtime, { Palette.accent }, true, 1, CatSource.Daily { it.totalSleepMin?.let { m -> m / 60.0 } }, "rest"),
         // RS-3c: how well each night went, beside Rest.
-        e("sleep_score", R.string.sleep_score_title, "/100", CatCategory.SLEEP, Icons.Filled.Bedtime, { Palette.accent }, true, 0, CatSource.Registry(MetricId.SLEEP_SCORE)),
+        e("sleep_score", R.string.sleep_score_title, "/100", CatCategory.SLEEP, Icons.Filled.Bedtime, { Palette.accent }, true, 0, CatSource.Registry(MetricId.SLEEP_SCORE)).copy(style = CatStyle.BAR), // RS-5c: bars, not a line
         e("efficiency", R.string.l10n_trends_explore_screen_sleep_efficiency_b4b5c293, "%", CatCategory.SLEEP, Icons.Filled.Bedtime, { Palette.accent }, true, 0, CatSource.Daily { efficiencyPercent(it.efficiency) }),
         e("deep_min", R.string.cat_ridge_deep, "min", CatCategory.SLEEP, Icons.Filled.Hotel, { Palette.metricPurple }, true, 0, CatSource.Daily { it.deepMin }),
         e("rem_min", R.string.cat_ridge_rem, "min", CatCategory.SLEEP, Icons.Filled.Hotel, { Palette.metricPurple }, true, 0, CatSource.Daily { it.remMin }),
@@ -154,11 +167,17 @@ internal object MetricCatalog {
         e("lean_mass", R.string.cat_ridge_lean_mass, "kg", CatCategory.BODY, Icons.Filled.MonitorWeight, { Palette.accent }, null, 1, CatSource.Series("lean_mass", APPLE_HC)),
         e("bmi", R.string.cat_ridge_bmi, "", CatCategory.BODY, Icons.Filled.MonitorWeight, { Palette.accent }, null, 1, CatSource.Series("bmi", APPLE_HC)),
         // Nutrition
-        e("calories_in", R.string.explore_metric_calories_in, "kcal", CatCategory.NUTRITION, Icons.Filled.Restaurant, { Palette.metricAmber }, null, 0, CatSource.Series("calories_in", listOf(NUTRITION))),
-        e("protein_g", R.string.explore_metric_protein, "g", CatCategory.NUTRITION, Icons.Filled.Restaurant, { Palette.metricCyan }, null, 0, CatSource.Series("protein_g", listOf(NUTRITION))),
-        e("carbs_g", R.string.explore_metric_carbs, "g", CatCategory.NUTRITION, Icons.Filled.Restaurant, { Palette.metricCyan }, null, 0, CatSource.Series("carbs_g", listOf(NUTRITION))),
-        e("fat_g", R.string.explore_metric_fat, "g", CatCategory.NUTRITION, Icons.Filled.Restaurant, { Palette.metricCyan }, null, 0, CatSource.Series("fat_g", listOf(NUTRITION))),
+        e("calories_in", R.string.explore_metric_calories_in, "kcal", CatCategory.NUTRITION, Icons.Filled.Restaurant, { Palette.metricAmber }, null, 0, CatSource.Food("calories_in") { it.energyKcal }),
+        e("protein_g", R.string.explore_metric_protein, "g", CatCategory.NUTRITION, Icons.Filled.Restaurant, { Palette.metricCyan }, null, 0, CatSource.Food("protein_g") { it.proteinG }),
+        e("carbs_g", R.string.explore_metric_carbs, "g", CatCategory.NUTRITION, Icons.Filled.Restaurant, { Palette.metricCyan }, null, 0, CatSource.Food("carbs_g") { it.carbsG }),
+        e("fat_g", R.string.explore_metric_fat, "g", CatCategory.NUTRITION, Icons.Filled.Restaurant, { Palette.metricCyan }, null, 0, CatSource.Food("fat_g") { it.fatG }),
+        e("fibre_g", R.string.explore_metric_fibre, "g", CatCategory.NUTRITION, Icons.Filled.Restaurant, { Palette.metricCyan }, null, 0, CatSource.Food(null) { it.fibreG }),
+        e("sugar_g", R.string.explore_metric_sugar, "g", CatCategory.NUTRITION, Icons.Filled.Restaurant, { Palette.metricCyan }, null, 0, CatSource.Food(null) { it.sugarG }),
+        e("sodium_mg", R.string.explore_metric_sodium, "mg", CatCategory.NUTRITION, Icons.Filled.Restaurant, { Palette.metricCyan }, null, 0, CatSource.Food(null) { it.sodiumMg }),
+        e("caffeine_mg", R.string.explore_metric_caffeine, "mg", CatCategory.NUTRITION, Icons.Filled.Restaurant, { Palette.metricAmber }, null, 0, CatSource.Food(null, withLoggedCaffeine = true) { it.caffeineMg }),
         // Mind
+        e("mindful_min", R.string.explore_metric_mindful_min, "min", CatCategory.MIND, Icons.Filled.Mood, { Palette.metricPurple }, true, 0, CatSource.Mindful(false)).copy(style = CatStyle.BAR_DAILY),
+        e("mindful_days", R.string.explore_metric_mindful_days, "days", CatCategory.MIND, Icons.Filled.Mood, { Palette.metricPurple }, true, 0, CatSource.Mindful(true)).copy(style = CatStyle.BAR_DAILY),
         e("mood", R.string.explore_metric_mood, "/5", CatCategory.MIND, Icons.Filled.Mood, { Palette.metricPurple }, true, 0, CatSource.Series("mood", listOf(MOOD))),
     )
 

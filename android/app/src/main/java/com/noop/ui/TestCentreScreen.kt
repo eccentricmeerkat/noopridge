@@ -21,8 +21,8 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
 import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Upload
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
+import com.noop.ui.haptic.AlertDialog
+import com.noop.ui.haptic.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -852,6 +852,53 @@ private fun DiagnosticToolsCard(vm: AppViewModel) {
             )
             if (captureShareBusy) {
                 NoopBusyRow()
+            }
+            if (BuildConfig.DEBUG) {
+                Text(
+                    stringResource(R.string.debug_battery_inject_title),
+                    style = NoopType.subhead,
+                    color = Palette.textPrimary,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    NoopButton(
+                        text = "14%",
+                        kind = NoopButtonKind.Secondary,
+                        modifier = Modifier.weight(1f),
+                        onClick = { vm.injectDebugBattery(14, charging = false) },
+                    )
+                    NoopButton(
+                        text = "15%",
+                        kind = NoopButtonKind.Secondary,
+                        modifier = Modifier.weight(1f),
+                        onClick = { vm.injectDebugBattery(15, charging = false) },
+                    )
+                    NoopButton(
+                        text = "21%",
+                        kind = NoopButtonKind.Secondary,
+                        modifier = Modifier.weight(1f),
+                        onClick = { vm.injectDebugBattery(21, charging = false) },
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    NoopButton(
+                        text = stringResource(R.string.debug_battery_inject_chg_10),
+                        kind = NoopButtonKind.Secondary,
+                        modifier = Modifier.weight(1f),
+                        onClick = { vm.injectDebugBattery(10, charging = true) },
+                    )
+                    NoopButton(
+                        text = stringResource(R.string.debug_battery_inject_unknown),
+                        kind = NoopButtonKind.Secondary,
+                        modifier = Modifier.weight(1f),
+                        onClick = { vm.injectDebugBattery(null, charging = null, connected = false) },
+                    )
+                }
             }
         }
     }

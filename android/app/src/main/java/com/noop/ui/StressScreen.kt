@@ -5,6 +5,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
@@ -49,12 +50,15 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.noop.analytics.DaytimeBaselines
@@ -69,6 +73,10 @@ import com.noop.widget.StressWidgetProducer
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.async
 import java.util.Locale
 import kotlin.math.exp
 import kotlin.math.roundToInt
@@ -132,6 +140,13 @@ fun StressScreen(vm: AppViewModel, onBreathe: () -> Unit = {}) {
     // span/beat gate is not met. Faithful twin of the iOS StressView readouts.
     var stressIndex by remember { mutableStateOf<StressIndex.Components?>(null) }
     var freqHrv by remember { mutableStateOf<HrvFreqDomain.Bands?>(null) }
+    // Ridge-S5 (R2-S5-10): Trailing 6 days' intraday zone totals (Settled/Raised/High minutes) for the
+    // interactive 7-day stacked bar chart in Stress.dc.html. Loaded once off the main thread.
+    var trailingWeekDays by remember { mutableStateOf<Map<LocalDate, DaytimeStress.Result>>(emptyMap()) }
+    androidx.compose.runtime.LaunchedEffect(vm.activeStrapId) {
+        val personal = NoopPrefs.stressPersonalBaseline(context)
+        trailingWeekDays = runCatching { loadTrailingSixDaysStress(vm, personal) }.getOrDefault(emptyMap())
+    }
     // #2144: on the SAME interval the Today card and the widget score on, and gated the same way.
     // This used to read once, on open, which is why the screen happened to be the fresher of the two
     // when the report was filed: it had simply been opened later. Refreshing only the card would have
@@ -184,6 +199,19 @@ fun StressScreen(vm: AppViewModel, onBreathe: () -> Unit = {}) {
     // derivation is O(n) over the full history, so we memoize on the inputs.
     val model = remember(days, stored) { StressModel.build(days, stored) }
 
+    val weekZones = remember(daytime, trailingWeekDays) {
+        val today = LocalDate.now()
+        val combined = LinkedHashMap<LocalDate, DaytimeStress.Result>(7)
+        combined.putAll(trailingWeekDays)
+        if (daytime != null) combined[today] = daytime!!
+        buildLast7DaysStressZones(combined, today)
+    }
+
+    // RS-9: the board's line under the title. A Ridge tool page draws it from here, not from `subtitle`.
+    val underTitle: (@Composable () -> Unit)? = if (ridgeShell) {
+        { Text(stringResource(R.string.stress_ridge_subtitle), style = RidgeType.bodySm, color = Ridge.inkMuted) }
+    } else null
+    androidx.compose.runtime.CompositionLocalProvider(LocalRidgeUnderTitle provides underTitle) {
     LazyScreenScaffold(
         title = uiString(R.string.l10n_stress_screen_stress_bad33342),
         subtitle = "Autonomic load from HRV and resting heart rate",
@@ -198,10 +226,11 @@ fun StressScreen(vm: AppViewModel, onBreathe: () -> Unit = {}) {
         fullBleedBackground = screenBackdropFullBleed(showDayCycleBackground, skyBehindCards),
     ) {
         when {
-            model != null -> StressContent(model, daytime, stressIndex, freqHrv, onBreathe)
+            model != null -> StressContent(model, daytime, weekZones, stressIndex, freqHrv, onBreathe)
             !storedLoaded -> item { StressLoading() }
             else -> item { StressEmpty() }
         }
+    }
     }
 }
 
@@ -290,6 +319,46 @@ private suspend fun daytimeScoringMode(
     vm: AppViewModel,
     todayLocalDay: LocalDate,
     zone: ZoneId,
+): DaytimeStress.ScoringMode =
+    StressDayCache.mode("${vm.activeStrapId}|$todayLocalDay") { computeDaytimeScoringMode(vm, todayLocalDay, zone) }
+
+/** RS-11h (H4): how many days of heart-rate streams the Stress page reads at once. */
+private const val STRESS_READ_PARALLELISM = 3
+
+/**
+ * RS-11e (C5): the zone chart and the daytime score both need the 30-day baseline, and the chart then re-reads the trailing
+ * six days. Past days do not change while the screen is in use, so each result is kept for [TTL_MS] and shared: the two
+ * readers that start together wait on one computation instead of each doing it, and reopening the page is instant.
+ */
+private object StressDayCache {
+    private const val TTL_MS = 30 * 60 * 1000L
+    private val lock = kotlinx.coroutines.sync.Mutex()
+    private var modeKey: String? = null
+    private var modeAt = 0L
+    private var modeValue: DaytimeStress.ScoringMode? = null
+    private var weekKey: String? = null
+    private var weekAt = 0L
+    private var weekValue: Map<LocalDate, DaytimeStress.Result>? = null
+
+    suspend fun mode(key: String, compute: suspend () -> DaytimeStress.ScoringMode): DaytimeStress.ScoringMode = lock.withLock {
+        val now = System.currentTimeMillis()
+        val hit = modeValue
+        if (hit != null && modeKey == key && now - modeAt < TTL_MS) return@withLock hit
+        compute().also { modeKey = key; modeAt = now; modeValue = it }
+    }
+
+    suspend fun week(key: String, compute: suspend () -> Map<LocalDate, DaytimeStress.Result>): Map<LocalDate, DaytimeStress.Result> {
+        val now = System.currentTimeMillis()
+        val hit = weekValue
+        if (hit != null && weekKey == key && now - weekAt < TTL_MS) return hit
+        return compute().also { weekKey = key; weekAt = now; weekValue = it }
+    }
+}
+
+private suspend fun computeDaytimeScoringMode(
+    vm: AppViewModel,
+    todayLocalDay: LocalDate,
+    zone: ZoneId,
 ): DaytimeStress.ScoringMode {
     // 30 mirrors the app's other rolling baselines (nightly resting-HR / HRV) and the iOS baselineHistoryDays.
     val baselineHistoryDays = 30
@@ -299,26 +368,32 @@ private suspend fun daytimeScoringMode(
     // from thirty days was sixty numbers; holding the samples alive to produce them is what exhausted
     // a 256MB heap on a worn 5.0 and crashed the app with an OutOfMemoryError. Reducing here lets each
     // day's samples become garbage at the end of its own iteration.
-    val aggregates = ArrayList<DaytimeBaselines.DayAggregate>(baselineHistoryDays)
-    // Oldest → newest so the EWMA fold replays the history in order.
-    for (back in baselineHistoryDays downTo 1) {
-        val window = stressLocalDayWindow(todayLocalDay.minusDays(back.toLong()), zone)
-        val dayHr = vm.repo.hrSamplesUnion(
-            vm.activeStrapId,
-            window.fromEpochSecond,
-            window.toEpochSecondInclusive,
-            limit = 200_000,
-        )
-        if (dayHr.isEmpty()) continue   // unworn day — no floor to learn, skip the R-R read
-        val dayRr = vm.repo.rrIntervalsUnion(
-            vm.activeStrapId,
-            window.fromEpochSecond,
-            window.toEpochSecondInclusive,
-            limit = 200_000,
-        )
-        aggregates.add(
-            DaytimeBaselines.dayDaytimeAggregate(dayHr, dayRr, window.offsetSeconds.toLong()),
-        )
+    // RS-11h (H4): the days are read three at a time instead of one after another, and each is still reduced to its
+    // aggregate inside its own task, so no more than three days' samples are alive at once. Results come back in order.
+    val gate = kotlinx.coroutines.sync.Semaphore(STRESS_READ_PARALLELISM)
+    val aggregates = kotlinx.coroutines.coroutineScope {
+        // Oldest → newest so the EWMA fold replays the history in order.
+        (baselineHistoryDays downTo 1).map { back ->
+            async(Dispatchers.Default) {
+                gate.withPermit {
+                    val window = stressLocalDayWindow(todayLocalDay.minusDays(back.toLong()), zone)
+                    val dayHr = vm.repo.hrSamplesUnion(
+                        vm.activeStrapId,
+                        window.fromEpochSecond,
+                        window.toEpochSecondInclusive,
+                        limit = 200_000,
+                    )
+                    if (dayHr.isEmpty()) return@withPermit null   // unworn day — no floor to learn, skip the R-R read
+                    val dayRr = vm.repo.rrIntervalsUnion(
+                        vm.activeStrapId,
+                        window.fromEpochSecond,
+                        window.toEpochSecondInclusive,
+                        limit = 200_000,
+                    )
+                    DaytimeBaselines.dayDaytimeAggregate(dayHr, dayRr, window.offsetSeconds.toLong())
+                }
+            }
+        }.awaitAll().filterNotNull()
     }
     return DaytimeBaselines.scoringModeFromAggregates(aggregates)
 }
@@ -332,10 +407,15 @@ private suspend fun daytimeScoringMode(
 private fun androidx.compose.foundation.lazy.LazyListScope.StressContent(
     model: StressModel,
     daytime: DaytimeStress.Result?,
+    weekZones: StressWeekZones?,
     stressIndex: StressIndex.Components?,
     freqHrv: HrvFreqDomain.Bands?,
     onBreathe: () -> Unit,
 ) {
+    if (ridgeShell) {
+        ridgeStressContent(model, daytime, weekZones, stressIndex, freqHrv, onBreathe)
+        return
+    }
     // 1 · HERO — the count-up PipBar + band + one plain-English line, all in one card
     //     (the needle/semicircle gauge is gone, matching the iOS redesign: a big WHITE
     //     CountUpText value with "of 3" + the band word beside it, over a band-tinted
@@ -371,11 +451,48 @@ private fun androidx.compose.foundation.lazy.LazyListScope.StressContent(
         item { StressDaytimeSection(daytime, onBreathe, modifier = Modifier.staggeredAppear(2)) }
     }
 
+    // 3b · Last 7 days interactive stacked bar chart (Ridge-S5, R2-S5-10, Stress.dc.html).
+    if (weekZones != null && weekZones.hasAnyScoredDay) {
+        item { StressLast7DaysCard(weekZones, modifier = Modifier.staggeredAppear(2)) }
+    }
+
     // 4 · Trend over the chosen window.
     item { StressTrendSection(model, modifier = Modifier.staggeredAppear(3)) }
 
     // 5 · Transparency — how the number is built.
     item { StressMethodologyCard(model, modifier = Modifier.staggeredAppear(4)) }
+}
+
+// RS-9: the V2 board's card order (Stress.dc.html).
+private fun androidx.compose.foundation.lazy.LazyListScope.ridgeStressContent(
+    model: StressModel,
+    daytime: DaytimeStress.Result?,
+    weekZones: StressWeekZones?,
+    stressIndex: StressIndex.Components?,
+    freqHrv: HrvFreqDomain.Bands?,
+    onBreathe: () -> Unit,
+) {
+    item { RidgeStressHero(model.score, model.band.title, Modifier.staggeredAppear(0)) }
+    if (daytime?.sustainedHigh == true) item { RidgeStressSustained(onBreathe) }
+    item {
+        Column(Modifier.staggeredAppear(1), verticalArrangement = Arrangement.spacedBy(Ridge.space2)) {
+            // #543: the markers are the newest scored day's; say which when it isn't today.
+            val scoredDay = model.fullTrend.lastOrNull()?.day
+            if (scoredDay != null && scoredDay < logicalDayKeyNow()) {
+                com.noop.ui.ridge.RidgeEyebrow(dayLabel(java.time.LocalDate.parse(scoredDay)))
+            }
+            RidgeStressMarkers(model.rhrToday, model.rhrDelta, model.hrvToday, model.hrvDelta)
+        }
+    }
+    if (daytime != null && daytime.scored.isNotEmpty()) {
+        item { RidgeStressTimeline(daytime, Modifier.staggeredAppear(2)) }
+    }
+    if (weekZones != null && weekZones.hasAnyScoredDay) {
+        item { StressLast7DaysCard(weekZones, modifier = Modifier.staggeredAppear(2)) }
+    }
+    if (hasAdvancedReadouts(stressIndex, freqHrv)) item { RidgeStressAdvanced(stressIndex, freqHrv) }
+    item { RidgeStressTrend(model.fullTrend, Modifier.staggeredAppear(3)) }
+    item { RidgeStressMethod(model.usingStored) }
 }
 
 // MARK: - Liquid hero tokens (the liquid restyle)
@@ -1262,7 +1379,7 @@ private fun SustainedBreatheCard(day: DaytimeStress.Result, onBreathe: () -> Uni
 }
 
 /** "6 am" / "2 pm" style hour-of-day label. */
-private fun hourLabel(hour: Int): String {
+internal fun hourLabel(hour: Int): String {
     val h = ((hour % 24) + 24) % 24
     val ampm = if (h < 12) "am" else "pm"
     val h12 = if (h % 12 == 0) 12 else h % 12
@@ -1594,12 +1711,12 @@ internal enum class StressBand(private val v10Title: String, @androidx.annotatio
 // bar and the trend all sample this SAME ramp, so the colour language is identical across the
 // screen. Never the gold or red→green recovery ramp.
 
-private object StressRamp {
+internal object StressRamp {
     // Ridge (design/prototype/Stress.dc.html): Settled teal, Raised yellow, High orange. v10: WHOOP blue,
     // green, amber.
     val CALM = if (ridgeShell) Ridge.dataBreath else Palette.accent           // calm WHOOP blue — low
     val STEADY = if (ridgeShell) Ridge.stateModerate else Palette.statusPositive // balanced WHOOP green — baseline
-    val TENSE = if (ridgeShell) Ridge.stateLow else Palette.statusWarning   // high WHOOP amber — high
+    val TENSE = if (ridgeShell) Ridge.stressHigh else Palette.statusWarning   // high WHOOP amber — high
 
     /** The 3-stop ramp, evenly spaced (blue → green → amber). */
     val stops: List<Pair<Float, Color>> = listOf(
@@ -1805,5 +1922,382 @@ internal class StressModel private constructor(
                 }
             }
         }
+    }
+}
+
+// MARK: - Last 7 days interactive stacked bar chart (Ridge-S5, R2-S5-10, Stress.dc.html)
+
+internal data class StressDayZoneBar(
+    val date: LocalDate,
+    val shortLabel: String,
+    val fullDateLabel: String,
+    val settledMin: Int,
+    val raisedMin: Int,
+    val highMin: Int,
+    val isToday: Boolean,
+    val lastScoredHour: Int? = null,
+) {
+    val totalScoredMin: Int get() = settledMin + raisedMin + highMin
+    val hasData: Boolean get() = totalScoredMin > 0
+}
+
+internal data class StressWeekZones(
+    val days: List<StressDayZoneBar>,
+    val avgHighMinPerDay: Int,
+) {
+    val hasAnyScoredDay: Boolean get() = days.any { it.hasData }
+}
+
+private val STRESS_FULL_DATE_FMT = java.time.format.DateTimeFormatter.ofPattern("EEEE, d MMMM", Locale.ENGLISH)
+
+internal fun formatStressZoneMinutes(minutes: Int): String {
+    val safe = minutes.coerceAtLeast(0)
+    val h = safe / 60
+    val m = safe % 60
+    return if (h > 0) String.format(Locale.US, "%dh %02dm", h, m) else "${m}m"
+}
+
+/**
+ * Pure builder for the Last 7 days stacked bar chart (`Stress.dc.html`).
+ *
+ * Maps each day's scored waking hours (`DaytimeStress.Result.scored`) into Settled (`< 1.0`),
+ * Raised (`1.0..<2.0`), and High (`>= 2.0`) minutes (60 min per scored hour). Computes the
+ * average high minutes/day across scored completed days (excluding today, matching `Stress.dc.html`,
+ * falling back to all scored days when only today is scored).
+ */
+internal fun buildLast7DaysStressZones(
+    daytimeByDate: Map<LocalDate, DaytimeStress.Result>,
+    today: LocalDate = LocalDate.now(),
+): StressWeekZones {
+    val bars = ArrayList<StressDayZoneBar>(7)
+    for (back in 6 downTo 0) {
+        val date = today.minusDays(back.toLong())
+        val isToday = back == 0
+        val res = daytimeByDate[date]
+        val scored = res?.scored.orEmpty()
+        var settled = 0
+        var raised = 0
+        var high = 0
+        for (pt in scored) {
+            val lvl = pt.level ?: continue
+            when {
+                lvl < 1.0 -> settled += 60
+                lvl < 2.0 -> raised += 60
+                else -> high += 60
+            }
+        }
+        val shortLabel = if (isToday) {
+            "Today"
+        } else {
+            date.dayOfWeek.getDisplayName(java.time.format.TextStyle.SHORT, Locale.ENGLISH)
+        }
+        val fullLabel = if (isToday) {
+            "Today, ${date.format(java.time.format.DateTimeFormatter.ofPattern("d MMMM", Locale.ENGLISH))}"
+        } else {
+            date.format(STRESS_FULL_DATE_FMT)
+        }
+        bars.add(
+            StressDayZoneBar(
+                date = date,
+                shortLabel = shortLabel,
+                fullDateLabel = fullLabel,
+                settledMin = settled,
+                raisedMin = raised,
+                highMin = high,
+                isToday = isToday,
+                lastScoredHour = scored.maxOfOrNull { it.hour },
+            ),
+        )
+    }
+
+    val completedScored = bars.dropLast(1).filter { it.hasData }
+    val avgPool = if (completedScored.isNotEmpty()) completedScored else bars.filter { it.hasData }
+    val avgHigh = if (avgPool.isEmpty()) 0 else (avgPool.sumOf { it.highMin }.toDouble() / avgPool.size).roundToInt()
+
+    return StressWeekZones(days = bars, avgHighMinPerDay = avgHigh)
+}
+
+internal fun stressDayComparisonNote(day: StressDayZoneBar, avgHighMin: Int): String {
+    if (!day.hasData) return "No waking heart-rate hours scored on this day."
+    if (day.isToday) {
+        return "Today is still filling in. High so far is ${formatStressZoneMinutes(day.highMin)}."
+    }
+    if (avgHighMin <= 0) {
+        return "Scored ${formatStressZoneMinutes(day.totalScoredMin)} awake."
+    }
+    val dayName = day.date.dayOfWeek.getDisplayName(java.time.format.TextStyle.FULL, Locale.ENGLISH)
+    return when {
+        day.highMin > avgHighMin * 1.25 -> "More high stress than your recent daily average ($dayName)."
+        day.highMin < avgHighMin * 0.75 -> "Less high stress than your recent daily average ($dayName)."
+        else -> "About as much high stress as your recent daily average ($dayName)."
+    }
+}
+
+private suspend fun loadTrailingSixDaysStress(
+    vm: AppViewModel,
+    personalBaseline: Boolean,
+): Map<LocalDate, DaytimeStress.Result> =
+    StressDayCache.week("${vm.activeStrapId}|${LocalDate.now()}|$personalBaseline") { computeTrailingSixDaysStress(vm, personalBaseline) }
+
+private suspend fun computeTrailingSixDaysStress(
+    vm: AppViewModel,
+    personalBaseline: Boolean,
+): Map<LocalDate, DaytimeStress.Result> = withContext(Dispatchers.Default) {
+    val zone = ZoneId.systemDefault()
+    val today = LocalDate.now(zone)
+    val mode = if (personalBaseline) {
+        daytimeScoringMode(vm, today, zone)
+    } else {
+        DaytimeStress.ScoringMode.DayRelative
+    }
+    // RS-11h (H4): the six days are read and scored three at a time; the map is rebuilt in date order.
+    val gate = kotlinx.coroutines.sync.Semaphore(STRESS_READ_PARALLELISM)
+    val results = kotlinx.coroutines.coroutineScope {
+        (6 downTo 1).map { back ->
+            async(Dispatchers.Default) {
+                gate.withPermit {
+                    val date = today.minusDays(back.toLong())
+                    val window = stressLocalDayWindow(date, zone)
+                    val hr = vm.repo.hrSamplesUnion(
+                        vm.activeStrapId,
+                        window.fromEpochSecond,
+                        window.toEpochSecondInclusive,
+                        limit = 200_000,
+                    )
+                    if (hr.size < DaytimeStress.minHourHrSamples) return@withPermit null
+                    val rr = vm.repo.rrIntervalsUnion(
+                        vm.activeStrapId,
+                        window.fromEpochSecond,
+                        window.toEpochSecondInclusive,
+                        limit = 200_000,
+                    )
+                    val gravity = vm.repo.gravitySamplesUnion(
+                        vm.activeStrapId,
+                        window.fromEpochSecond,
+                        window.toEpochSecondInclusive,
+                        limit = 200_000,
+                    )
+                    date to DaytimeStress.analyze(hr, rr, gravity, window.offsetSeconds.toLong(), mode, includeTimeline = false)
+                }
+            }
+        }.awaitAll()
+    }
+    val out = LinkedHashMap<LocalDate, DaytimeStress.Result>(6)
+    results.filterNotNull().forEach { (date, result) -> out[date] = result }
+    out
+}
+
+@Composable
+internal fun StressLast7DaysCard(
+    weekZones: StressWeekZones,
+    modifier: Modifier = Modifier,
+) {
+    val defaultIdx = remember(weekZones) {
+        weekZones.days.indexOfLast { it.hasData }.takeIf { it >= 0 } ?: (weekZones.days.lastIndex)
+    }
+    var selectedIdx by remember(weekZones) { mutableStateOf(defaultIdx) }
+    val selectedDay = weekZones.days[selectedIdx.coerceIn(0, weekZones.days.lastIndex)]
+    val maxTotalMin = remember(weekZones) {
+        (weekZones.days.maxOfOrNull { it.totalScoredMin } ?: 600).coerceAtLeast(360)
+    }
+
+    val settledColor = Ridge.brand       // #59ECAA
+    val raisedColor = Ridge.stateModerate // #E8C46A
+    val highColor = Ridge.stressHigh
+
+    com.noop.ui.ridge.GlassCard(
+        modifier = modifier.fillMaxWidth(),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(18.dp),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            // Header row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("LAST 7 DAYS", style = RidgeType.eyebrow, color = Ridge.inkSubtle)
+                    Text("Time in each zone", style = RidgeType.titleSm, color = Ridge.ink)
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(highColor),
+                    )
+                    Text(
+                        text = "${formatStressZoneMinutes(weekZones.avgHighMinPerDay)} high a day",
+                        style = RidgeType.bodySm.copy(fontWeight = FontWeight.SemiBold),
+                        color = Ridge.ink,
+                    )
+                }
+            }
+
+            // 7 interactive stacked bar columns
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                weekZones.days.forEachIndexed { idx, day ->
+                    val on = idx == selectedIdx
+                    val colShape = RoundedCornerShape(14.dp)
+                    val aria = "${day.fullDateLabel}: settled ${formatStressZoneMinutes(day.settledMin)}, " +
+                        "raised ${formatStressZoneMinutes(day.raisedMin)}, high ${formatStressZoneMinutes(day.highMin)}"
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(colShape)
+                            .background(if (on) settledColor.copy(alpha = 0.08f) else Color.Transparent)
+                            .border(
+                                1.dp,
+                                if (on) settledColor.copy(alpha = 0.60f) else Color.Transparent,
+                                colShape,
+                            )
+                            .clickable(role = Role.Tab) { selectedIdx = idx }
+                            .semantics {
+                                selected = on
+                                contentDescription = aria
+                            }
+                            .padding(vertical = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Column(
+                            modifier = Modifier.height(128.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.Bottom),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            if (day.hasData) {
+                                val segAlpha = if (on) 1f else 0.70f
+                                if (day.highMin > 0) {
+                                    val h = ((day.highMin.toFloat() / maxTotalMin) * 120f).coerceAtLeast(4f).dp
+                                    Box(
+                                        Modifier
+                                            .width(18.dp)
+                                            .height(h)
+                                            .clip(RoundedCornerShape(topStart = 5.dp, topEnd = 5.dp, bottomStart = 2.dp, bottomEnd = 2.dp))
+                                            .background(highColor.copy(alpha = segAlpha)),
+                                    )
+                                }
+                                if (day.raisedMin > 0) {
+                                    val h = ((day.raisedMin.toFloat() / maxTotalMin) * 120f).coerceAtLeast(4f).dp
+                                    Box(
+                                        Modifier
+                                            .width(18.dp)
+                                            .height(h)
+                                            .clip(RoundedCornerShape(2.dp))
+                                            .background(raisedColor.copy(alpha = segAlpha)),
+                                    )
+                                }
+                                if (day.settledMin > 0) {
+                                    val h = ((day.settledMin.toFloat() / maxTotalMin) * 120f).coerceAtLeast(4f).dp
+                                    Box(
+                                        Modifier
+                                            .width(18.dp)
+                                            .height(h)
+                                            .clip(RoundedCornerShape(topStart = 2.dp, topEnd = 2.dp, bottomStart = 5.dp, bottomEnd = 5.dp))
+                                            .background(settledColor.copy(alpha = segAlpha)),
+                                    )
+                                }
+                            } else {
+                                Box(
+                                    Modifier
+                                        .width(18.dp)
+                                        .height(4.dp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(RidgeShade.cBEDCEB.copy(alpha = 0.16f)),
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = day.shortLabel,
+                            style = RidgeType.bodySm.copy(
+                                fontSize = 11.sp,
+                                fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium,
+                            ),
+                            color = if (on) Ridge.ink else Ridge.inkSubtle,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+
+            // Selected day detail panel
+            HorizontalDivider(color = Ridge.glassStroke)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    Text(
+                        text = selectedDay.fullDateLabel,
+                        style = RidgeType.body.copy(fontWeight = FontWeight.SemiBold),
+                        color = Ridge.ink,
+                    )
+                    val scoredText = when {
+                        !selectedDay.hasData -> "Unscored"
+                        selectedDay.isToday && selectedDay.lastScoredHour != null ->
+                            String.format(Locale.US, "Scored through %02d:00", selectedDay.lastScoredHour)
+                        else -> "Scored ${formatStressZoneMinutes(selectedDay.totalScoredMin)} awake"
+                    }
+                    Text(
+                        text = scoredText,
+                        style = RidgeType.bodySm.copy(fontSize = 12.sp),
+                        color = Ridge.inkMuted,
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    StressZoneDetailItem("Settled", formatStressZoneMinutes(selectedDay.settledMin), settledColor, Modifier.weight(1f))
+                    StressZoneDetailItem("Raised", formatStressZoneMinutes(selectedDay.raisedMin), raisedColor, Modifier.weight(1f))
+                    StressZoneDetailItem("High", formatStressZoneMinutes(selectedDay.highMin), highColor, Modifier.weight(1f))
+                }
+
+                Text(
+                    text = stressDayComparisonNote(selectedDay, weekZones.avgHighMinPerDay),
+                    style = RidgeType.bodySm.copy(fontWeight = FontWeight.Normal),
+                    color = Ridge.inkMuted,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StressZoneDetailItem(
+    label: String,
+    value: String,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(9.dp)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(color),
+            )
+            Text(label, style = RidgeType.bodySm.copy(fontSize = 12.sp), color = Ridge.inkMuted)
+        }
+        Text(
+            text = value,
+            style = RidgeType.titleSm.copy(fontSize = 18.sp, lineHeight = 22.sp),
+            color = Ridge.ink,
+        )
     }
 }

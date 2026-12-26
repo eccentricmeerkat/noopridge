@@ -39,12 +39,16 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.FitnessCenter
+import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.HealthAndSafety
 import androidx.compose.material.icons.filled.Hexagon
 import androidx.compose.material.icons.filled.Home
@@ -53,6 +57,10 @@ import androidx.compose.material.icons.filled.MonitorHeart
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.Restaurant
+import androidx.compose.material.icons.filled.SelfImprovement
+import androidx.compose.material.icons.filled.AccessibilityNew
+import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.automirrored.filled.Rule
 import androidx.compose.material.icons.filled.Sensors
 import androidx.compose.material.icons.filled.BatteryStd
@@ -66,13 +74,14 @@ import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ModalBottomSheet
+import com.noop.data.MindPrefs
+import com.noop.ui.haptic.ModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.ui.window.Dialog
+import com.noop.ui.haptic.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -122,6 +131,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
@@ -220,6 +230,25 @@ internal enum class Destination(
     Profile("profile", R.string.hub_tile_profile, Icons.Filled.Person),
     TestCentre("test_centre", R.string.nav_test_centre, Icons.Filled.BugReport),
     GroundTruthCollector("ground_truth_collector", R.string.ground_truth_title, Icons.Filled.Sensors),
+
+    // Ridge 2.0 destinations (R2-S3-01): Hub 2.0 tiles, Body/Insights additions, Cycle, About Noop Ridge, NextPass.
+    Food("food", R.string.hub_food_title, Icons.Filled.Restaurant),
+    Mind("mind", R.string.hub_mind_title, Icons.Filled.SelfImprovement),
+    MindSession("mind_session/{protocolId}", R.string.hub_mind_title, Icons.Filled.SelfImprovement),
+    MuscleMap("muscle_map", R.string.hub_muscle_map_title, Icons.Filled.AccessibilityNew),
+    Peers("peers", R.string.hub_peers_title, Icons.Filled.BarChart),
+    Goals("goals", R.string.hub_tile_goals, Icons.Filled.Flag),
+    WeekReview("week_review/{weekStart}", R.string.nav_week_review, Icons.Filled.DateRange),
+    GoalSetup("goal_setup/younger", R.string.nav_goal_setup, Icons.Filled.Flag),
+    GoalNew("goal_new", R.string.nav_goal_new, Icons.Filled.Flag),
+    GoalAdd("goal_add/{cadence}", R.string.nav_goal_add, Icons.Filled.Flag),
+    GoalEdit("goal_edit/{goalId}", R.string.nav_goal_edit, Icons.Filled.Flag),
+    GoalDetail("goal_detail/{goalId}", R.string.nav_goal_detail, Icons.Filled.Flag),
+    Achievements("achievements", R.string.nav_achievements, Icons.Filled.EmojiEvents),
+    AboutRidge("about_ridge", R.string.hub_about_ridge_title, Icons.Filled.Terrain),
+    Cycle("cycle", R.string.cycle_tracker_title, Icons.Filled.CalendarMonth),
+    RidgeMetrics("ridge_metrics", R.string.ridge_metrics_title, Icons.Filled.Info),
+    NextPass("next_pass/{feature}", R.string.next_pass_title, Icons.Filled.Info),
 
     // The "More" tab: its own navigated page (mirroring the iOS More tab) that hosts the full
     // grouped destination list. It is NOT itself in any [DrawerGroup] — it's the door to them.
@@ -557,6 +586,10 @@ fun AppRoot(viewModel: AppViewModel = viewModel()) {
     val backStack by nav.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route
     val current = Destination.forRoute(currentRoute)
+    // The goal wizards and a goal's own page take the whole screen: no tab bar, so the wizards' Next button sits at the
+    // bottom and the goal page's "End this goal?" sheet is not drawn under the bar.
+    val fullScreenPage = currentRoute == Destination.GoalSetup.route || currentRoute == Destination.GoalNew.route ||
+        currentRoute == Destination.GoalDetail.route
     // #72: the tab that owns the stack on screen (read on every back-stack change), so a page opened from a tab keeps that
     // tab lit, and a tap on it returns to its root instead of restoring the same stack again.
     val stackTab = backStack.let { ridgeStackTab { d -> runCatching { nav.getBackStackEntry(d.route) }.isSuccess } }
@@ -567,18 +600,45 @@ fun AppRoot(viewModel: AppViewModel = viewModel()) {
         when (ridgeTabTap(tapped = dest, current = tapCurrent, owner = stackTab)) {
             RidgeTabTap.SWITCH -> nav.navigateTopLevel(dest.route)
             RidgeTabTap.POP_TO_ROOT -> nav.popBackStack(dest.route, inclusive = false)
-            RidgeTabTap.STAY -> Unit
+            RidgeTabTap.STAY -> ScrollToTop.request()
         }
     }
     var showQuickActions by remember { mutableStateOf(false) }
     // The Updates inbox sheet (opened by the Today header bell). The store is a process singleton so
     // the Today cards and the import path post to the same inbox this sheet renders.
     val context = androidx.compose.ui.platform.LocalContext.current
+    val live by viewModel.live.collectAsStateWithLifecycle()
+    val batteryAlertsEnabled by viewModel.batteryAlertsEnabled.collectAsStateWithLifecycle()
+    val lowBatteryPct = if (live.connected) live.batteryPct?.let { kotlin.math.round(it).toInt() } else null
+    val lowBatteryWarning = com.noop.notif.BatteryAlertPolicy.isLow(
+        pct = lowBatteryPct,
+        connected = live.connected,
+        charging = live.charging,
+    )
+    var askedBatteryNotifPerm by remember { mutableStateOf(false) }
+    val batteryNotifPermLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted && lowBatteryPct != null) {
+            com.noop.notif.BatteryAlertNotifier.onBatteryUpdate(context, lowBatteryPct, live.charging)
+        }
+    }
+    LaunchedEffect(lowBatteryWarning, batteryAlertsEnabled) {
+        if (lowBatteryWarning && batteryAlertsEnabled && !askedBatteryNotifPerm &&
+            android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
+            !com.noop.notif.BatteryAlertNotifier.hasNotificationPermission(context)
+        ) {
+            askedBatteryNotifPerm = true
+            batteryNotifPermLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
     val updateStore = remember { UpdateStore.from(context) }
     var showUpdatesInbox by remember { mutableStateOf(false) }
     // #984: the changelog sheet a What's New inbox row opens. Held here (not inside the inbox) so it
     // survives the inbox sheet closing — the tap dismisses the inbox and presents this over the app.
     var showWhatsNewFromInbox by remember { mutableStateOf(false) }
+    // R2-S3-06: About NOOP > "Terms and onboarding" opens Onboarding at step 1 (fixing the board's hardcoded #s=5).
+    var showOnboardingReview by remember { mutableStateOf(false) }
 
     // #1836: an overlay container, not a bottomBar slot. The slot sat OUTSIDE the screen content, so a
     // screen's own backdrop (LiquidScreenSky / BackgroundImageBackdrop) stopped where the bar began and
@@ -641,7 +701,7 @@ fun AppRoot(viewModel: AppViewModel = viewModel()) {
                 // destination is lost without the drawer.
                 // DEFAULT path: the shipped reserved slot, unchanged. Empty only when the overlay is
                 // on, where the bar is drawn below as a sibling and the slot must reserve nothing.
-                if (!BottomBarStyleStore.overlay) {
+                if (!BottomBarStyleStore.overlay && !fullScreenPage) {
                     GlassBottomBar(
                         current = current,
                         stackTab = stackTab,
@@ -719,6 +779,15 @@ fun AppRoot(viewModel: AppViewModel = viewModel()) {
                             onOpenWorkoutPage = if (ridgeShell) ({ ts -> nav.navigate(workoutRoute(ts)) }) else null,
                             // Optional Coupled view card (task #43): a normal push so back returns to Today.
                             onOpenCoupled = { nav.navigate(Destination.CoupledView.route) },
+                            onOpenProfile = { nav.navigate(Destination.Profile.route) },
+                            onOpenTrends = { nav.navigateTopLevel(Destination.Trends.route) },
+                            onOpenBaseline = { nav.navigateTopLevel(Destination.Baseline.route) },
+                            onOpenFood = { nav.navigate(Destination.Food.route) },
+                            onOpenMind = { nav.navigate(Destination.Mind.route) },
+                            onOpenGoals = { nav.navigate(Destination.Goals.route) },
+                            onOpenAchievements = { nav.navigate(Destination.Achievements.route) { launchSingleTop = true } },
+                            onOpenGoalDetail = { id -> nav.navigate("goal_detail/$id") },
+                            onOpenMuscleMap = { nav.navigate(Destination.MuscleMap.route) },
                             // #1862: the Coach launcher hands off here. Without this the sheet's buttons
                             // would fall back to the parameter's no-op default and silently do nothing.
                             onOpenCoach = { nav.navigateTopLevel(Destination.Coach.route) },
@@ -750,6 +819,14 @@ fun AppRoot(viewModel: AppViewModel = viewModel()) {
                             onOpenAlarms = { nav.navigate(Destination.SmartAlarm.route) },
                             // B2-4a-3: "How Rest works" opens the Scoring guide (the Hub sprint redoes its Rest section).
                             onOpenScoringGuide = { nav.navigate(HubSheet.SCORING_GUIDE.route) },
+                            onOpenPlan = { nav.navigate("tonight_plan") },
+                        )
+                    }
+                    ridgeTool("tonight_plan") {
+                        SleepScreen(
+                            vm = viewModel,
+                            onOpenScoringGuide = { nav.navigate(HubSheet.SCORING_GUIDE.route) },
+                            planOnly = true,
                         )
                     }
                     composable(Destination.CoupledView.route) {
@@ -760,14 +837,7 @@ fun AppRoot(viewModel: AppViewModel = viewModel()) {
                         )
                     }
                     ridgeTool(Destination.Intervals.route) { IntervalsScreen(viewModel) }
-                    ridgeTool(
-                        Destination.Breathe.route,
-                        headerAction = {
-                            com.noop.ui.ridge.RidgeHeaderAction(
-                                stringResource(R.string.header_action_timer), { nav.navigate(Destination.Intervals.route) },
-                            )
-                        },
-                    ) { BreatheScreen(viewModel) }
+                    ridgeTool(Destination.Breathe.route) { BreatheScreen(viewModel, onBack = { nav.popBackStack() }) }
                     ridgeTool(Destination.Coach.route) {
                         // A normal push, so Back returns to the conversation (#2243).
                         CoachScreen(onOpenSettings = { nav.navigate(Destination.CoachSettings.route) })
@@ -785,47 +855,90 @@ fun AppRoot(viewModel: AppViewModel = viewModel()) {
                         val coachEntry = remember(it) { nav.getBackStackEntry(Destination.Coach.route) }
                         CoachSettingsScreen(vm = viewModel(coachEntry))
                     }
-                    composable(Destination.Explore.route) {
-                        TrendsExploreScreen(viewModel, ridgeHeader = insightsHeader(nav, InsightsMode.EXPLORE, Destination.Explore.route))
-                    }
-                    composable(EXPLORE_METRIC_ROUTE) { entry ->
+                    composable(Destination.Explore.route) { com.noop.ui.ridge.RidgeGlowPage(Ridge.effort) {
+                        TrendsExploreScreen(
+                            viewModel,
+                            ridgeHeader = insightsHeader(nav, InsightsMode.EXPLORE, Destination.Explore.route),
+                            onOpenScoringGuide = { nav.navigate(HubSheet.SCORING_GUIDE.route) },
+                        )
+                    } }
+                    composable(EXPLORE_METRIC_ROUTE) { entry -> com.noop.ui.ridge.RidgeGlowPage(Ridge.effort) {
                         TrendsExploreScreen(
                             viewModel, initialKey = entry.arguments?.getString("m"),
                             ridgeHeader = insightsHeader(nav, InsightsMode.EXPLORE, EXPLORE_METRIC_ROUTE),
+                            onOpenScoringGuide = { nav.navigate(HubSheet.SCORING_GUIDE.route) },
                         )
+                    } }
+                    ridgeTool(Destination.Automations.route) {
+                        com.noop.ui.ridge.RidgeGlowPage(Ridge.effort) {
+                            AutomationsScreen(
+                                viewModel = viewModel,
+                                onOpenAlarms = { nav.navigate(Destination.SmartAlarm.route) },
+                            )
+                        }
                     }
-                    ridgeTool(Destination.Automations.route) { AutomationsScreen(viewModel) }
                     ridgeTool(Destination.SmartAlarm.route) { SmartAlarmScreen(viewModel) }
                     ridgeTool(Destination.Workouts.route) {
-                        WorkoutsScreen(viewModel, onOpenWorkout = if (ridgeShell) ({ r -> nav.navigate(workoutRoute(r.startTs)) }) else null)
+                        WorkoutsScreen(
+                            viewModel,
+                            onOpenWorkout = if (ridgeShell) ({ r -> nav.navigate(workoutRoute(r.startTs)) }) else null,
+                            onOpenStrengthWorkout = if (ridgeShell) ({ r -> nav.navigate(strengthWorkoutRoute(r.startTs)) }) else null,
+                            onOpenMuscleMap = if (ridgeShell) ({ nav.navigate(Destination.MuscleMap.route) }) else null,
+                        )
                     }
                     // R7b-2 (G-03): one workout's page, by its start time (also noop://workout/{startTs}).
                     ridgeTool(WORKOUT_ROUTE) { entry ->
-                        entry.arguments?.getString("start")?.toLongOrNull()?.let { RidgeWorkoutPage(viewModel, it) }
+                        com.noop.ui.ridge.RidgeGlowPage(Ridge.effort) {
+                            entry.arguments?.getString("start")?.toLongOrNull()?.let {
+                                RidgeWorkoutPage(
+                                    viewModel, it,
+                                    onOpenZoneSettings = { nav.navigate(Destination.Settings.route) },
+                                    onPlanTonight = { nav.navigate("tonight_plan") },
+                                    onAskSage = { nav.navigateTopLevel(Destination.Coach.route) },
+                                )
+                            }
+                        }
                     }
-                    composable(Destination.Intelligence.route) {
+                    // RS-12d: Strength workout detail page for sessions with set data (Hevy / Liftosaur).
+                    ridgeTool(STRENGTH_WORKOUT_ROUTE) { entry ->
+                        com.noop.ui.ridge.RidgeGlowPage(Ridge.effort) {
+                            entry.arguments?.getString("start")?.toLongOrNull()?.let { startTs ->
+                                StrengthWorkoutDetailScreen(
+                                    vm = viewModel,
+                                    startTs = startTs,
+                                    onOpenWorkoutDetail = { ts -> nav.navigate(workoutRoute(ts)) },
+                                    onOpenMuscleMap = { nav.navigate(Destination.MuscleMap.route) },
+                                    onAskSage = { nav.navigateTopLevel(Destination.Coach.route) },
+                                )
+                            }
+                        }
+                    }
+                    composable(Destination.Intelligence.route) { com.noop.ui.ridge.RidgeGlowPage(Ridge.effort) {
                         IntelligenceScreen(viewModel, ridgeHeader = insightsHeader(nav, InsightsMode.INTELLIGENCE, Destination.Intelligence.route))
-                    }
+                    } }
 
                     // --- Placeholder routes (later waves fill these in) ---
-                    ridgeTool(Destination.Stress.route) {
+                    ridgeTool(Destination.Stress.route) { com.noop.ui.ridge.RidgeGlowPage(Ridge.stateModerate) {
                         StressScreen(
                             vm = viewModel,
                             onBreathe = { nav.navigateTopLevel(Destination.Breathe.route) },
                         )
-                    }
+                    } }
                     composable(Destination.Trends.route) {
                         TrendsScreen(
                             viewModel,
                             onOpenMetric = { key ->
                                 if (ridgeShell) nav.openRoute(ridgeMetricRoute(key)) else nav.navigate("vital_detail/$key")
                             },
+                            onOpenWorkouts = { nav.navigate(Destination.Workouts.route) },
+                            onOpenMind = { nav.navigate(Destination.Mind.route) },
+                            onOpenInsights = { nav.navigate(Destination.Explore.route) },
                         )
                     }
-                    ridgeTool(Destination.Insights.route) { InsightsScreen(viewModel, onOpenInsightsHub = { nav.navigateTopLevel(Destination.InsightsHub.route) }) }
-                    composable(Destination.Compare.route) {
+                    ridgeTool(Destination.Insights.route) { com.noop.ui.ridge.RidgeGlowPage(Ridge.dataEnergy) { InsightsScreen(viewModel, onOpenInsightsHub = { nav.navigateTopLevel(Destination.InsightsHub.route) }) } }
+                    composable(Destination.Compare.route) { com.noop.ui.ridge.RidgeGlowPage(Ridge.effort) {
                         CompareScreen(viewModel, ridgeHeader = insightsHeader(nav, InsightsMode.COMPARE, Destination.Compare.route))
-                    }
+                    } }
                     composable(Destination.Health.route) {
                         // R7a-2 (A-03): Health Monitor is retired under the Ridge shell; the route redirects to Insights ›
                         // Explore, and Baseline carries its fitness age and body age.
@@ -835,11 +948,16 @@ fun AppRoot(viewModel: AppViewModel = viewModel()) {
                             onOpenLabBook = { nav.navigateTopLevel(Destination.LabBook.route) },
                             onOpenFusedRecord = { nav.navigateTopLevel(Destination.FusedRecord.route) },
                             onOpenSettings = { nav.navigateTopLevel(Destination.Settings.route) },
+                            onOpenScoringGuide = { nav.navigate(HubSheet.SCORING_GUIDE.route) },
                         )
                     }
                     // R5-2 (E-01): the Ridge Baseline page. Settings is a push, so Back returns to Baseline.
                     composable(Destination.Baseline.route) {
-                        BaselineScreen(viewModel, onOpenSettings = { nav.navigate(Destination.Settings.route) })
+                        BaselineScreen(
+                            viewModel,
+                            onOpenSettings = { nav.navigate(Destination.Settings.route) },
+                            onOpenScoringGuide = { nav.navigate(HubSheet.SCORING_GUIDE.route) },
+                        )
                     }
                     ridgeTool(Destination.Hydration.route) { HydrationScreen(viewModel) }
                     composable(Destination.VitalSigns.route) {
@@ -857,7 +975,11 @@ fun AppRoot(viewModel: AppViewModel = viewModel()) {
                         if (ridgeShell && !target.startsWith("vital_detail/")) {
                             RetiredRouteRedirect(nav, Destination.VitalSignsDetail.route, target)
                         } else {
-                            VitalDetailScreen(vm = viewModel, key = key)
+                            VitalDetailScreen(
+                                vm = viewModel,
+                                key = key,
+                                onOpenScoringGuide = { nav.navigate(HubSheet.SCORING_GUIDE.route) },
+                            )
                         }
                     }
                     // --- v5 pillar screens (Wave 3 wiring) ---
@@ -890,16 +1012,23 @@ fun AppRoot(viewModel: AppViewModel = viewModel()) {
                     }
                     ridgeTool(Destination.DataSources.route) { DataSourcesScreen(viewModel) }
                     ridgeTool(Destination.NoopLimitations.route) { NoopLimitationsScreen() }
-                    ridgeTool(Destination.BackupSync.route) { BackupSyncScreen() }
-                    ridgeTool(Destination.Notifications.route) { NotificationsPowerScreen(viewModel) }
+                    ridgeTool(Destination.BackupSync.route) { BackupSyncScreen(viewModel) }
+                    ridgeTool(Destination.Notifications.route) { com.noop.ui.ridge.RidgeGlowPage(Ridge.charge) { NotificationsPowerScreen(viewModel) } }
                     ridgeTool(Destination.About.route) { AboutNoopScreen(
                         onOpenTestCentre = { nav.navigate(Destination.TestCentre.route) },
                         onOpenScoringGuide = { nav.navigate(HubSheet.SCORING_GUIDE.route) },
+                        onOpenOnboarding = { showOnboardingReview = true },
                     ) }
                     ridgeTool(Destination.PowerSaving.route) { PowerSavingScreen(viewModel) }
-                    ridgeTool(Destination.YourData.route, headerAction = { YourDataBackupChip { nav.navigate(Destination.BackupSync.route) } }) {
-                        YourDataScreen(viewModel, onOpenInsights = { nav.navigate(Destination.Explore.route) },
-                            onOpenLimitations = { nav.navigate(Destination.NoopLimitations.route) }, fused = { FusedRecordRoute(viewModel) })
+                    ridgeTool(Destination.YourData.route) {
+                        YourDataScreen(
+                            vm = viewModel,
+                            onOpenInsights = { nav.navigate(Destination.Explore.route) },
+                            onOpenLimitations = { nav.navigate(Destination.NoopLimitations.route) },
+                            onOpenBackup = { nav.navigate(Destination.BackupSync.route) },
+                            onOpenLabels = { nav.navigate(ridgeMetricsRoute(openKinds = true)) },
+                            onOpenAbout = { nav.navigate(Destination.About.route) },
+                        )
                     }
                     ridgeTool(Destination.Profile.route) {
                         ProfileScreen(viewModel, onOpenStepsCalibration = { nav.navigate(Destination.StepsCalibration.route) })
@@ -911,6 +1040,7 @@ fun AppRoot(viewModel: AppViewModel = viewModel()) {
                             onOpenBackupSync = { nav.navigate(Destination.BackupSync.route) },
                             onOpenSelfHostedPush = { nav.navigate(Destination.SelfHostedPush.route) },
                             onOpenStepsCalibration = { nav.navigate(Destination.StepsCalibration.route) },
+                            onOpenAbout = { nav.navigate(Destination.About.route) },
                         )
                     }
                     ridgeTool(Destination.StepsCalibration.route) {
@@ -942,24 +1072,195 @@ fun AppRoot(viewModel: AppViewModel = viewModel()) {
                     composable(Destination.More.route) {
                         // R7a-1: under the Ridge shell the Hub (More.dc.html) replaces v10's More page.
                         if (ridgeShell) {
+                            val goals by viewModel.repo.goalsAllFlow().collectAsStateWithLifecycle(initialValue = emptyList())
+                            val activeGoals = goals.count { it.status == com.noop.data.GoalRow.STATUS_ACTIVE }
+                            val goalsSummary = if (activeGoals > 0) "$activeGoals active" else null
                             RidgeHubScreen(
                                 viewModel,
                                 onNavigate = { nav.navigate(it) },
                                 // SQ8b (B1): the header's notifications control opens the same inbox panel.
                                 unreadCount = updateStore.unreadCount,
                                 onOpenNotifications = { showUpdatesInbox = true },
+                                goalsSummary = goalsSummary,
                             )
                         }
                         else MoreScreen(onNavigate = { nav.navigate(it) })
                     }
                     // SQ9 S1: the scoring guide, How NOOP works and What's new are Hub pages, not popups.
                     ridgeTool(HubSheet.SCORING_GUIDE.route) { ScoringGuideScreen(onClose = { nav.popBackStack() }, vm = viewModel) }
+                    ridgeTool(Destination.RidgeMetrics.route) {
+                        RidgeMetricsScreen(
+                            openKinds = false,
+                            onBack = { nav.popBackStack() },
+                            onOpenMetric = { nav.navigate(HubSheet.SCORING_GUIDE.route) },
+                        )
+                    }
+                    ridgeTool(RIDGE_METRICS_KINDS_ROUTE) {
+                        RidgeMetricsScreen(
+                            openKinds = true,
+                            onBack = { nav.popBackStack() },
+                            onOpenMetric = { nav.navigate(HubSheet.SCORING_GUIDE.route) },
+                        )
+                    }
                     ridgeTool(HubSheet.HOW_NOOP_WORKS.route) { HowNoopWorksScreen(onClose = { nav.popBackStack() }) }
                     ridgeTool(HubSheet.WHATS_NEW.route) { WhatsNewSheet(onClose = { nav.popBackStack() }) }
                     composable(HUB_SECTION_ROUTE) { entry ->
                         HubSection.of(entry.arguments?.getString("section"))?.let { section ->
                             RidgeHubSectionScreen(section, viewModel, onNavigate = { nav.navigate(it) })
                         }
+                    }
+
+                    // --- Ridge 2.0 routes (R2-S3-01, R2-S3-03, R2-S3-06) ---
+                    ridgeTool(Destination.AboutRidge.route) { AboutRidgeScreen() }
+                    ridgeTool(Destination.Cycle.route) {
+                        CycleScreen(vm = viewModel, onClose = { nav.popBackStack() })
+                    }
+
+                    // S4 (Food & nutrition)
+                    ridgeTool(Destination.Food.route) {
+                        FoodScreen(
+                            viewModel = viewModel,
+                            onBack = { nav.popBackStack() },
+                            onOpenHydration = { nav.navigate(Destination.Hydration.route) },
+                        )
+                    }
+                    // S5 (Mindfulness & MindSession)
+                    ridgeTool(Destination.Mind.route) {
+                        MindScreen(
+                            vm = viewModel,
+                            onStartSession = { kind, minutes ->
+                                MindPrefs.setSessionMinutes(context, minutes)
+                                nav.navigate(mindSessionRoute(kind))
+                            },
+                            onOpenBreathe = { nav.navigate(Destination.Breathe.route) },
+                            onBack = { nav.popBackStack() },
+                        )
+                    }
+                    composable(Destination.MindSession.route) { entry ->
+                        MindSessionScreen(
+                            vm = viewModel,
+                            kind = entry.arguments?.getString("protocolId")
+                                ?.takeIf { it.isNotBlank() }
+                                ?: com.noop.data.MindSessionRow.KIND_RIDGE_BREATH,
+                            durationMin = remember { MindPrefs.sessionMinutes(context) },
+                            onBack = { nav.popBackStack() },
+                        )
+                    }
+                    // S6 (Muscle map)
+                    ridgeTool(Destination.MuscleMap.route) {
+                        MuscleMapScreen(
+                            vm = viewModel,
+                            onBack = { nav.popBackStack() },
+                        )
+                    }
+                    // S7 (Where you stand / Peers)
+                    ridgeTool(Destination.Peers.route) {
+                        PeersScreen(
+                            vm = viewModel,
+                            onBack = { nav.popBackStack() },
+                            onOpenBaseline = { nav.navigateTopLevel(Destination.Baseline.route) },
+                            onOpenProfile = { nav.navigate(Destination.Profile.route) },
+                        )
+                    }
+                    // S8 (Goals home)
+                    ridgeTool(Destination.Goals.route) {
+                        GoalsScreen(
+                            vm = viewModel,
+                            onBack = { nav.popBackStack() },
+                            onOpenWeekReview = { nav.navigate("week_review/current") },
+                            onOpenAchievements = { nav.navigate(Destination.Achievements.route) { launchSingleTop = true } },
+                            onOpenGoalSetup = { nav.navigate(Destination.GoalSetup.route) },
+                            onOpenGoalNew = { nav.navigate(Destination.GoalNew.route) },
+                            onOpenGoalAdd = { kind -> nav.navigate("goal_add/$kind") },
+                            onOpenGoalEdit = { id -> nav.navigate("goal_edit/$id") },
+                            onOpenGoalDetail = { id -> nav.navigate("goal_detail/$id") },
+                        )
+                    }
+                    // A long-term goal's own page (`GoalDetail.dc.html`, 20.12)
+                    ridgeTool(Destination.GoalDetail.route) { entry ->
+                        GoalDetailScreen(
+                            vm = viewModel,
+                            goalId = entry.arguments?.getString("goalId").orEmpty(),
+                            onBack = { nav.popBackStack() },
+                            onEditYounger = { nav.navigate(Destination.GoalSetup.route) },
+                            onEditOther = { nav.navigate(Destination.GoalNew.route) },
+                        )
+                    }
+                    // S9 (Week in review)
+                    ridgeTool(Destination.WeekReview.route) {
+                        WeekReviewScreen(
+                            vm = viewModel,
+                            onBack = { nav.popBackStack() },
+                            onOpenGoals = { nav.navigate(Destination.Goals.route) },
+                            onOpenAchievements = { nav.navigate(Destination.Achievements.route) { launchSingleTop = true } },
+                        )
+                    }
+                    // S10 (Get younger setup)
+                    ridgeTool(Destination.GoalSetup.route) {
+                        GoalSetupScreen(
+                            vm = viewModel,
+                            onBack = { nav.popBackStack() },
+                            onOpenGoalNew = { nav.navigate(Destination.GoalNew.route) },
+                            onSaved = { nav.popBackStack() },
+                        )
+                    }
+                    // S10 (Other long-term goal setup)
+                    ridgeTool(Destination.GoalNew.route) {
+                        GoalNewScreen(
+                            vm = viewModel,
+                            onBack = { nav.popBackStack() },
+                            onOpenCustomHabit = {
+                                nav.navigate("goal_add/${com.noop.data.GoalRow.KIND_WEEKLY}")
+                            },
+                            onSaved = { nav.popBackStack() },
+                            onOpenGetYounger = {
+                                // Back from the wizard returns to Goals, not to this list.
+                                nav.navigate(Destination.GoalSetup.route) {
+                                    popUpTo(Destination.GoalNew.route) { inclusive = true }
+                                }
+                            },
+                        )
+                    }
+                    // S11 (Add weekly/monthly goal)
+                    ridgeTool(Destination.GoalAdd.route) { entry ->
+                        val cadence = entry.arguments?.getString("cadence")
+                        val initialKind = if (cadence == com.noop.data.GoalRow.KIND_MONTHLY) {
+                            com.noop.data.GoalRow.KIND_MONTHLY
+                        } else {
+                            com.noop.data.GoalRow.KIND_WEEKLY
+                        }
+                        GoalAddScreen(
+                            vm = viewModel,
+                            initialKind = initialKind,
+                            onBack = { nav.popBackStack() },
+                            onSaved = { nav.popBackStack() },
+                        )
+                    }
+                    // S11 (Edit goal)
+                    ridgeTool(Destination.GoalEdit.route) { entry ->
+                        GoalEditScreen(
+                            vm = viewModel,
+                            goalId = entry.arguments?.getString("goalId").orEmpty(),
+                            onBack = { nav.popBackStack() },
+                            onSaved = { nav.popBackStack() },
+                            onDeleted = { nav.popBackStack() },
+                        )
+                    }
+                    // S12 (Achievements)
+                    ridgeTool(Destination.Achievements.route) {
+                        AchievementsScreen(
+                            vm = viewModel,
+                            onBack = { nav.popBackStack() },
+                        )
+                    }
+                    ridgeTool(Destination.NextPass.route) { entry ->
+                        NextPassScreen(
+                            featureTitle = entry.arguments?.getString("feature")
+                                ?.replace('_', ' ')
+                                ?.replaceFirstChar { it.uppercaseChar() },
+                            onBackToHub = { nav.popBackStack() },
+                            onGoToToday = { nav.navigateTopLevel(Destination.Today.route) },
+                        )
                     }
                 }
             }
@@ -1062,6 +1363,23 @@ fun AppRoot(viewModel: AppViewModel = viewModel()) {
             TodayCardDismissal.setDismissed(context, cardId, false)
             updateStore.restoreRequest = cardId
         }
+        var activeNotificationCelebration by remember { mutableStateOf<GoalCelebration?>(null) }
+        val inboxAchievedItems: List<AchievedNotificationItem> = if (showUpdatesInbox) {
+            val inboxAchievements by viewModel.repo.achievementsAllFlow().collectAsStateWithLifecycle(initialValue = emptyList())
+            val inboxGoals by viewModel.repo.goalsAllFlow().collectAsStateWithLifecycle(initialValue = emptyList())
+            val inboxGoalEvents by viewModel.repo.goalEventsAllFlow().collectAsStateWithLifecycle(initialValue = emptyList())
+            val inboxGoalPeriods by viewModel.repo.goalPeriodsAllFlow().collectAsStateWithLifecycle(initialValue = emptyList())
+            remember(inboxAchievements, inboxGoals, inboxGoalEvents, inboxGoalPeriods) {
+                buildAchievedNotificationItems(
+                    achievements = inboxAchievements,
+                    goals = inboxGoals,
+                    goalEvents = inboxGoalEvents,
+                    goalPeriods = inboxGoalPeriods,
+                )
+            }
+        } else {
+            emptyList()
+        }
         if (showUpdatesInbox && ridgeShell) {
             // SQ8b (B2): the inbox as the Hub prototype's notifications panel.
             RidgeSheet(onDismiss = { showUpdatesInbox = false }, top = Ridge.sheetTopHub) {
@@ -1070,6 +1388,8 @@ fun AppRoot(viewModel: AppViewModel = viewModel()) {
                     onClose = { showUpdatesInbox = false },
                     onDeepLink = inboxDeepLink,
                     onRestore = inboxRestore,
+                    achievedItems = inboxAchievedItems,
+                    onViewCelebration = { activeNotificationCelebration = it },
                 )
             }
         } else if (showUpdatesInbox) {
@@ -1087,8 +1407,29 @@ fun AppRoot(viewModel: AppViewModel = viewModel()) {
                     onClose = { showUpdatesInbox = false },
                     onDeepLink = inboxDeepLink,
                     onRestore = inboxRestore,
+                    achievedItems = inboxAchievedItems,
+                    onViewCelebration = { activeNotificationCelebration = it },
                 )
             }
+        }
+
+        activeNotificationCelebration?.let { celebration ->
+            GoalReachedDialog(
+                celebration = celebration,
+                onOpenAchievements = {
+                    openAchievementsFromCelebration(
+                        celebration = celebration,
+                        onDismissCelebration = { activeNotificationCelebration = null },
+                        onDismissInbox = { showUpdatesInbox = false },
+                        onNavigate = {
+                            nav.navigate(Destination.Achievements.route) {
+                                launchSingleTop = true
+                            }
+                        },
+                    )
+                },
+                onDismiss = { activeNotificationCelebration = null },
+            )
         }
 
         // #984: the changelog a What's New inbox row opens. Full-screen Dialog, the same idiom
@@ -1105,13 +1446,29 @@ fun AppRoot(viewModel: AppViewModel = viewModel()) {
             }
         }
 
+        if (showOnboardingReview) {
+            Dialog(
+                onDismissRequest = { showOnboardingReview = false },
+                properties = DialogProperties(usePlatformDefaultWidth = false),
+            ) {
+                Surface(modifier = Modifier.fillMaxSize(), color = Ridge.bg100) {
+                    OnboardingScreen(
+                        viewModel = viewModel,
+                        termsAccepted = true,
+                        onTermsAccepted = {},
+                        onFinished = { showOnboardingReview = false },
+                    )
+                }
+            }
+        }
+
         // Drawn OVER the Scaffold, so it floats on whatever backdrop the current screen painted rather
         // than on the shell's own container colour. Same composable, same insets — only its parent moved.
         // `collapse < 1f` and not just `overlay`: at alpha 0 the bar is invisible but still COMPOSED, so
         // TalkBack could focus a bar nobody can see and a tap could land on a control that is not there.
         // Dropping it at the end of the animation removes both. Safe precisely because it is an overlay —
         // it reserves no space, so composing or not composing it never reflows content.
-        if (BottomBarStyleStore.overlay && barPresent) GlassBottomBar(
+        if (BottomBarStyleStore.overlay && barPresent && !fullScreenPage) GlassBottomBar(
             current = current,
             stackTab = stackTab,
             onTabSelected = onTabSelected,
@@ -1630,6 +1987,22 @@ private val RIDGE_TAB_ROUTES: Set<String> get() = ridgeTabDestinations.map { it.
 /** A tab route switches tab (its own back stack); anything else is pushed on the current tab. */
 private fun NavHostController.openRoute(route: String) {
     if (route in RIDGE_TAB_ROUTES) navigateTopLevel(route) else navigate(route)
+}
+
+/**
+ * RS-13 (#5): routes from a [GoalReachedDialog] "View achievement" tap to [Destination.Achievements],
+ * priming [AchievementsOpenRequest] with the unlocked badge's ID before dismissing the dialog and inbox.
+ */
+internal fun openAchievementsFromCelebration(
+    celebration: GoalCelebration,
+    onDismissCelebration: () -> Unit,
+    onDismissInbox: () -> Unit,
+    onNavigate: () -> Unit,
+) {
+    AchievementsOpenRequest.badgeId = celebration.badgeId
+    onDismissCelebration()
+    onDismissInbox()
+    onNavigate()
 }
 
 /**

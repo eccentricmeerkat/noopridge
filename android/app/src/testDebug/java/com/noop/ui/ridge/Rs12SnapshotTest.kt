@@ -38,11 +38,11 @@ class Rs12SnapshotTest {
         compose.setContent {
             Column(Modifier.background(Ridge.bg100).padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 // The board's night: 7h 18m against 6h 12m + 54m + 1h.
-                RidgeHoursVsNeededCard(438.0, SleepNeedSplit(372.0, 54, 60), 90.0, "", onHowRestWorks = {})
+                RidgeHoursVsNeededCard(438.0, SleepNeedSplit(372.0, 54, 60))
                 // No Effort history ("—"), no debt, no Rest score.
-                RidgeHoursVsNeededCard(400.0, SleepNeedSplit(480.0, null, 0), null, "Whoop", onHowRestWorks = {})
+                RidgeHoursVsNeededCard(400.0, SleepNeedSplit(480.0, null, 0))
                 // Slept past the need: the bar fills the track, the label keeps the real %.
-                RidgeHoursVsNeededCard(560.0, SleepNeedSplit(480.0, 0, 0), 97.0, "", onHowRestWorks = {})
+                RidgeHoursVsNeededCard(560.0, SleepNeedSplit(480.0, 0, 0))
             }
         }
         compose.onRoot().captureRoboImage("src/test/snapshots/ridge/rs12_hours_vs_needed.png")

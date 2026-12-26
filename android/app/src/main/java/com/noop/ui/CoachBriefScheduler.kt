@@ -8,8 +8,8 @@ import android.content.SharedPreferences
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.work.CoroutineWorker
-import androidx.work.ExistingPeriodicWorkPolicy
-import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.glance.appwidget.updateAll
@@ -41,7 +41,10 @@ import java.util.concurrent.TimeUnit
 object CoachBriefScheduler {
 
     /** Unique work name so every (re)schedule + cancel addresses the SAME daily job. */
-    private const val WORK_NAME = "noop_coach_brief_daily"
+    private const val WORK_NAME = "noop_coach_brief_next"
+
+    /** The repeating job used until RS-16. Its 24 h period drifted away from the chosen time, so it is cancelled. */
+    private const val LEGACY_WORK_NAME = "noop_coach_brief_daily"
 
     /**
      * (Re)schedule the daily brief from the persisted [CoachBriefSettings]. No-op + cancels any
@@ -50,6 +53,7 @@ object CoachBriefScheduler {
      */
     fun reschedule(context: Context, settings: CoachBriefSettings = CoachBriefSettings.from(context)) {
         val wm = WorkManager.getInstance(context.applicationContext)
+        wm.cancelUniqueWork(LEGACY_WORK_NAME)
         // The Coach master switch vetoes the brief outright. Checked HERE as well as where the switch is
         // flipped, because cancelling once is not enough: anything that reschedules later (a settings
         // change, a boot receiver, a time edit) would re-arm a background provider call for a wearer who
@@ -69,13 +73,20 @@ object CoachBriefScheduler {
             publishToWidgetSync(context, null)  // K10: clear the widget when the feature is turned off
             return
         }
-        val initialDelayMs = delayToNextOccurrenceMs(settings.timeMinutes)
-        val request = PeriodicWorkRequestBuilder<CoachBriefWorker>(1, TimeUnit.DAYS)
-            .setInitialDelay(initialDelayMs, TimeUnit.MILLISECONDS)
+        // KEEP: an app start never pushes back a run that is already waiting. A time-of-day CHANGE goes
+        // through [applyTimeChange] instead.
+        enqueueNext(context, settings, ExistingWorkPolicy.KEEP)
+    }
+
+    /**
+     * One run at the next wall-clock occurrence of the chosen time. Each run books the following one, so a run
+     * that Android delays does not move the time of the days after it, as a 24 h repeating job did.
+     */
+    private fun enqueueNext(context: Context, settings: CoachBriefSettings, policy: ExistingWorkPolicy) {
+        val request = OneTimeWorkRequestBuilder<CoachBriefWorker>()
+            .setInitialDelay(delayToNextOccurrenceMs(settings.timeMinutes), TimeUnit.MILLISECONDS)
             .build()
-        // KEEP: an already-scheduled daily brief keeps its existing period anchor rather than being
-        // reset every app-start. A time-of-day CHANGE goes through [applyTimeChange] instead.
-        wm.enqueueUniquePeriodicWork(WORK_NAME, ExistingPeriodicWorkPolicy.KEEP, request)
+        WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(WORK_NAME, policy, request)
     }
 
     /** Force a fresh schedule (cancel then enqueue) so a changed time-of-day takes effect immediately. */
@@ -86,7 +97,9 @@ object CoachBriefScheduler {
 
     /** Cancel the daily brief entirely. */
     fun cancel(context: Context) {
-        WorkManager.getInstance(context.applicationContext).cancelUniqueWork(WORK_NAME)
+        val wm = WorkManager.getInstance(context.applicationContext)
+        wm.cancelUniqueWork(LEGACY_WORK_NAME)
+        wm.cancelUniqueWork(WORK_NAME)
     }
 
     /**
@@ -264,6 +277,8 @@ object CoachBriefScheduler {
             val ctx = applicationContext
             val settings = CoachBriefSettings.from(ctx)
             if (!settings.enabled) return Result.success()
+            // Booked first, so a generation that fails or is stopped part-way still leaves tomorrow's run.
+            enqueueNext(ctx, settings, ExistingWorkPolicy.APPEND_OR_REPLACE)
             if (settings.lastRunDayKey == dayKey()) return Result.success() // already ran today
 
             val text = generateNow(ctx)

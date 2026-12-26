@@ -2,21 +2,28 @@ package com.noop.ingest
 
 import android.content.Context
 import android.net.Uri
+import com.noop.data.FoodDay
+import com.noop.data.FoodEntry
 import com.noop.data.ImportSummary
 import com.noop.data.MetricSeriesRow
 import com.noop.data.WhoopRepository
 import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
 import java.time.ZoneOffset
 
 /**
  * Imports a nutrition CSV (daily calories / macros / body weight) into the local Room store.
  *
- * Kotlin mirror of the macOS Swift nutrition lane: SAME source id and SAME long-format
- * metricSeries keys, so charts and the AI coach read one vocabulary on both platforms:
+ * Writes both:
+ *   1. Long-format `metricSeries` rows (identical to the macOS Swift lane):
+ *        source (deviceId) : "nutrition-csv"
+ *        keys              : calories_in (kcal), protein_g, carbs_g, fat_g, weight (kg)
+ *   2. Daily `foodDay` and `foodEntry` rows (sourcePackage = "nutrition-csv") so the Food page
+ *      and Today food / protein / sugar / sodium widgets immediately update.
  *
- *   source (deviceId) : "nutrition-csv"
- *   keys              : calories_in (kcal), protein_g, carbs_g, fat_g, weight (kg)
+ * Per-day precedence rule (RS-13 #1): when a calendar day already has Health Connect food data,
+ * Health Connect wins — the CSV day is skipped and existing Health Connect rows are untouched.
  *
  * Three header shapes are recognised explicitly (after [HeaderNorm] normalization):
  *
@@ -26,18 +33,18 @@ import java.time.ZoneOffset
  *   3. Cronometer daily — `Date, Completed, Energy (kcal), Protein (g), Carbs (g), Fat (g)`
  *
  * plus a tolerant fallback: any CSV with a recognisable date column and at least one column
- * whose normalized header *contains* calorie/energy, protein, carb, fat or weight imports too.
- * "Saturated/trans/poly/mono/body fat" are never mistaken for total fat, and "burned"/"goal"
- * energy columns are never mistaken for intake. A weight column whose header says lb/lbs is
- * converted to kilograms so the stored `weight` key is always kg.
+ * whose normalized header *contains* calorie/energy, protein, carb, fat, fibre, sugar, sodium,
+ * caffeine or weight imports too. "Saturated/trans/poly/mono/body fat" are never mistaken for
+ * total fat, and "burned"/"goal" energy columns are never mistaken for intake. A weight column
+ * whose header says lb/lbs is converted to kilograms so the stored `weight` key is always kg.
  *
  * The whole pipeline is tolerant: rows without a parsable date are skipped, blank cells
  * contribute nothing, duplicate-day intake rows (meal logs) sum, and the last weight of a
- * day wins. Parsing is pure ([parse]) so it is JVM unit-testable (NutritionCsvImporterTest).
+ * day wins. Parsing is pure ([parse], [parseFood]) so it is JVM unit-testable.
  */
 object NutritionCsvImporter {
 
-    /** Room deviceId for everything this importer writes — identical to the Swift lane. */
+    /** Room deviceId / FoodEntry sourcePackage for everything this importer writes. */
     const val SOURCE_ID = "nutrition-csv"
 
     private const val SOURCE_LABEL = "Nutrition"
@@ -55,9 +62,18 @@ object NutritionCsvImporter {
     /** Input ceiling — a nutrition CSV is tiny; 64 MB is already absurdly generous. */
     private const val MAX_BYTES = 64L shl 20
 
+    /** True when [foodDay] was populated solely by a Nutrition CSV import (not Health Connect). */
+    fun isCsvOwned(foodDay: FoodDay): Boolean = foodDay.sourcePackages == SOURCE_ID
+
+    /** Parsed food entries and per-day summaries produced from a nutrition CSV table. */
+    internal data class ParsedFood(
+        val entries: List<FoodEntry>,
+        val days: List<FoodDay>,
+    )
+
     /**
      * Public entry point the UI calls. Reads the SAF [uri] via the content resolver,
-     * parses it with the shared tolerant [CsvTable], upserts long-format rows through
+     * parses it with the shared tolerant [CsvTable], upserts long-format and food rows through
      * [repo] under [deviceId] (defaults to "nutrition-csv") and returns an [ImportSummary].
      */
     suspend fun importCsv(
@@ -74,6 +90,23 @@ object NutritionCsvImporter {
         }
 
         val table = CsvTable.fromData(bytes)
+        return importTable(table, repo, deviceId)
+    }
+
+    /**
+     * Core import logic operating on an already-parsed [CsvTable] so it can be exercised directly
+     * against an in-memory Room [WhoopRepository] in unit tests.
+     *
+     * Enforces per-day Health Connect precedence: any calendar day that already has a non-CSV
+     * [FoodDay] in [repo] is preserved untouched and reported as skipped.
+     */
+    internal suspend fun importTable(
+        table: CsvTable,
+        repo: WhoopRepository,
+        deviceId: String = SOURCE_ID,
+        zone: ZoneId = ZoneId.systemDefault(),
+        nowSec: Long = System.currentTimeMillis() / 1000L,
+    ): ImportSummary {
         if (table.rows.isEmpty()) {
             return ImportSummary.failure(SOURCE_LABEL, "CSV contained no data rows.")
         }
@@ -85,33 +118,73 @@ object NutritionCsvImporter {
             )
         }
 
-        val rows = parse(table, deviceId)
-        if (rows.isEmpty()) {
+        val metricRows = parse(table, deviceId)
+        val parsedFood = parseFood(table, zone = zone, nowSec = nowSec)
+        if (metricRows.isEmpty() && parsedFood.days.isEmpty()) {
             return ImportSummary.failure(
                 SOURCE_LABEL,
                 "No usable nutrition rows (check the date column format).",
             )
         }
 
-        repo.upsertDevice(deviceId, name = "Nutrition CSV")
-        repo.upsertMetricSeries(rows)
+        val hcOwnedDays: Set<String> = if (parsedFood.days.isNotEmpty()) {
+            val minDay = parsedFood.days.minOf { it.day }
+            val maxDay = parsedFood.days.maxOf { it.day }
+            repo.foodDaysInRange(minDay, maxDay)
+                .filter { !isCsvOwned(it) }
+                .mapTo(HashSet()) { it.day }
+        } else {
+            emptySet()
+        }
 
-        val days = rows.map { it.day }
-        val firstDay = days.minOrNull()
-        val lastDay = days.maxOrNull()
-        val dayCount = days.toHashSet().size
+        val foodDaysToImport = parsedFood.days.filter { it.day !in hcOwnedDays }
+        val foodEntriesToImport = parsedFood.entries.filter { it.day !in hcOwnedDays }
+        val skippedHcDays = parsedFood.days.size - foodDaysToImport.size
+        val metricRowsToImport = metricRows.filter { it.key == KEY_WEIGHT || it.day !in hcOwnedDays }
+
+        if (metricRowsToImport.isNotEmpty()) {
+            repo.upsertDevice(deviceId, name = "Nutrition CSV")
+            repo.upsertMetricSeries(metricRowsToImport)
+        }
+        if (foodDaysToImport.isNotEmpty()) {
+            repo.upsertCsvFoodDays(
+                daysToReplace = foodDaysToImport.map { it.day },
+                sourcePackage = SOURCE_ID,
+                entries = foodEntriesToImport,
+                days = foodDaysToImport,
+            )
+        }
+
+        val counts = LinkedHashMap<String, Int>()
+        if (metricRowsToImport.isNotEmpty()) counts["metricSeries"] = metricRowsToImport.size
+        if (foodDaysToImport.isNotEmpty()) counts["foodDay"] = foodDaysToImport.size
+        if (foodEntriesToImport.isNotEmpty()) counts["foodEntry"] = foodEntriesToImport.size
+
+        val importedDays = (metricRowsToImport.map { it.day } + foodDaysToImport.map { it.day }).toHashSet()
+        val firstDay = importedDays.minOrNull()
+        val lastDay = importedDays.maxOrNull()
+        val rangeSuffix = if (firstDay != null && lastDay != null) " ($firstDay → $lastDay)" else ""
+        fun dayWord(n: Int) = if (n == 1) "day" else "days"
+
+        val message = when {
+            parsedFood.days.isNotEmpty() && foodDaysToImport.isNotEmpty() && skippedHcDays > 0 ->
+                "Imported ${foodDaysToImport.size} nutrition ${dayWord(foodDaysToImport.size)}$rangeSuffix; " +
+                    "skipped $skippedHcDays ${dayWord(skippedHcDays)} already in Health Connect."
+            parsedFood.days.isNotEmpty() && foodDaysToImport.isNotEmpty() ->
+                "Imported ${foodDaysToImport.size} nutrition ${dayWord(foodDaysToImport.size)}$rangeSuffix."
+            parsedFood.days.isNotEmpty() && skippedHcDays > 0 ->
+                "Skipped $skippedHcDays nutrition ${dayWord(skippedHcDays)} already in Health Connect."
+            else ->
+                "Imported ${metricRowsToImport.size} nutrition values across ${importedDays.size} " +
+                    "${dayWord(importedDays.size)}$rangeSuffix."
+        }
 
         return ImportSummary(
             source = SOURCE_LABEL,
-            counts = linkedMapOf("metricSeries" to rows.size),
+            counts = counts,
             firstDay = firstDay,
             lastDay = lastDay,
-            message = buildString {
-                append("Imported ${rows.size} nutrition values across $dayCount day")
-                if (dayCount != 1) append("s")
-                if (firstDay != null && lastDay != null) append(" ($firstDay → $lastDay)")
-                append(".")
-            },
+            message = message,
         )
     }
 
@@ -127,6 +200,14 @@ object NutritionCsvImporter {
         val weight: String?,
         /** True when the weight header declares pounds — values convert to kg on import. */
         val weightIsPounds: Boolean,
+        val meal: String? = null,
+        val fibre: String? = null,
+        val sugar: String? = null,
+        val sodium: String? = null,
+        /** True when the sodium header declares grams rather than milligrams. */
+        val sodiumIsGrams: Boolean = false,
+        val caffeine: String? = null,
+        val saturatedFat: String? = null,
     )
 
     /**
@@ -144,6 +225,8 @@ object NutritionCsvImporter {
             ?: fallback { "date" in it }
             ?: fallback { it == "time" || "timestamp" in it }
             ?: return null
+
+        val meal = exact("meal", "meal_name", "meal_type")
 
         // Intake energy. Never bind "burned"/"goal" columns (e.g. "Energy burned (cal)").
         val calories = exact(
@@ -168,6 +251,23 @@ object NutritionCsvImporter {
                     "mono" !in it && "body" !in it && "goal" !in it
             }
 
+        val fibre = exact("fiber_g", "fibre_g", "dietary_fiber_g", "dietary_fibre_g", "fiber", "fibre")
+            ?: fallback { ("fiber" in it || "fibre" in it) && "goal" !in it }
+
+        val sugar = exact("sugar_g", "sugars_g", "sugar", "sugars")
+            ?: fallback { "sugar" in it && "goal" !in it }
+
+        val sodium = exact("sodium_mg", "sodium", "sodium_g")
+            ?: fallback { "sodium" in it && "goal" !in it }
+        val sodiumIsGrams = sodium != null &&
+            (sodium.endsWith("_g") || "_grams" in sodium) && !sodium.endsWith("_mg")
+
+        val caffeine = exact("caffeine_mg", "caffeine")
+            ?: fallback { "caffeine" in it && "goal" !in it }
+
+        val saturatedFat = exact("saturated_fat_g", "saturated_fat", "sat_fat_g")
+            ?: fallback { "saturated" in it && "fat" in it && "goal" !in it }
+
         val weight = exact(
             "weight", "weight_kg", "body_weight", "bodyweight", "body_weight_kg",
             "weight_lb", "weight_lbs", "body_mass", "body_mass_kg",
@@ -175,10 +275,28 @@ object NutritionCsvImporter {
         val weightIsPounds = weight != null &&
             (weight.endsWith("_lb") || weight.endsWith("_lbs") || "_lb_" in weight || "pound" in weight)
 
-        if (calories == null && protein == null && carbs == null && fat == null && weight == null) {
+        if (calories == null && protein == null && carbs == null && fat == null &&
+            fibre == null && sugar == null && sodium == null && caffeine == null &&
+            saturatedFat == null && weight == null
+        ) {
             return null
         }
-        return NutritionColumns(date, calories, protein, carbs, fat, weight, weightIsPounds)
+        return NutritionColumns(
+            date = date,
+            calories = calories,
+            protein = protein,
+            carbs = carbs,
+            fat = fat,
+            weight = weight,
+            weightIsPounds = weightIsPounds,
+            meal = meal,
+            fibre = fibre,
+            sugar = sugar,
+            sodium = sodium,
+            sodiumIsGrams = sodiumIsGrams,
+            caffeine = caffeine,
+            saturatedFat = saturatedFat,
+        )
     }
 
     // MARK: - Pure row parsing (JVM unit-testable)
@@ -235,6 +353,168 @@ object NutritionCsvImporter {
             add(KEY_WEIGHT, acc.weight)
         }
         return out
+    }
+
+    private class FoodDayAcc {
+        var calories: Double? = null
+        var protein: Double? = null
+        var carbs: Double? = null
+        var fat: Double? = null
+        var fibre: Double? = null
+        var sugar: Double? = null
+        var sodiumMg: Double? = null
+        var caffeineMg: Double? = null
+        var saturatedFatG: Double? = null
+
+        fun hasAny(): Boolean =
+            calories != null || protein != null || carbs != null || fat != null ||
+                fibre != null || sugar != null || sodiumMg != null || caffeineMg != null ||
+                saturatedFatG != null
+    }
+
+    /**
+     * CSV table → [FoodEntry] and [FoodDay] rows tagged with [SOURCE_ID] ("nutrition-csv").
+     * Per-meal exports (rows with a non-blank meal column) become individual meal entries;
+     * daily summary exports aggregate duplicate rows per day into a single "Daily total" entry.
+     * Weight-only rows with no nutrition values are skipped.
+     */
+    internal fun parseFood(
+        table: CsvTable,
+        zone: ZoneId = ZoneId.systemDefault(),
+        nowSec: Long = System.currentTimeMillis() / 1000L,
+    ): ParsedFood {
+        val cols = resolveColumns(table.normalizedHeaders) ?: return ParsedFood(emptyList(), emptyList())
+
+        val entries = ArrayList<FoodEntry>()
+        val perDayIndex = HashMap<String, Int>()
+        val dailyTotals = LinkedHashMap<String, FoodDayAcc>()
+
+        for (row in table.rows) {
+            val day = parseDay(row.cell(cols.date)) ?: continue
+            fun nonNegative(header: String?): Double? {
+                header ?: return null
+                val v = row.double(header) ?: return null
+                return if (v.isFinite() && v >= 0.0) v else null
+            }
+            val cal = nonNegative(cols.calories)
+            val pro = nonNegative(cols.protein)
+            val carb = nonNegative(cols.carbs)
+            val fat = nonNegative(cols.fat)
+            val fibre = nonNegative(cols.fibre)
+            val sugar = nonNegative(cols.sugar)
+            val sodium = nonNegative(cols.sodium)?.let { if (cols.sodiumIsGrams) it * 1000.0 else it }
+            val caffeine = nonNegative(cols.caffeine)
+            val satFat = nonNegative(cols.saturatedFat)
+
+            if (cal == null && pro == null && carb == null && fat == null &&
+                fibre == null && sugar == null && sodium == null && caffeine == null && satFat == null
+            ) {
+                continue
+            }
+
+            val mealName = cols.meal?.let { row.cell(it)?.trim()?.takeIf(String::isNotEmpty) }
+            if (mealName != null) {
+                val idx = perDayIndex.getOrDefault(day, 0)
+                perDayIndex[day] = idx + 1
+                val mealType = mealTypeFromName(mealName)
+                val ts = mealTimestampSec(day, mealType, idx, zone)
+                val micros = if (satFat != null && satFat > 0.0) {
+                    NutritionImporter.encodeMicronutrients(mapOf("saturated_fat_g" to satFat))
+                } else {
+                    null
+                }
+                entries.add(
+                    FoodEntry(
+                        hcRecordId = "$SOURCE_ID:$day:$idx",
+                        day = day,
+                        startTs = ts,
+                        endTs = ts,
+                        mealType = mealType,
+                        name = mealName,
+                        energyKcal = cal,
+                        proteinG = pro,
+                        carbsG = carb,
+                        fatG = fat,
+                        fibreG = fibre,
+                        sugarG = sugar,
+                        sodiumMg = sodium,
+                        caffeineMg = caffeine,
+                        micronutrientsJson = micros,
+                        sourcePackage = SOURCE_ID,
+                        updatedAt = nowSec,
+                    ),
+                )
+            } else {
+                val acc = dailyTotals.getOrPut(day) { FoodDayAcc() }
+                fun add(cur: Double?, v: Double?): Double? = if (v == null) cur else (cur ?: 0.0) + v
+                acc.calories = add(acc.calories, cal)
+                acc.protein = add(acc.protein, pro)
+                acc.carbs = add(acc.carbs, carb)
+                acc.fat = add(acc.fat, fat)
+                acc.fibre = add(acc.fibre, fibre)
+                acc.sugar = add(acc.sugar, sugar)
+                acc.sodiumMg = add(acc.sodiumMg, sodium)
+                acc.caffeineMg = add(acc.caffeineMg, caffeine)
+                acc.saturatedFatG = add(acc.saturatedFatG, satFat)
+            }
+        }
+
+        for ((day, acc) in dailyTotals) {
+            if (!acc.hasAny()) continue
+            val idx = perDayIndex.getOrDefault(day, 0)
+            perDayIndex[day] = idx + 1
+            val ts = mealTimestampSec(day, mealType = 0, index = idx, zone = zone)
+            val micros = acc.saturatedFatG?.takeIf { it > 0.0 }?.let {
+                NutritionImporter.encodeMicronutrients(mapOf("saturated_fat_g" to it))
+            }
+            entries.add(
+                FoodEntry(
+                    hcRecordId = "$SOURCE_ID:$day:$idx",
+                    day = day,
+                    startTs = ts,
+                    endTs = ts,
+                    mealType = 0,
+                    name = "Daily total",
+                    energyKcal = acc.calories,
+                    proteinG = acc.protein,
+                    carbsG = acc.carbs,
+                    fatG = acc.fat,
+                    fibreG = acc.fibre,
+                    sugarG = acc.sugar,
+                    sodiumMg = acc.sodiumMg,
+                    caffeineMg = acc.caffeineMg,
+                    micronutrientsJson = micros,
+                    sourcePackage = SOURCE_ID,
+                    updatedAt = nowSec,
+                ),
+            )
+        }
+
+        val days = NutritionImporter.aggregateDays(entries, updatedAt = nowSec)
+        return ParsedFood(entries = entries, days = days)
+    }
+
+    private fun mealTypeFromName(name: String): Int {
+        val norm = name.lowercase()
+        return when {
+            "breakfast" in norm -> 1
+            "lunch" in norm -> 2
+            "dinner" in norm || "supper" in norm -> 3
+            "snack" in norm -> 4
+            else -> 0
+        }
+    }
+
+    private fun mealTimestampSec(day: String, mealType: Int, index: Int, zone: ZoneId): Long {
+        val date = LocalDate.parse(day)
+        val hour = when (mealType) {
+            1 -> 8
+            2 -> 13
+            3 -> 19
+            4 -> 16
+            else -> 12
+        }
+        return date.atTime(hour, 0).atZone(zone).toEpochSecond() + index.toLong()
     }
 
     // MARK: - Day parsing

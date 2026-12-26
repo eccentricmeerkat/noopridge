@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlin.math.roundToInt
 
 /**
@@ -771,8 +772,11 @@ class WhoopRepository(
                 if (existing == null) {
                     dao.insertSleepSession(candidate)
                 } else {
-                    SleepSessionUpsertPolicy.merge(existing, candidate)?.let {
-                        dao.updateSleepSession(it)
+                    val merged = SleepSessionUpsertPolicy.merge(existing, candidate)
+                    if (merged != null) {
+                        dao.updateSleepSession(merged)
+                    } else if (existing.zoneId == null && candidate.zoneId != null) {
+                        dao.updateSleepSession(existing.copy(zoneId = candidate.zoneId))
                     }
                 }
             }
@@ -857,6 +861,7 @@ class WhoopRepository(
                 endTs = safeEndTs,
                 userEdited = true,
                 stagesJSON = reclipped ?: session.stagesJSON,
+                zoneId = session.zoneId ?: java.time.ZoneId.systemDefault().id,
             )),
         )
     }
@@ -1023,6 +1028,7 @@ class WhoopRepository(
                 stagesJSON = stagesJSON,
                 userEdited = true,
                 startTsAdjusted = null,
+                zoneId = java.time.ZoneId.systemDefault().id,
             ),
         )
     }
@@ -1110,6 +1116,12 @@ class WhoopRepository(
         dao.sessionSleepStateJson(deviceId, sessionStart)?.let { decodeIntArray(it) }
 
     suspend fun upsertMetricSeries(rows: List<MetricSeriesRow>) = dao.upsertMetricSeries(rows)
+
+    /** RS-12a: every series point of one source on one day. */
+    suspend fun metricSeriesForDay(deviceId: String, day: String): List<MetricSeriesRow> = dao.metricSeriesForDay(deviceId, day)
+
+    /** RS-12a: emits on any write to the tables Today's widgets read. */
+    fun widgetTablesFlow(): Flow<Int> = dao.widgetTablesFlow()
     suspend fun deleteMetricSeriesPoint(deviceId: String, day: String, key: String) =
         dao.deleteMetricSeriesPoint(deviceId, day, key)
     suspend fun deleteMetricSeries(deviceId: String, key: String) =
@@ -1777,6 +1789,24 @@ class WhoopRepository(
     suspend fun appleDailyCount(deviceId: String, from: String, to: String): Int =
         dao.appleDailyCount(deviceId, from, to)
 
+    /**
+     * Newest valid imported body weight across Health Connect and Apple Health, or null when no
+     * imported weight exists. Single source of truth for RS-7-03 imported-weight precedence.
+     */
+    suspend fun latestImportedWeight(): ImportedWeight? = runCatching {
+        val apple = listOfNotNull(dao.latestAppleDailyWithWeight(APPLE_HEALTH_SOURCE))
+        val hc = listOfNotNull(dao.latestAppleDailyWithWeight(HEALTH_CONNECT_SOURCE))
+        EffectiveWeight.latestImported(apple = apple, healthConnect = hc)
+    }.getOrNull()
+
+    /** The imported trend weight for calculations (see [EffectiveWeight.trendImported]), or null with no imported reading. */
+    suspend fun trendImportedWeight(): ImportedWeight? = runCatching {
+        EffectiveWeight.trendImported(
+            apple = dao.appleDaily(APPLE_HEALTH_SOURCE, "0000-01-01", "9999-12-31"),
+            healthConnect = dao.appleDaily(HEALTH_CONNECT_SOURCE, "0000-01-01", "9999-12-31"),
+        )
+    }.getOrNull()
+
     /** All cached daily metrics for a device, oldest first. Feeds com.noop.analytics.IllnessWatch. */
     suspend fun days(deviceId: String): List<DailyMetric> = dao.days(deviceId)
 
@@ -1934,11 +1964,29 @@ class WhoopRepository(
         // those days the computed sleep fields win over a re-imported night. Pool the edited sessions across
         // every computed source in the union so a re-add doesn't lose an earlier-id edit's precedence.
         val editedSessions = computedSourceIds(deviceId).flatMap { dao.editedSleepSessions(it) }
-        return mergeActivityFileSteps(
-            mergeDaily(imported = imported, computed = computed, userEditedDays = userEditedDays(editedSessions)),
-            activityFile,
+        val spo2 = importedSpo2ByDay(
+            dao.metricSeries(APPLE_HEALTH_SOURCE, SPO2_SERIES_KEY, SERIES_ALL_FROM, SERIES_ALL_TO),
+            dao.metricSeries(HEALTH_CONNECT_SOURCE, SPO2_SERIES_KEY, SERIES_ALL_FROM, SERIES_ALL_TO),
+        )
+        return fillImportedSpo2(
+            mergeActivityFileSteps(
+                mergeDaily(imported = imported, computed = computed, userEditedDays = userEditedDays(editedSessions)),
+                activityFile,
+            ),
+            spo2,
         )
     }
+
+    /** RS-5d: [importedSpo2ByDay] as a flow, so the merged dashboards refresh when an import lands (and only then). */
+    private fun importedSpo2Flow(): Flow<Map<String, Double>> =
+        combine(
+            dao.metricSeriesFlow(APPLE_HEALTH_SOURCE, SPO2_SERIES_KEY, SERIES_ALL_FROM, SERIES_ALL_TO),
+            dao.metricSeriesFlow(HEALTH_CONNECT_SOURCE, SPO2_SERIES_KEY, SERIES_ALL_FROM, SERIES_ALL_TO),
+        ) { apple, hc -> importedSpo2ByDay(apple, hc) }
+            // RS-5k: a scoring pass writes the computed daily rows and their series rows in one transaction, so Room
+            // re-runs these queries too; without this the merged days were rebuilt a second time per pass for an
+            // unchanged map.
+            .distinctUntilChanged()
 
     /**
      * Union ([unionByDay]) of one daily flow per source id, emitting whenever any source changes. For the
@@ -1968,10 +2016,14 @@ class WhoopRepository(
             unionDaysFlow(computedSourceIds(deviceId).map { dao.daysFlow(it) }),
             dao.daysFlow(ACTIVITY_FILE_SOURCE),
             editedSleepSessionsFlow(deviceId),
-        ) { imported, computed, activityFile, edited ->
-            mergeActivityFileSteps(
-                mergeDaily(imported = imported, computed = computed, userEditedDays = userEditedDays(edited)),
-                activityFile,
+            importedSpo2Flow(),
+        ) { imported, computed, activityFile, edited, spo2 ->
+            fillImportedSpo2(
+                mergeActivityFileSteps(
+                    mergeDaily(imported = imported, computed = computed, userEditedDays = userEditedDays(edited)),
+                    activityFile,
+                ),
+                spo2,
             )
         }
 
@@ -1996,12 +2048,16 @@ class WhoopRepository(
             unionDaysFlow(computedSourceIds(deviceId).map { dao.recentDaysFlow(it, RECENT_DAYS_CAP) }),
             dao.recentDaysFlow(ACTIVITY_FILE_SOURCE, RECENT_DAYS_CAP),
             editedSleepSessionsFlow(deviceId),
-        ) { imported, computed, activityFile, edited ->
+            importedSpo2Flow(),
+        ) { imported, computed, activityFile, edited, spo2 ->
             // recentDaysFlow returns newest-first (DESC LIMIT); mergeDaily re-sorts ascending by day, so the
             // emitted order matches daysMergedFlow exactly.
-            mergeActivityFileSteps(
-                mergeDaily(imported = imported, computed = computed, userEditedDays = userEditedDays(edited)),
-                activityFile,
+            fillImportedSpo2(
+                mergeActivityFileSteps(
+                    mergeDaily(imported = imported, computed = computed, userEditedDays = userEditedDays(edited)),
+                    activityFile,
+                ),
+                spo2,
             )
         }
 
@@ -2272,6 +2328,150 @@ class WhoopRepository(
     suspend fun latestHr(deviceId: String): HrSample? = dao.latestHr(deviceId)
     suspend fun latestBattery(deviceId: String): BatterySample? = dao.latestBattery(deviceId)
 
+    // MARK: - Ridge-S4 (R2-S4-02): Health Connect food & nutrition cache
+
+    suspend fun upsertFoodEntries(rows: List<FoodEntry>) {
+        if (rows.isNotEmpty()) dao.upsertFoodEntries(rows)
+    }
+
+    suspend fun upsertFoodDays(rows: List<FoodDay>) {
+        if (rows.isNotEmpty()) dao.upsertFoodDays(rows)
+    }
+
+    suspend fun upsertCsvFoodDays(
+        daysToReplace: List<String>,
+        sourcePackage: String,
+        entries: List<FoodEntry>,
+        days: List<FoodDay>,
+    ) = dao.upsertCsvFoodDays(daysToReplace, sourcePackage, entries, days)
+
+    suspend fun foodDaysCountForSource(sourcePackages: String): Int =
+        dao.foodDaysCountForSource(sourcePackages)
+
+    suspend fun replaceFoodWindow(
+        fromDay: String,
+        toDay: String,
+        entries: List<FoodEntry>,
+        days: List<FoodDay>,
+    ) = dao.replaceFoodWindow(fromDay, toDay, entries, days)
+
+    suspend fun foodEntriesForDay(day: String): List<FoodEntry> = dao.foodEntriesForDay(day)
+
+    suspend fun foodEntriesInRange(fromDay: String, toDay: String): List<FoodEntry> =
+        dao.foodEntriesInRange(fromDay, toDay)
+
+    suspend fun foodDay(day: String): FoodDay? = dao.foodDay(day)
+
+    suspend fun foodDaysInRange(fromDay: String, toDay: String): List<FoodDay> =
+        dao.foodDaysInRange(fromDay, toDay)
+
+    /** Ridge-S6 / RS-12d: Lift Log queries for live muscle-load, strength-volume, and Strength workout detail. */
+    suspend fun liftSessionsSince(sinceTs: Long): List<LiftSessionRow> = dao.liftSessionsSince(sinceTs)
+
+    suspend fun liftSessionsBefore(beforeTs: Long): List<LiftSessionRow> = dao.liftSessionsBefore(beforeTs)
+
+    suspend fun liftSessionById(id: String): LiftSessionRow? = dao.liftSessionById(id)
+
+    suspend fun liftSessionNear(targetTs: Long, toleranceSec: Long = 900L): LiftSessionRow? =
+        dao.liftSessionNear(targetTs - toleranceSec, targetTs + toleranceSec, targetTs)
+
+    suspend fun liftSetsForSession(sessionId: String): List<LiftSetEntity> =
+        dao.liftSetsForSession(sessionId)
+
+    suspend fun liftSetsForSessions(sessionIds: List<String>): List<LiftSetEntity> {
+        if (sessionIds.isEmpty()) return emptyList()
+        if (sessionIds.size <= 500) return dao.liftSetsForSessions(sessionIds)
+        return sessionIds.chunked(500).flatMap { dao.liftSetsForSessions(it) }
+    }
+
+    suspend fun liftExercises(): List<LiftExerciseRow> = dao.liftExercises()
+
+    /** RS-12d: persist user-rated session RPE and session notes on a lift session. */
+    suspend fun updateLiftSessionFeedback(id: String, sessionRpe: Double?, note: String?) =
+        dao.updateLiftSessionFeedback(id, sessionRpe, note)
+
+    /** RS-11 / RS-12d: store an imported lifting log's sessions and sets, merging cleanly without duplicates or clobbering user edits. */
+    suspend fun replaceLiftLog(sessions: List<LiftSessionRow>, sets: List<LiftSetEntity>) =
+        dao.replaceLiftLog(sessions, sets)
+
+    // MARK: - Ridge-S5: Mindfulness sessions
+
+    suspend fun upsertMindSession(row: MindSessionRow) = dao.upsertMindSession(row)
+    suspend fun upsertMindSessions(rows: List<MindSessionRow>) {
+        if (rows.isNotEmpty()) dao.upsertMindSessions(rows)
+    }
+    suspend fun mindSessionsInRange(fromDay: String, toDay: String): List<MindSessionRow> =
+        dao.mindSessionsInRange(fromDay, toDay)
+    suspend fun mindSessionsAll(): List<MindSessionRow> = dao.mindSessionsAll()
+    fun mindSessionsAllFlow(): Flow<List<MindSessionRow>> = dao.mindSessionsAllFlow()
+    suspend fun mindSessionsRecent(limit: Int = 20): List<MindSessionRow> = dao.mindSessionsRecent(limit)
+    suspend fun mindSessionByHcRecordId(hcRecordId: String): MindSessionRow? =
+        dao.mindSessionByHcRecordId(hcRecordId)
+    suspend fun mindSessionByClientRecordId(clientRecordId: String): MindSessionRow? =
+        dao.mindSessionByClientRecordId(clientRecordId)
+    suspend fun mindSessionsPendingHcWriteback(): List<MindSessionRow> =
+        dao.mindSessionsPendingHcWriteback()
+    suspend fun markMindSessionWrittenToHc(id: String, hcRecordId: String, clientRecordId: String) =
+        dao.markMindSessionWrittenToHc(id, hcRecordId, clientRecordId)
+    suspend fun deleteMindSession(id: String) = dao.deleteMindSession(id)
+
+    // MARK: - Ridge-S8: Goals core
+
+    suspend fun upsertGoal(row: GoalRow) = dao.upsertGoal(row)
+    suspend fun upsertGoals(rows: List<GoalRow>) {
+        if (rows.isNotEmpty()) dao.upsertGoals(rows)
+    }
+    suspend fun goalsAll(): List<GoalRow> = dao.goalsAll()
+
+    /** Archives every live long-term goal but the newest (and their habits); returns how many rows it archived. */
+    suspend fun retireExtraLongTermGoals(nowSec: Long = System.currentTimeMillis() / 1000): Int {
+        val extra = com.noop.analytics.GoalDecompositionEngine.extraLongTermGoals(dao.goalsAll())
+        // Nearly every launch has nothing to retire: no write transaction then.
+        if (extra.isEmpty()) return 0
+        upsertGoals(extra.map { it.copy(updatedAt = nowSec) })
+        return extra.size
+    }
+    fun goalsAllFlow(): Flow<List<GoalRow>> = dao.goalsAllFlow()
+    suspend fun goalsByKind(kind: String): List<GoalRow> = dao.goalsByKind(kind)
+    suspend fun childGoals(parentGoalId: String): List<GoalRow> = dao.childGoals(parentGoalId)
+    suspend fun goalById(id: String): GoalRow? = dao.goalById(id)
+    suspend fun deleteGoal(id: String) = dao.deleteGoal(id)
+
+    suspend fun upsertGoalPeriod(row: GoalPeriodRow) = dao.upsertGoalPeriod(row)
+    suspend fun upsertGoalPeriods(rows: List<GoalPeriodRow>) {
+        if (rows.isNotEmpty()) dao.upsertGoalPeriods(rows)
+    }
+    suspend fun goalPeriodsForGoal(goalId: String): List<GoalPeriodRow> = dao.goalPeriodsForGoal(goalId)
+    suspend fun goalPeriodsAll(): List<GoalPeriodRow> = dao.goalPeriodsAll()
+    fun goalPeriodsAllFlow(): Flow<List<GoalPeriodRow>> = dao.goalPeriodsAllFlow()
+    suspend fun deleteGoalPeriodsForGoal(goalId: String) = dao.deleteGoalPeriodsForGoal(goalId)
+
+    suspend fun upsertGoalEvent(row: GoalEventRow) = dao.upsertGoalEvent(row)
+    suspend fun upsertGoalEvents(rows: List<GoalEventRow>) {
+        if (rows.isNotEmpty()) dao.upsertGoalEvents(rows)
+    }
+    suspend fun goalEventsForGoal(goalId: String): List<GoalEventRow> = dao.goalEventsForGoal(goalId)
+    suspend fun goalEventsRecent(limit: Int = 50): List<GoalEventRow> = dao.goalEventsRecent(limit)
+    fun goalEventsAllFlow(): Flow<List<GoalEventRow>> = dao.goalEventsAllFlow()
+    suspend fun deleteGoalEventsForGoal(goalId: String) = dao.deleteGoalEventsForGoal(goalId)
+
+    // MARK: - Ridge-S12: Achievements (`achievement`)
+
+    suspend fun upsertAchievement(row: AchievementRow) = dao.upsertAchievement(row)
+    suspend fun upsertAchievements(rows: List<AchievementRow>) {
+        if (rows.isNotEmpty()) dao.upsertAchievements(rows)
+    }
+    suspend fun achievementsAll(): List<AchievementRow> = dao.achievementsAll()
+    fun achievementsAllFlow(): Flow<List<AchievementRow>> = dao.achievementsAllFlow()
+    suspend fun achievementById(id: String): AchievementRow? = dao.achievementById(id)
+    suspend fun achievementsUnlocked(): List<AchievementRow> = dao.achievementsUnlocked()
+    suspend fun achievementsPendingNotification(): List<AchievementRow> =
+        dao.achievementsPendingNotification()
+    suspend fun markAchievementNotified(id: String, updatedAt: Long = System.currentTimeMillis() / 1000L) =
+        dao.markAchievementNotified(id, updatedAt)
+    suspend fun markAllUnlockedAchievementsNotified(updatedAt: Long = System.currentTimeMillis() / 1000L) =
+        dao.markAllUnlockedAchievementsNotified(updatedAt)
+
     companion object {
         /** A workout row is STRAP-NATIVE when NOOP recorded/scored it from a strap trace: a "manual"
          *  session or a detected bout (source "<id>-noop"). Everything else (Apple Health / Health Connect /
@@ -2398,6 +2598,11 @@ class WhoopRepository(
         const val WHOOP_SOURCE = "my-whoop"
         const val APPLE_HEALTH_SOURCE = "apple-health"
         const val HEALTH_CONNECT_SOURCE = "health-connect"
+
+        /** RS-5d: the series key both phone importers keep SpO₂ (%) under, and the whole-history bounds to read it. */
+        const val SPO2_SERIES_KEY = "spo2"
+        private const val SERIES_ALL_FROM = "0000-01-01"
+        private const val SERIES_ALL_TO = "9999-12-31"
         const val ACTIVITY_FILE_SOURCE = "activity-file"
 
         /**
@@ -2578,7 +2783,7 @@ class WhoopRepository(
         /** The Apple-Health series key carrying the SAME quantity as a WHOOP key; null = no fallback. */
         internal fun appleCompatibleKey(key: String): String? = when (key) {
             "rhr" -> "resting_hr"
-            "hrv", "spo2", "resp_rate", "avg_hr", "max_hr", "in_bed_min", "active_kcal" -> key
+            "hrv", "spo2", "resp_rate", "avg_hr", "max_hr", "in_bed_min" -> key
             "sleep_total_min" -> "asleep_min"
             "sleep_deep_min" -> "deep_min"
             "sleep_rem_min" -> "rem_min"
@@ -2589,7 +2794,7 @@ class WhoopRepository(
         /** Whether the NOOP-computed strap source may fill an Apple-preferred metric. Only the two
          *  daily totals the strap genuinely estimates (steps, calories) , never a derived score. */
         private fun noopComputedCanFillAppleMetric(key: String): Boolean = when (key) {
-            "steps", "active_kcal" -> true
+            "steps" -> true
             else -> false
         }
 
@@ -2925,6 +3130,28 @@ class WhoopRepository(
                 }
             }
             return byDay.values.sortedBy { it.day }
+        }
+
+        /**
+         * RS-5d: the imported SpO₂ readings by day, Apple Health first, then Health Connect. Health Connect only writes
+         * a day's SpO₂ onto the strap's daily row when the strap has no row that day, so on a worn night its reading was
+         * kept nowhere the dashboards read; both importers now keep a "spo2" series, read here.
+         */
+        internal fun importedSpo2ByDay(apple: List<MetricSeriesRow>, healthConnect: List<MetricSeriesRow>): Map<String, Double> {
+            val out = HashMap<String, Double>()
+            for (r in healthConnect) out[r.day] = r.value
+            for (r in apple) out[r.day] = r.value
+            return out
+        }
+
+        /**
+         * RS-5d: fill a day's blank SpO₂ from [imported]. A measured value already on the row (a WHOOP import, or a
+         * Health Connect row on a day the strap missed) is kept; the strap's own estimate stays a last fallback in the
+         * readers, so a real imported reading now wins over it.
+         */
+        internal fun fillImportedSpo2(days: List<DailyMetric>, imported: Map<String, Double>): List<DailyMetric> {
+            if (imported.isEmpty()) return days
+            return days.map { d -> if (d.spo2Pct != null) d else imported[d.day]?.let { d.copy(spo2Pct = it) } ?: d }
         }
 
         internal fun mergeActivityFileSteps(

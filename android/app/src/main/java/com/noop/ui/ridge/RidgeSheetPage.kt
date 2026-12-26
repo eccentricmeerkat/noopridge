@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -36,13 +37,12 @@ import com.noop.ui.pageStatusBarPadding
 
 /**
  * A full Ridge page for what v10 shows as a full-screen popup (the scoring guide, How NOOP works, What's new): the
- * Ridge backdrop, a back chevron ([backDescription] is its label), the "Hub" [eyebrow], a serif [title] and
+ * Ridge backdrop, a back chevron ([backDescription] is its label) beside a serif [title] and
  * muted [subtitle], then [content] on glass cards, scrolling under the bar. The popup's "Got it" button is gone; back
  * closes it. The same page serves a Hub route and the other places that still present it in a dialog.
  */
 @Composable
 fun RidgeSheetPage(
-    eyebrow: String,
     title: String,
     subtitle: String?,
     backDescription: String,
@@ -59,17 +59,18 @@ fun RidgeSheetPage(
                     .fillMaxSize()
                     .pageStatusBarPadding()
                     .verticalScroll(scroll)
+                    .navigationBarsPadding()
                     .padding(horizontal = Ridge.space5)
-                    .padding(top = Ridge.space4, bottom = Ridge.space6 + BottomBarStyleStore.barHeightForContent()),
+                    .padding(top = Ridge.space4, bottom = 48.dp + BottomBarStyleStore.barHeightForContent()),
                 verticalArrangement = Arrangement.spacedBy(Ridge.space4),
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Ridge.space3)) {
+                // The Insights header's shape: the back chevron beside the serif title, its line underneath (owner).
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Ridge.space2)) {
                     RidgeBackButton(backDescription, onClose)
-                    RidgeEyebrow(eyebrow)
-                }
-                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Ridge.space1)) {
-                    Text(title, style = RidgeType.titleLg, color = Ridge.ink, modifier = Modifier.semantics { heading() })
-                    if (subtitle != null) Text(subtitle, style = RidgeType.bodySm, color = Ridge.inkMuted)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Ridge.space1)) {
+                        Text(title, style = RidgeType.titleLg, color = Ridge.ink, modifier = Modifier.semantics { heading() })
+                        if (subtitle != null) Text(subtitle, style = RidgeType.bodySm, color = Ridge.inkMuted)
+                    }
                 }
                 content()
             }

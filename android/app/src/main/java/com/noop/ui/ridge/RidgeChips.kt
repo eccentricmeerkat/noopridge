@@ -97,3 +97,32 @@ fun RidgeChip(
         }
     }
 }
+
+/** Shared compact semantic status pill for breakdown rows (RS-8-02). */
+@Composable
+fun RidgeStatusPill(
+    text: String,
+    tone: androidx.compose.ui.graphics.Color,
+    modifier: Modifier = Modifier,
+) {
+    val shape = RoundedCornerShape(Ridge.radiusPill)
+    Row(
+        modifier = modifier
+            .clip(shape)
+            .background(tone.copy(alpha = 0.14f), shape)
+            .border(1.dp, tone.copy(alpha = 0.45f), shape)
+            .padding(horizontal = Ridge.space2, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Box(
+            Modifier.size(6.dp).clip(CircleShape).background(tone),
+        )
+        Text(
+            text = text,
+            style = RidgeType.tab,
+            color = tone,
+            maxLines = 1,
+        )
+    }
+}

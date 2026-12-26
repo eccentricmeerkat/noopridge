@@ -32,6 +32,10 @@ class AutoWorkoutDetectorSessionsTest {
 
     @Test fun nineMinutesAt130IsTooShort() = assertTrue(run(flat(0, 9, 130)).isEmpty())
 
+    // Ten minutes in a row are needed to start one (owner): shorter bursts do not add up to it.
+    @Test fun twoNineMinuteBurstsAreNotAWorkout() =
+        assertTrue(run(flat(0, 9, 130) + flat(9, 3, 100) + flat(12, 9, 130)).isEmpty())
+
     @Test fun tenMinutesAt126Prompts() {
         val out = run(flat(0, 10, 126))
         assertEquals(1, out.size)

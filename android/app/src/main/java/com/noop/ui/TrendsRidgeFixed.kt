@@ -20,7 +20,7 @@ import kotlin.math.roundToInt
  * load lines from v10's own acute:chronic rule, and workout minutes from each session's stored HR-zone split.
  */
 
-/** Load & recovery shows the last 45 days (05 §3.5). */
+/** How far Load & recovery is worked out; the card shows the range pills' share of it. */
 internal const val LOAD_DAYS = 45
 
 /** v10's "building fast" threshold (`ReadinessEngine.acwrSignal`); shaded days are at or above it (D-03, R4b). */
@@ -40,6 +40,10 @@ internal data class LoadTrend(
     /** Effort readings up to today, for the "needs 14" state. */
     val readings: Int,
 ) {
+    /** The last [n] days of the card's window, for the range pills; the reading count is unchanged. */
+    fun lastDays(n: Int): LoadTrend =
+        copy(days = days.takeLast(n), effort = effort.takeLast(n), acute = acute.takeLast(n), chronic = chronic.takeLast(n), ramp = ramp.takeLast(n))
+
     private val last: Int get() = acute.indexOfLast { it != null }
     val latestAcute: Double? get() = acute.getOrNull(last)
     val latestChronic: Double? get() = chronic.getOrNull(last)
@@ -235,8 +239,6 @@ internal fun buildSignals(registry: MetricRegistry, today: LocalDate): SignalsTr
 
 // MARK: - Synthesis calendar (B2-2a-6, C-TRN-SYN)
 
-/** The Synthesis calendar covers 20 weeks, Monday-first (the board's `nSW`). */
-internal const val SYNTHESIS_WEEKS = 20
 
 /** The three share buckets' Charge boundaries (checkpoint Q3): raw Charge < 40 / 40–69 / ≥ 70, not the stage floors. */
 internal const val SYNTHESIS_STEADY_FLOOR = 40.0
@@ -244,7 +246,7 @@ internal const val SYNTHESIS_STRONG_FLOOR = 70.0
 
 internal data class SynthesisCell(
     val date: LocalDate,
-    /** A day in the future half of the current week: drawn invisible. */
+    /** Outside the 60 days (ahead in this week, or before them): drawn invisible. */
     val future: Boolean,
     /** The 0–4 stage (`SYNTHESIS_BAND_FLOORS`): morning Readiness (RS-3b), or Charge's Synthesis stage; null when untracked. */
     val band: Int?,
@@ -288,9 +290,10 @@ internal fun buildSynthesis(
     /** RS-3b: the calendar is Daily Readiness, each day's morning figure (Charge and Rest), not Charge's category. */
     readiness: Boolean = MetricsV2.on(V2Change.READINESS_SCORE),
 ): SynthesisTrend {
-    val start = today.minusDays((today.dayOfWeek.value - DayOfWeek.MONDAY.value).toLong())
-        .minusWeeks((SYNTHESIS_WEEKS - 1).toLong())
-    val end = start.plusDays((SYNTHESIS_WEEKS * 7 - 1).toLong())
+    // RS-16: the same twelve weeks as the Consistency calendar, so the two grids are one size on the page.
+    val start = consistencyStart(today)
+    val weeks = CONSISTENCY_WEEKS
+    val end = start.plusDays((weeks * 7 - 1).toLong())
     val charge = registry.series(MetricId.CHARGE, DayKey(start), DayKey(end)).map { it.value }
     val scores: List<Double?> = if (!readiness) charge else {
         val rest = registry.series(MetricId.REST, DayKey(start), DayKey(end)).map { it.value }
@@ -298,7 +301,7 @@ internal fun buildSynthesis(
     }
     // Readiness is banded on its rounded score, as the Today card is; Synthesis keeps v10's raw cut.
     val stage: (Double) -> Int = if (readiness) ReadinessScore::band else ::synthesisStage
-    val cells = (0 until SYNTHESIS_WEEKS * 7).map { i ->
+    val cells = (0 until weeks * 7).map { i ->
         val d = start.plusDays(i.toLong())
         val future = d.isAfter(today)
         SynthesisCell(d, future, if (future) null else scores[i]?.let(stage))
@@ -318,7 +321,7 @@ internal fun buildSynthesis(
     }
     val (lowOrDepleted, steady, strongOrPeak) = wholeShares(shares).let { Triple(it[0], it[1], it[2]) }
     val monthFmt = DateTimeFormatter.ofPattern("MMM", Locale.getDefault())
-    val months = (0 until SYNTHESIS_WEEKS).map { start.plusWeeks(it.toLong()).format(monthFmt) }
+    val months = (0 until weeks).map { start.plusWeeks(it.toLong()).format(monthFmt) }
     val labels = months.mapIndexed { i, m -> if (i > 0 && m == months[i - 1]) "" else m }
     return SynthesisTrend(
         cells = cells,
@@ -421,6 +424,10 @@ internal data class TrendsFixedCards(
     val synthesis: SynthesisTrend,
     /** B2-2b-4: the four daily-signal sparkline tiles. */
     val signals: SignalsTrend,
+    /** RS-9: the week-against-week figures, and the sessions behind the Workouts and Mindfulness cards. */
+    val week: WeekKpis? = null,
+    val workoutDays: List<ActivityDay> = emptyList(),
+    val mindDays: List<ActivityDay> = emptyList(),
 )
 
 /** Reads the workouts and builds the three fixed-window cards off the main thread. */
@@ -437,7 +444,9 @@ internal suspend fun loadTrendsFixedCards(
         ),
     )
     val zone = java.time.ZoneId.systemDefault()
-    val from = fourWeekStart(today).atStartOfDay(zone).toEpochSecond()
+    // The Workouts card follows the range pills, which reach further back than Intensity's four weeks.
+    val furthest = today.minusDays((RidgeTrendsRange.entries.maxOf { it.days } - 1).toLong())
+    val from = minOf(fourWeekStart(today), furthest).atStartOfDay(zone).toEpochSecond()
     val workouts = runCatching {
         com.noop.ui.WorkoutEditing.dedupCrossSource(
             vm.repo.workoutsAllSources(vm.deviceId, from, java.time.Instant.now().epochSecond),
@@ -458,7 +467,13 @@ internal suspend fun loadTrendsFixedCards(
             zonePercents = percents,
         )
     }
+    val mind = runCatching { vm.repo.mindSessionsInRange(furthest.toString(), today.toString()) }.getOrDefault(emptyList())
     TrendsFixedCards(
+        week = buildWeekKpis(registry, today),
+        workoutDays = workouts.zip(sessions).map { (w, s) -> ActivityDay(s.day, w.sport, s.minutes) },
+        mindDays = mind.mapNotNull { m ->
+            runCatching { LocalDate.parse(m.day) }.getOrNull()?.let { ActivityDay(it, m.kind, m.durationSec / 60.0) }
+        },
         load = buildLoadTrend(registry, days, today),
         intensity = buildIntensity(sessions, today),
         consistency = buildConsistency(registry, today),

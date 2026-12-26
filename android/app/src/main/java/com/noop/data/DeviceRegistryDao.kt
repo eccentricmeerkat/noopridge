@@ -17,8 +17,19 @@ interface DeviceRegistryDao {
     @Query("SELECT * FROM pairedDevice ORDER BY addedAt ASC")
     suspend fun pairedDevices(): List<PairedDeviceRow>
 
-    /** The single `active` device id, or null if none (e.g. after archiving the only device). */
-    @Query("SELECT id FROM pairedDevice WHERE status = 'active' LIMIT 1")
+    /**
+     * The single `active` device id, or null if none (e.g. after archiving the only device).
+     *
+     * RS-5e / FBF-06 (ported from Forge `f8781bac4`, Refs Forge #53): "single" is an invariant a merged
+     * backup can break, leaving two rows active. Unordered, `LIMIT 1` then returned an arbitrary one, which could be a
+     * row that owns no days while the strap synced under the other, and Today showed "No data". The order prefers a
+     * real device over the seeded `my-whoop` alias, then one with a Bluetooth address, then the most recently seen,
+     * then the newest, then the id, so the pick is deterministic.
+     */
+    @Query(
+        "SELECT id FROM pairedDevice WHERE status = 'active' " +
+            "ORDER BY (id = 'my-whoop'), (COALESCE(peripheralId, '') = ''), lastSeenAt DESC, addedAt DESC, id LIMIT 1",
+    )
     suspend fun activeDeviceId(): String?
 
     /** Insert-or-replace a device by its id PK (Swift `add`'s ON CONFLICT(id) DO UPDATE upsert). */

@@ -71,10 +71,7 @@ internal data class WeightTileText(val value: String, val caption: WeightCaption
  * greatest day with a non-null `weightKg` is the most recent, no date parsing needed. (#107)
  */
 internal fun latestWeightKg(apple: List<AppleDaily>, healthConnect: List<AppleDaily>): Double? =
-    (apple + healthConnect)
-        .filter { it.weightKg != null }
-        .maxByOrNull { it.day }
-        ?.weightKg
+    com.noop.data.EffectiveWeight.latestImported(apple = apple, healthConnect = healthConnect)?.kg
 
 /**
  * Steps for [dayKey] from the imported Apple Health / Health Connect daily aggregates, or null when

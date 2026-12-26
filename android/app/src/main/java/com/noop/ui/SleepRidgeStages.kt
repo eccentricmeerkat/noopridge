@@ -1,5 +1,9 @@
 package com.noop.ui
 
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.layout.layout
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -142,8 +146,8 @@ internal fun deltaTone(stage: String, deltaMin: Int): DeltaTone = when (stage) {
     else -> DeltaTone.NEUTRAL
 }
 
-private fun clockOfTs(ts: Long, uses24Hour: Boolean): String =
-    java.time.Instant.ofEpochSecond(ts).atZone(java.time.ZoneId.systemDefault())
+private fun clockOfTs(ts: Long, uses24Hour: Boolean, zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): String =
+    java.time.Instant.ofEpochSecond(ts).atZone(zone)
         .format(java.time.format.DateTimeFormatter.ofPattern(com.noop.analytics.ClockFormat.hourMinutePattern(uses24Hour), java.util.Locale.getDefault()))
 
 private val LANES = listOf("awake", "rem", "light", "deep")
@@ -167,6 +171,7 @@ internal fun RidgeSleepStagesCard(
     wakeTs: Long?,
     averages: StageAverages?,
     uses24Hour: Boolean,
+    zone: java.time.ZoneId = java.time.ZoneId.systemDefault(),
 ) {
     val origin = onsetTs ?: segments?.minOfOrNull { it.start }
     val end = wakeTs ?: segments?.maxOfOrNull { it.end }
@@ -191,7 +196,7 @@ internal fun RidgeSleepStagesCard(
                     Text(stringResource(R.string.sleep_ridge_stages_title), style = TRN_H2, color = Ridge.ink, modifier = Modifier.semantics { heading() })
                     Text(
                         if (onsetTs != null && wakeTs != null) {
-                            stringResource(R.string.sleep_ridge_stages_sub, clockOfTs(onsetTs, uses24Hour), clockOfTs(wakeTs, uses24Hour), asleepText)
+                            stringResource(R.string.sleep_ridge_stages_sub, clockOfTs(onsetTs, uses24Hour, zone), clockOfTs(wakeTs, uses24Hour, zone), asleepText)
                         } else stringResource(R.string.sleep_ridge_asleep, asleepText),
                         style = TRN_SUB, color = Ridge.inkMuted,
                     )
@@ -209,7 +214,7 @@ internal fun RidgeSleepStagesCard(
                 }
             }
             if (intervals.isNotEmpty() && origin != null && end != null) {
-                Lanes(intervals, spanSec, onsetTs ?: origin, wakeTs ?: end, uses24Hour)
+                Lanes(intervals, spanSec, onsetTs ?: origin, wakeTs ?: end, uses24Hour, zone)
             } else {
                 Text(stringResource(R.string.sleep_ridge_stages_no_timeline), style = TRN_LEGEND, color = Ridge.inkSubtle)
             }
@@ -245,7 +250,14 @@ internal fun RidgeSleepStagesCard(
  * rule, above the finger). A tap shows the same tooltip at that point. A short night is shown whole and does not scroll.
  */
 @Composable
-private fun Lanes(intervals: List<StageInterval>, spanSec: Double, onsetTs: Long, wakeTs: Long, uses24Hour: Boolean) {
+private fun Lanes(
+    intervals: List<StageInterval>,
+    spanSec: Double,
+    onsetTs: Long,
+    wakeTs: Long,
+    uses24Hour: Boolean,
+    zone: java.time.ZoneId = java.time.ZoneId.systemDefault(),
+) {
     val laneLabels = listOf(
         stringResource(R.string.sleep_ridge_stage_awake), stringResource(R.string.trends_ridge_stage_rem),
         stringResource(R.string.trends_ridge_stage_light), stringResource(R.string.trends_ridge_stage_deep),
@@ -326,12 +338,12 @@ private fun Lanes(intervals: List<StageInterval>, spanSec: Double, onsetTs: Long
                 }
             }
         }
-        val marks = remember(onsetTs, window) { SleepStageWindows.hourMarks(onsetTs, window) }
+        val marks = remember(onsetTs, window, zone) { SleepStageWindows.hourMarks(onsetTs, window, zone) }
         // The axis shares the chart's left inset; a mark sits at its true time, centred on its hour.
         androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth().padding(start = 44.dp).height(14.dp)) {
             val widthDp = maxWidth
             marks.forEach { (frac, ts) ->
-                val label = clockOfTs(ts, uses24Hour)
+                val label = clockOfTs(ts, uses24Hour, zone)
                 Text(
                     label, style = TRN_LEGEND.copy(fontSize = 10.sp), color = Ridge.inkSubtle, maxLines = 1, softWrap = false,
                     modifier = Modifier.offset(x = (widthDp * frac - 16.dp).coerceIn(0.dp, (widthDp - 32.dp).coerceAtLeast(0.dp))),
@@ -347,7 +359,7 @@ private fun Lanes(intervals: List<StageInterval>, spanSec: Double, onsetTs: Long
         val marginPx = with(density) { 8.dp.roundToPx() }
         val topLimitPx = WindowInsets.statusBars.getTop(density)
         val anchor = androidx.compose.ui.unit.IntRect((bounds.left + px).toInt(), bounds.top.toInt(), (bounds.left + px).toInt(), bounds.bottom.toInt())
-        androidx.compose.ui.window.Popup(
+        com.noop.ui.haptic.Popup(
             popupPositionProvider = object : androidx.compose.ui.window.PopupPositionProvider {
                 override fun calculatePosition(
                     anchorBounds: androidx.compose.ui.unit.IntRect, windowSize: androidx.compose.ui.unit.IntSize,
@@ -391,21 +403,23 @@ private fun StageTile(modifier: Modifier, stage: String, label: String, minutes:
         modifier
             .background(Ridge.glassFill, RoundedCornerShape(Ridge.radiusSm))
             .border(1.dp, Ridge.glassStroke, RoundedCornerShape(Ridge.radiusSm))
-            .padding(8.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
+            .padding(horizontal = 9.dp, vertical = 7.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             Box(Modifier.size(7.dp).background(stageColor(stage), CircleShape))
             Text(label.uppercase(), style = TRN_STAT_LABEL.copy(fontSize = 9.sp, letterSpacing = 0.6.sp), color = Ridge.inkSubtle, maxLines = 1, softWrap = false)
         }
-        Text(
-            durationText(minutes), style = RidgeType.numeralMd.copy(fontSize = 16.sp, lineHeight = 20.sp),
-            color = Ridge.ink, maxLines = 1, softWrap = false,
-        )
-        Text(
-            if (totalMin > 0.0) stringResource(R.string.sleep_ridge_stage_percent, (minutes / totalMin * 100.0).roundToInt()) else stringResource(R.string.trends_ridge_not_tracked),
-            style = TRN_LEGEND, color = Ridge.inkMuted,
-        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                durationText(minutes), style = RidgeType.numeralMd.copy(fontSize = 17.sp, lineHeight = 21.sp),
+                color = Ridge.ink, maxLines = 1, softWrap = false, modifier = Modifier.alignByBaseline(),
+            )
+            Box(Modifier.weight(1f))
+            Text(
+                if (totalMin > 0.0) stringResource(R.string.sleep_ridge_stage_percent, (minutes / totalMin * 100.0).roundToInt()) else stringResource(R.string.trends_ridge_not_tracked),
+                style = TRN_LEGEND.copy(fontSize = 11.sp), color = Ridge.inkMuted, maxLines = 1, softWrap = false, modifier = Modifier.alignByBaseline(),
+            )
+        }
         if (usual != null) {
             val text = if (delta == null) stringResource(R.string.sleep_ridge_stages_same)
             else stringResource(R.string.sleep_ridge_stages_delta, signedMinutes(delta))
@@ -490,7 +504,25 @@ internal fun RidgeStageBreakdownCard(stages: Stages, efficiencyText: String, ave
         Column(verticalArrangement = Arrangement.spacedBy(Ridge.space4)) {
             Column(verticalArrangement = Arrangement.spacedBy(Ridge.space1)) {
                 Text(stringResource(R.string.sleep_ridge_stagebreak_title), style = TRN_H2, color = Ridge.ink, modifier = Modifier.semantics { heading() })
-                Text(stringResource(R.string.sleep_ridge_stagebreak_lead, durationText(total), efficiencyText), style = TRN_SUB, color = Ridge.inkMuted)
+                Row(Modifier.fillMaxWidth().padding(top = Ridge.space2), horizontalArrangement = Arrangement.spacedBy(Ridge.space2)) {
+                    listOf(
+                        R.string.sleep_ridge_stagebreak_inbed to durationText(total),
+                        R.string.sleep_ridge_stagebreak_efficiency to efficiencyText,
+                    ).forEach { (label, value) ->
+                        // The board's outlined box: a large figure over its name, centred.
+                        val shape = RoundedCornerShape(Ridge.radiusMd)
+                        Column(
+                            Modifier.weight(1f).heightIn(min = 72.dp).background(Ridge.glassFillStrong, shape)
+                                .border(1.dp, Ridge.brand.copy(alpha = 0.3f), shape)
+                                .padding(horizontal = 8.dp, vertical = 8.dp).semantics(mergeDescendants = true) {},
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                        ) {
+                            Text(value, style = RidgeType.numeralMd.copy(fontSize = 30.sp, lineHeight = 36.sp), color = Ridge.ink, maxLines = 1)
+                            Text(stringResource(label), style = RidgeType.bodySm, color = Ridge.ink.copy(alpha = 0.85f))
+                        }
+                    }
+                }
             }
             rows.forEach { (stage, name, minutes) ->
                 val pct = if (total > 0.0) (minutes / total * 100.0).roundToInt() else 0
@@ -530,30 +562,65 @@ internal fun RidgeStageBreakdownCard(stages: Stages, efficiencyText: String, ave
                     BreakdownBar(stage, pct.toDouble(), if (compare == StageCompare.RANGE) typicalRange(stage) else null, if (compare == StageCompare.AVERAGE) avgPct else null)
                 }
             }
-            // The key for the marker, centred, then the compare toggle.
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                if (compare == StageCompare.RANGE) {
-                    Box(Modifier.size(width = 16.dp, height = 10.dp).border(1.dp, Ridge.ink.copy(alpha = 0.7f), RoundedCornerShape(5.dp)).background(Ridge.ink.copy(alpha = 0.14f), RoundedCornerShape(5.dp)))
-                } else {
-                    Box(Modifier.width(2.5.dp).height(12.dp).background(Ridge.ink.copy(alpha = 0.55f), RoundedCornerShape(2.dp)))
+            Column(
+                // Pulled into the card's gap, which is sized for the bars.
+                Modifier.layout { measurable, constraints ->
+                    val lift = 10.dp.roundToPx()
+                    val placeable = measurable.measure(constraints)
+                    layout(placeable.width, placeable.height - lift) { placeable.place(0, -lift) }
+                },
+                verticalArrangement = Arrangement.spacedBy(Ridge.space1),
+            ) {
+                // The key for the marker, centred, then the compare toggle, drawn close up under the last bar.
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                    if (compare == StageCompare.RANGE) {
+                        Box(Modifier.size(width = 16.dp, height = 10.dp).border(1.dp, Ridge.ink.copy(alpha = 0.7f), RoundedCornerShape(5.dp)).background(Ridge.ink.copy(alpha = 0.14f), RoundedCornerShape(5.dp)))
+                    } else {
+                        Box(Modifier.width(2.5.dp).height(12.dp).background(Ridge.ink.copy(alpha = 0.55f), RoundedCornerShape(2.dp)))
+                    }
+                    Text(
+                        stringResource(if (compare == StageCompare.RANGE) R.string.sleep_ridge_stagebreak_legend_range else R.string.sleep_ridge_stagebreak_legend_avg),
+                        style = TRN_LEGEND, color = Ridge.inkMuted, modifier = Modifier.padding(start = 8.dp),
+                    )
+                    if (compare == StageCompare.RANGE) RangeInfo()
                 }
-                Text(
-                    stringResource(if (compare == StageCompare.RANGE) R.string.sleep_ridge_stagebreak_legend_range else R.string.sleep_ridge_stagebreak_legend_avg),
-                    style = TRN_LEGEND, color = Ridge.inkMuted, modifier = Modifier.padding(start = 8.dp),
+                val toggleLabels = mapOf(
+                    StageCompare.RANGE to stringResource(R.string.sleep_ridge_stagebreak_toggle_range),
+                    StageCompare.AVERAGE to stringResource(R.string.sleep_ridge_stagebreak_toggle_avg),
+                )
+                com.noop.ui.ridge.RidgeSegmentedPills(
+                    items = StageCompare.entries.toList(),
+                    selected = compare,
+                    onSelect = { compare = it },
+                    label = { toggleLabels.getValue(it) },
+                    fill = true,
+                    height = 36.dp,
                 )
             }
-            val toggleLabels = mapOf(
-                StageCompare.RANGE to stringResource(R.string.sleep_ridge_stagebreak_toggle_range),
-                StageCompare.AVERAGE to stringResource(R.string.sleep_ridge_stagebreak_toggle_avg),
-            )
-            com.noop.ui.ridge.RidgeSegmentedPills(
-                items = StageCompare.entries.toList(),
-                selected = compare,
-                onSelect = { compare = it },
-                label = { toggleLabels.getValue(it) },
-                fill = true,
-            )
-            Text(stringResource(R.string.sleep_ridge_stagebreak_footnote), style = TRN_LEGEND, color = Ridge.inkSubtle)
+        }
+    }
+}
+
+/** The small i beside "Typical range": a tooltip with what the ranges are. */
+@Composable
+private fun RangeInfo() {
+    var open by remember { mutableStateOf(false) }
+    val note = stringResource(R.string.sleep_ridge_stagebreak_footnote)
+    Box(Modifier.padding(start = 2.dp).size(24.dp).clip(CircleShape).clickable(role = androidx.compose.ui.semantics.Role.Button) { open = !open }.semantics { contentDescription = note }, contentAlignment = Alignment.Center) {
+        androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Outlined.Info, contentDescription = null, tint = Ridge.brand, modifier = Modifier.size(16.dp))
+        if (open) {
+            val above = with(androidx.compose.ui.platform.LocalDensity.current) { 34.dp.roundToPx() }
+            androidx.compose.ui.window.Popup(
+                alignment = Alignment.BottomCenter,
+                offset = androidx.compose.ui.unit.IntOffset(0, -above),
+                onDismissRequest = { open = false },
+            ) {
+                Text(
+                    note, style = TRN_LEGEND, color = Ridge.ink,
+                    modifier = Modifier.width(240.dp).background(Ridge.bg100, RoundedCornerShape(Ridge.radiusSm))
+                        .border(1.dp, Ridge.brand, RoundedCornerShape(Ridge.radiusSm)).padding(10.dp),
+                )
+            }
         }
     }
 }

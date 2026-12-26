@@ -4,13 +4,16 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** BS-x2-4 item 20: Sleep debt is drawn as bars from zero; every other metric stays a line. */
+/** BS-x2-4 item 20: Sleep debt is drawn as bars from zero; RS-5c adds Calories and Sleep score; every other metric stays a line. */
 class ExploreBarChartTest {
     @Test fun sleepDebtAndActiveCaloriesAreTheBarMetrics() {
         assertEquals(CatStyle.BAR, MetricCatalog.forKey("sleep_debt")?.style)
         assertEquals(CatStyle.BAR_DAILY, MetricCatalog.forKey("workout_kcal")?.style)
-        val bars = MetricCatalog.entries.filter { it.style != CatStyle.LINE }.map { it.key }
-        assertEquals(listOf("workout_kcal", "sleep_debt"), bars.sortedBy { if (it == "workout_kcal") 0 else 1 })
+        assertEquals(CatStyle.BAR, MetricCatalog.forKey("active_kcal")?.style)
+        assertEquals(CatStyle.BAR, MetricCatalog.forKey("sleep_score")?.style)
+        val bars = MetricCatalog.entries.filter { it.style != CatStyle.LINE }.map { it.key }.sorted()
+        // RS-11b: mindful minutes / days are daily bars too.
+        assertEquals(listOf("active_kcal", "mindful_days", "mindful_min", "sleep_debt", "sleep_score", "workout_kcal"), bars)
     }
 
     @Test fun emptyDaysAreFilledUpToToday() {

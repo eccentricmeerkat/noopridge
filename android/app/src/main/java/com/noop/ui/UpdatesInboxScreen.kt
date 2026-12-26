@@ -54,6 +54,15 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.noop.analytics.AchievementCatalog
+import com.noop.analytics.GoalEngine
+import com.noop.data.AchievementRow
+import com.noop.data.GoalEventRow
+import com.noop.data.GoalPeriodRow
+import com.noop.data.GoalRow
+import com.noop.ui.ridge.AchievementBadge
+import com.noop.ui.ridge.AchievementBadgeState
+import com.noop.ui.ridge.AchievementBadgeTier
 import com.noop.ui.ridge.RidgeEyebrow
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.draw.drawBehind
@@ -71,6 +80,118 @@ import androidx.compose.foundation.border
 // Kotlin port of Strand/Screens/UpdatesInboxView.swift, presented as the content of a ModalBottomSheet
 // (the app's sheet idiom — see AppRoot's More / Quick-actions sheets). Tokens only.
 
+/** One achieved goal or unlocked badge surfaced in the Notifications / Updates inbox. */
+data class AchievedNotificationItem(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val occurredAtEpochSec: Long,
+    val celebration: GoalCelebration,
+)
+
+/**
+ * Build newest-first list of achieved goals & unlocked badges for the Notifications sheet.
+ */
+internal fun buildAchievedNotificationItems(
+    achievements: List<AchievementRow>,
+    goals: List<GoalRow>,
+    goalEvents: List<GoalEventRow>,
+    goalPeriods: List<GoalPeriodRow> = emptyList(),
+): List<AchievedNotificationItem> {
+    val out = mutableListOf<AchievedNotificationItem>()
+    val goalsById = goals.associateBy { it.id }
+
+    // 1. Unlocked badges
+    for (row in achievements) {
+        val unlockedAt = row.unlockedAt ?: continue
+        val def = AchievementCatalog.byId(row.id) ?: continue
+        out.add(
+            AchievedNotificationItem(
+                id = "ach:${row.id}",
+                title = def.title,
+                subtitle = def.description,
+                occurredAtEpochSec = unlockedAt,
+                celebration = GoalCelebration.fromAchievement(def),
+            ),
+        )
+    }
+
+    // 2. Reached goal events
+    val seenGoalKeys = HashSet<String>()
+    for (ev in goalEvents) {
+        if (ev.type != GoalEventRow.TYPE_REACHED) continue
+        val goal = goalsById[ev.goalId] ?: continue
+        val dedupeKey = "${goal.id}:${ev.at / 86_400L}"
+        if (!seenGoalKeys.add(dedupeKey)) continue
+        val tier = when (goal.kind) {
+            GoalRow.KIND_LONG -> GoalCelebrationTier.PLATINUM
+            GoalRow.KIND_MONTHLY -> GoalCelebrationTier.GOLD
+            else -> GoalCelebrationTier.BRONZE
+        }
+        val kindLabel = when (goal.kind) {
+            GoalRow.KIND_LONG -> "Summit"
+            GoalRow.KIND_MONTHLY -> "Month"
+            else -> "Week"
+        }
+        out.add(
+            AchievedNotificationItem(
+                id = "goal_ev:${ev.id}",
+                title = "Goal reached: ${goal.title}",
+                subtitle = "You hit your ${goal.kind} target (${GoalEngine.formatCompactNumber(goal.target)} ${goal.unit}).",
+                occurredAtEpochSec = ev.at,
+                celebration = GoalCelebration(
+                    eyebrow = "GOAL REACHED",
+                    title = goal.title,
+                    description = "You reached your ${goal.kind} goal target of ${GoalEngine.formatCompactNumber(goal.target)} ${goal.unit}.",
+                    bigValue = GoalEngine.formatCompactNumber(goal.target),
+                    unitLabel = kindLabel,
+                    tier = tier,
+                    ctaLabel = "View achievements",
+                    iconKey = if (goal.kind == GoalRow.KIND_LONG) "peak" else "flag",
+                ),
+            ),
+        )
+    }
+
+    // 3. Met goal periods (if no explicit GoalEventRow was recorded for that goal/day)
+    for (p in goalPeriods) {
+        if (!p.met || p.value == null) continue
+        val goal = goalsById[p.goalId] ?: continue
+        val dedupeKey = "${goal.id}:${p.updatedAt / 86_400L}"
+        if (!seenGoalKeys.add(dedupeKey)) continue
+        val tier = when (goal.kind) {
+            GoalRow.KIND_LONG -> GoalCelebrationTier.PLATINUM
+            GoalRow.KIND_MONTHLY -> GoalCelebrationTier.GOLD
+            else -> GoalCelebrationTier.BRONZE
+        }
+        val kindLabel = when (goal.kind) {
+            GoalRow.KIND_LONG -> "Summit"
+            GoalRow.KIND_MONTHLY -> "Month"
+            else -> "Week"
+        }
+        out.add(
+            AchievedNotificationItem(
+                id = "goal_p:${p.goalId}:${p.periodStart}",
+                title = "Goal reached: ${goal.title}",
+                subtitle = "Target met for ${p.periodStart} – ${p.periodEnd}.",
+                occurredAtEpochSec = p.updatedAt,
+                celebration = GoalCelebration(
+                    eyebrow = "GOAL REACHED",
+                    title = goal.title,
+                    description = "You reached your ${goal.kind} goal target of ${GoalEngine.formatCompactNumber(goal.target)} ${goal.unit}.",
+                    bigValue = GoalEngine.formatCompactNumber(goal.target),
+                    unitLabel = kindLabel,
+                    tier = tier,
+                    ctaLabel = "View achievements",
+                    iconKey = if (goal.kind == GoalRow.KIND_LONG) "peak" else "flag",
+                ),
+            ),
+        )
+    }
+
+    return out.sortedByDescending { it.occurredAtEpochSec }
+}
+
 /**
  * The inbox sheet body. Hosted inside a [androidx.compose.material3.ModalBottomSheet] by [AppRoot].
  *
@@ -85,10 +206,14 @@ fun UpdatesInboxScreen(
     onClose: () -> Unit,
     onDeepLink: (String) -> Unit,
     onRestore: (String) -> Unit,
+    achievedItems: List<AchievedNotificationItem> = emptyList(),
+    onViewCelebration: (GoalCelebration) -> Unit = {},
 ) {
     val sorted = store.sortedItems
     val unread = sorted.filter { !it.read }
     val read = sorted.filter { it.read }
+    val visibleAchieved = store.filterVisibleAchieved(achievedItems)
+    val hasAnyNotifications = store.items.isNotEmpty() || visibleAchieved.isNotEmpty()
 
     Column(
         modifier = Modifier
@@ -110,10 +235,24 @@ fun UpdatesInboxScreen(
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Overline("Inbox", color = Palette.textTertiary)
             Text(uiString(R.string.l10n_updates_inbox_screen_updates_c76d1807), style = NoopType.title1, color = Palette.textPrimary)
-            Text(subtitle(store), style = NoopType.caption, color = Palette.textSecondary)
+            Text(subtitle(store, visibleAchieved.size), style = NoopType.caption, color = Palette.textSecondary)
         }
 
-        if (store.items.isEmpty()) {
+        if (visibleAchieved.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(Metrics.gap)) {
+                Overline("Achieved goals & badges", color = Palette.textTertiary)
+                visibleAchieved.take(20).forEach { item ->
+                    key(item.id) {
+                        AchievedNotificationCard(
+                            item = item,
+                            onViewBadge = { onViewCelebration(item.celebration) },
+                        )
+                    }
+                }
+            }
+        }
+
+        if (!hasAnyNotifications) {
             EmptyInboxState()
         } else {
             if (unread.isNotEmpty()) {
@@ -143,8 +282,8 @@ fun UpdatesInboxScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 TextButton(
-                    onClick = { store.clearAll() },
-                    enabled = store.items.isNotEmpty(),
+                    onClick = { store.clearAll(visibleAchieved.map { it.id }) },
+                    enabled = hasAnyNotifications,
                 ) {
                     Icon(
                         Icons.Outlined.DeleteSweep,
@@ -183,8 +322,10 @@ fun UpdatesInboxScreen(
     }
 }
 
-private fun subtitle(store: UpdateStore): String {
-    if (store.items.isEmpty()) return "What's new in the app and your data"
+private fun subtitle(store: UpdateStore, achievedCount: Int = 0): String {
+    if (store.items.isEmpty()) {
+        return if (achievedCount > 0) "$achievedCount achieved" else "What's new in the app and your data"
+    }
     val n = store.unreadCount
     return if (n == 0) "All caught up" else "$n unread"
 }
@@ -467,16 +608,20 @@ internal fun RidgeUpdatesPanel(
     onClose: () -> Unit,
     onDeepLink: (String) -> Unit,
     onRestore: (String) -> Unit,
+    achievedItems: List<AchievedNotificationItem> = emptyList(),
+    onViewCelebration: (GoalCelebration) -> Unit = {},
 ) {
     val sorted = store.sortedItems
     val unread = sorted.filter { !it.read }
     val read = sorted.filter { it.read }
+    val visibleAchieved = store.filterVisibleAchieved(achievedItems)
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(stringResource(R.string.notif_title), style = RidgeType.titleLg.copy(fontSize = 32.sp, lineHeight = 36.sp), color = Ridge.ink)
             Text(
                 when {
-                    store.items.isEmpty() -> stringResource(R.string.notif_nothing)
+                    store.items.isEmpty() && visibleAchieved.isEmpty() -> stringResource(R.string.notif_nothing)
+                    store.items.isEmpty() && visibleAchieved.isNotEmpty() -> stringResource(R.string.rs12p3_notif_achieved_count, visibleAchieved.size)
                     store.unreadCount == 0 -> stringResource(R.string.notif_all_read)
                     else -> androidx.compose.ui.res.pluralStringResource(R.plurals.notif_unread_count, store.unreadCount, store.unreadCount)
                 },
@@ -484,7 +629,18 @@ internal fun RidgeUpdatesPanel(
                 color = Ridge.inkMuted,
             )
         }
-        if (store.items.isEmpty()) {
+        if (visibleAchieved.isNotEmpty()) {
+            RidgeEyebrow("Achieved goals & badges", modifier = Modifier.padding(top = 4.dp))
+            visibleAchieved.take(20).forEach { item ->
+                key(item.id) {
+                    AchievedNotificationCard(
+                        item = item,
+                        onViewBadge = { onViewCelebration(item.celebration) },
+                    )
+                }
+            }
+        }
+        if (store.items.isEmpty() && visibleAchieved.isEmpty()) {
             Column(
                 Modifier.fillMaxWidth().padding(vertical = 36.dp, horizontal = 12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -504,26 +660,28 @@ internal fun RidgeUpdatesPanel(
             }
             return@Column
         }
-        listOf(
-            uiString(R.string.l10n_updates_inbox_screen_new_6403f2b7) to unread,
-            uiString(R.string.l10n_updates_inbox_screen_earlier_13f7aee7) to read,
-        ).filter { it.second.isNotEmpty() }.forEach { (label, items) ->
-            RidgeEyebrow(label, modifier = Modifier.padding(top = 4.dp))
-            items.forEach { item ->
-                key(item.id) {
-                    val tap = { handleTap(item, store, onDeepLink, onClose) }
-                    val restore = { handleRestore(item, store, onRestore, onClose) }
-                    if (item.read) {
-                        RidgeUpdateCard(item, tap, restore)
-                    } else {
-                        RidgeSwipeToRead(onSwipeRead = { store.markRead(item.id) }) { RidgeUpdateCard(item, tap, restore) }
+        if (store.items.isNotEmpty()) {
+            listOf(
+                uiString(R.string.l10n_updates_inbox_screen_new_6403f2b7) to unread,
+                uiString(R.string.l10n_updates_inbox_screen_earlier_13f7aee7) to read,
+            ).filter { it.second.isNotEmpty() }.forEach { (label, items) ->
+                RidgeEyebrow(label, modifier = Modifier.padding(top = 4.dp))
+                items.forEach { item ->
+                    key(item.id) {
+                        val tap = { handleTap(item, store, onDeepLink, onClose) }
+                        val restore = { handleRestore(item, store, onRestore, onClose) }
+                        if (item.read) {
+                            RidgeUpdateCard(item, tap, restore)
+                        } else {
+                            RidgeSwipeToRead(onSwipeRead = { store.markRead(item.id) }) { RidgeUpdateCard(item, tap, restore) }
+                        }
                     }
                 }
             }
         }
         Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Row(
-                Modifier.clip(RoundedCornerShape(12.dp)).clickable { store.clearAll() }.padding(horizontal = 4.dp, vertical = 8.dp),
+                Modifier.clip(RoundedCornerShape(12.dp)).clickable { store.clearAll(visibleAchieved.map { it.id }) }.padding(horizontal = 4.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -625,4 +783,82 @@ private fun RidgeSwipeToRead(onSwipeRead: () -> Unit, content: @Composable () ->
             )
         },
     ) { content() }
+}
+
+/** Card for an achieved goal or unlocked badge on the Notifications sheet; tapping opens [GoalReachedDialog]. */
+@Composable
+private fun AchievedNotificationCard(
+    item: AchievedNotificationItem,
+    onViewBadge: () -> Unit,
+) {
+    val badgeTier = when (item.celebration.tier) {
+        GoalCelebrationTier.BLUE -> AchievementBadgeTier.BLUE
+        GoalCelebrationTier.BRONZE -> AchievementBadgeTier.BRONZE
+        GoalCelebrationTier.SILVER -> AchievementBadgeTier.SILVER
+        GoalCelebrationTier.GOLD -> AchievementBadgeTier.GOLD
+        GoalCelebrationTier.PLATINUM -> AchievementBadgeTier.PLATINUM
+    }
+    val shape = RoundedCornerShape(22.dp)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Ridge.notifCardTop, Ridge.notifCardBottom)))
+            .border(1.dp, badgeTier.accent.copy(alpha = 0.42f), shape)
+            .clickable(onClick = onViewBadge)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            AchievementBadge(
+                tier = badgeTier,
+                state = AchievementBadgeState.UNLOCKED,
+                bigValue = item.celebration.bigValue,
+                label = item.celebration.unitLabel,
+                size = 48.dp,
+                iconKey = item.celebration.iconKey,
+            )
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = item.title,
+                    style = RidgeType.titleLg.copy(fontSize = 17.sp, lineHeight = 22.sp),
+                    color = Ridge.ink,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = item.subtitle,
+                    style = RidgeType.body.copy(fontSize = 13.sp, lineHeight = 18.sp),
+                    color = Ridge.inkMuted,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = relativeAgo(item.occurredAtEpochSec),
+                    style = RidgeType.body.copy(fontSize = 12.sp, lineHeight = 16.sp),
+                    color = Ridge.inkSubtle,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(badgeTier.accent.copy(alpha = 0.16f))
+                    .border(1.dp, badgeTier.accent.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
+                    .clickable(onClick = onViewBadge)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                Text(
+                    text = "View badge",
+                    style = RidgeType.bodySm.copy(
+                        fontSize = 12.sp,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                    ),
+                    color = badgeTier.accent,
+                )
+            }
+        }
+    }
 }

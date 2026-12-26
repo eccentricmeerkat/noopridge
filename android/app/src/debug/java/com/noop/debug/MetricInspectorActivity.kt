@@ -209,6 +209,10 @@ private fun v2Comparison(change: V2Change, old: V10MetricRegistry, new: V10Metri
         V2Change.SLEEP_NEED_EFFORT_PART -> "Sleep › Sleep needed: + 20 min per SD of today's Effort above the last 30 days, 0–60 min " +
             "(Sleep page only; a NOOP heuristic, not a registry metric)"
         V2Change.SLEEP_SCORE -> "Sleep score on Sleep, Insights and Key Metrics: " + f(new, MetricId.SLEEP_SCORE) + " (new; feeds nothing else)"
+        V2Change.SLEEP_SCORE_RHR -> "Sleep score + sleeping HR: " + f(new, MetricId.SLEEP_SCORE) + " (45/20/20/15 vs >=14-night RHR baseline; low HR never penalised; historical recompute)"
+        V2Change.CHARGE_FORECAST_V2 -> "Insights › Tomorrow's Charge: 14-calendar-day window (+ baseline reset), AR(1) anchor, personal Sleep need, 14d typical sleep, positive Effort boost gated until 18:00 (not a registry metric)"
+        V2Change.FOOD_MACRO_RANGES -> "Food › Macros goal: 50/25/25 split of the burn → 55.2/27.6/17.2 (Google reference), ±10% band (not registry metrics)"
+        V2Change.SLEEP_NEED_OVERRIDE -> "Profile › Sleep need override: " + f(new, MetricId.SLEEP_NEED) + " (0 = Auto 8h+ floor)"
         V2Change.READINESS_SCORE -> "Today card, Trends calendar: Synthesis (Charge) → Readiness (Charge^0.8 × Rest^0.2, less up to half for Effort); not a registry metric"
         V2Change.BODY_AGE_PACE -> "Baseline › Pace of aging card and Trend View sheet: pace = (body age from 30-day inputs at age + 0.5 − " +
             "from 182-day inputs) ÷ 0.5, clamped −1…3× (not a registry metric; body age itself unchanged)"

@@ -206,6 +206,10 @@ class UpdateStore private constructor(private val prefs: SharedPreferences) {
      *  back. Cleared by the observer once handled. Mirrors the Swift `restoreRequest`. */
     var restoreRequest: String? by mutableStateOf(null)
 
+    /** IDs of achieved goals & unlocked badges the user has cleared from the Notifications sheet. */
+    var dismissedAchievedIds: Set<String> by mutableStateOf(emptySet())
+        private set
+
     init {
         load()
     }
@@ -292,12 +296,29 @@ class UpdateStore private constructor(private val prefs: SharedPreferences) {
         if (removed) persist()
     }
 
-    /** Empty the inbox. */
-    fun clearAll() {
-        if (items.isEmpty()) return
-        items.clear()
-        persist()
+    /** Empty the inbox and dismiss any currently shown achieved goal/badge notifications. */
+    fun clearAll(achievedIds: Collection<String> = emptyList()) {
+        if (items.isNotEmpty()) {
+            items.clear()
+            persist()
+        }
+        if (achievedIds.isNotEmpty()) {
+            dismissAchieved(achievedIds)
+        }
     }
+
+    /** Persist achieved goal/badge notification IDs as cleared so recomputation never re-shows them. */
+    fun dismissAchieved(ids: Collection<String>) {
+        if (ids.isEmpty()) return
+        val next = dismissedAchievedIds + ids
+        if (next == dismissedAchievedIds) return
+        dismissedAchievedIds = next
+        persistDismissedAchieved()
+    }
+
+    /** Filter out achieved goal/badge notifications the user has already cleared. */
+    fun filterVisibleAchieved(achieved: List<AchievedNotificationItem>): List<AchievedNotificationItem> =
+        if (dismissedAchievedIds.isEmpty()) achieved else achieved.filter { it.id !in dismissedAchievedIds }
 
     // MARK: Seeding
 
@@ -333,6 +354,7 @@ class UpdateStore private constructor(private val prefs: SharedPreferences) {
 
     private fun load() {
         items.clear()
+        dismissedAchievedIds = prefs.getStringSet(KEY_DISMISSED_ACHIEVED, null)?.toSet().orEmpty()
         val raw = prefs.getString(KEY_ITEMS, null) ?: return
         val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return
         for (i in 0 until arr.length()) {
@@ -347,10 +369,15 @@ class UpdateStore private constructor(private val prefs: SharedPreferences) {
         prefs.edit().putString(KEY_ITEMS, arr.toString()).apply()
     }
 
+    private fun persistDismissedAchieved() {
+        prefs.edit().putStringSet(KEY_DISMISSED_ACHIEVED, dismissedAchievedIds.toSet()).apply()
+    }
+
     companion object {
         private const val FILE = "noop_updates"
         private const val KEY_ITEMS = "updates.items"
         private const val KEY_LAST_SEEDED = "updates.lastSeededWhatsNewVersion"
+        private const val KEY_DISMISSED_ACHIEVED = "updates.dismissedAchievedIds"
 
         /** Deep-link key a What's New row routes to (#984). `AppRoot`'s `onDeepLink` maps it to the
          *  changelog sheet; any key it does not know is ignored, so this must stay in step with it. */
@@ -387,5 +414,8 @@ class UpdateStore private constructor(private val prefs: SharedPreferences) {
                     context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE),
                 ).also { instance = it }
             }
+
+        /** Test-only factory backed by caller-supplied [SharedPreferences]. */
+        internal fun createForTest(prefs: SharedPreferences): UpdateStore = UpdateStore(prefs)
     }
 }

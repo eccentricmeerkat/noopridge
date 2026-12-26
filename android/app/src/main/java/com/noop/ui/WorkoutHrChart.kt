@@ -5,7 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.drag
+import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -62,6 +63,7 @@ internal fun RidgeWorkoutHrChart(
     timestamps: List<Long>,
     zones: HrZoneSet,
     modifier: Modifier = Modifier,
+    highlightZone: Int? = null,
 ) {
     if (values.size < 2) return
     val zs = zones.zones
@@ -96,7 +98,12 @@ internal fun RidgeWorkoutHrChart(
                                 pressed = nearestIndex(values.indices.map { tAt(it) }, f * span)
                             }
                             pick(down.position.x)
-                            drag(down.id) { change -> pick(change.position.x); change.consume() }
+                            // Only a sideways drag scrubs; a vertical one is left to the page so it still scrolls.
+                            val slop = awaitHorizontalTouchSlopOrCancellation(down.id) { change, _ -> change.consume() }
+                            if (slop != null) {
+                                pick(slop.position.x)
+                                horizontalDrag(down.id) { change -> pick(change.position.x); change.consume() }
+                            }
                             pressed = null
                         }
                     },
@@ -113,6 +120,7 @@ internal fun RidgeWorkoutHrChart(
                     val y0 = y(if (i == zs.lastIndex) yMax else z.upper); val y1 = y(z.lower)
                     // BS-x2-3 item 15: no coloured band behind the line - a plain background with a hairline at each zone
                     // boundary; colour lives on the line, the Z labels and the Zone 4-5 bars only.
+                    if (z.number == highlightZone) drawRect(zoneColors[i].copy(alpha = 0.18f), Offset(left, y0), Size(right - left, y1 - y0))
                     drawLine(ink.copy(alpha = 0.10f), Offset(left, y0), Offset(right, y0), 1.dp.toPx())
                     val label = measurer.measure("Z${z.number}", androidx.compose.ui.text.TextStyle(fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = zoneColors[i]))
                     drawText(label, topLeft = Offset(0f, (y0 + y1) / 2 - label.size.height / 2f))

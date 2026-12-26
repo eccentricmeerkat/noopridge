@@ -12,11 +12,11 @@ class SleepNeedSplitTest {
     private val hist30 = List(30) { if (it % 2 == 0) 40.0 else 60.0 }
     private val sd = kotlin.math.sqrt(30 * 100.0 / 29)
 
-    @Test fun debtPartIsAQuarterOfTheDebtUpToAnHour() {
+    @Test fun debtPartIsAQuarterOfTheDebt() {
         fun debtPart(debt: Double) = SleepNeedParts.split(8.0, debt, null, emptyList(), debtOn = true, effortOn = true)!!.debtMin
         assertEquals(0, debtPart(0.0))
         assertEquals(30, debtPart(120.0))
-        assertEquals(60, debtPart(360.0))
+        assertEquals(90, debtPart(360.0))
     }
 
     @Test fun debtPartIsTheBedtimePaybackForTheSameDebt() {
@@ -66,5 +66,14 @@ class SleepNeedSplitTest {
         assertEquals("+0h 54m", hoursMinutesPadded(54.0, signed = true))
         assertEquals(1f, hoursOfSleepFill(540.0, 486.0))
         assertEquals(0.5f, hoursOfSleepFill(243.0, 486.0))
+    }
+
+    @Test fun barsShareOneScaleSoAnOverNightShowsTheExtra() {
+        // RS-11 (B2): 9h slept against a 7h need: the hours bar is full and the need ends 7/9 of the way along.
+        assertEquals(1f, hoursOfSleepFill(540.0, 420.0))
+        assertEquals(420f / 540f, needBarFraction(540.0, 420.0), 0.0001f)
+        // Under the need nothing changes: the need takes the whole track.
+        assertEquals(1f, needBarFraction(300.0, 420.0))
+        assertEquals(300f / 420f, hoursOfSleepFill(300.0, 420.0), 0.0001f)
     }
 }

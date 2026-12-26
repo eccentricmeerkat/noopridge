@@ -21,7 +21,7 @@ class RidgeOnboardingTest {
 
     @Test
     fun termsPrecedesEveryStrapAndPermissionStep() {
-        val gated = listOf(OnboardingPage.RidgeStrap, OnboardingPage.Import, OnboardingPage.Notifications)
+        val gated = listOf(OnboardingPage.RidgeStrap, OnboardingPage.Import)
         assertTrue(terms > 0)
         for (p in gated) assertTrue("$p must come after Terms", pages.indexOf(p) > terms)
         // Before Terms: content only (D-09).
@@ -31,7 +31,9 @@ class RidgeOnboardingTest {
             pages.subList(0, terms),
         )
         assertEquals(OnboardingPage.RidgeFirstNights, pages.last())
-        assertEquals(12, pages.size)
+        // R2-S2-06 / Intro.dc.html: 11 total steps (Intro is 2 of 11).
+        assertEquals(11, pages.size)
+        assertEquals(1, pages.indexOf(OnboardingPage.RidgeIntro))
         assertFalse("Ridge is dark only (D-10)", OnboardingPage.Appearance in pages)
         for (gone in listOf(OnboardingPage.Welcome, OnboardingPage.WhatItDoes, OnboardingPage.Expectations,
             OnboardingPage.Bluetooth, OnboardingPage.Wear, OnboardingPage.Connect, OnboardingPage.Bonded, OnboardingPage.Done)) {

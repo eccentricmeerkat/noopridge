@@ -1,7 +1,12 @@
 package com.noop.ui
 
+import android.os.Build
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
@@ -10,24 +15,29 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.noop.R
 import com.noop.analytics.VitalBands
-import com.noop.ui.ridge.GlassCard
 import com.noop.ui.ridge.RidgeIcons
 
 // RS-2a: Today's two alert cards, between the orbs and Synthesis. The Vitals card counts the five Vital signs tiles outside the
@@ -147,7 +157,76 @@ internal fun TodayAlertCards(state: TodayAlertsState, onOpenVitals: () -> Unit) 
     }
 }
 
-/** One alert: an amber eyebrow, the headline and one line, with a chevron when there is room. The whole card is the tap target. */
+/**
+ * RS-13 (#3, #4): Ridge frosted-blur card surface. Draws a soft blurred backdrop atmosphere on API 31+
+ * (`Modifier.blur`) with a graceful translucent frosted fallback on API 26–30, keeping foreground content crisp.
+ */
+@Composable
+internal fun RidgeFrostedBlurCard(
+    modifier: Modifier = Modifier,
+    shape: RoundedCornerShape = RoundedCornerShape(Ridge.radiusLg),
+    blurRadius: Dp = 18.dp,
+    contentPadding: PaddingValues = PaddingValues(Ridge.space5),
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val blurMod = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        Modifier.blur(radius = blurRadius, edgeTreatment = BlurredEdgeTreatment(shape))
+    } else {
+        Modifier
+    }
+    Box(modifier = modifier.clip(shape)) {
+        // Layer 1: frosted translucent backdrop (blurred on API 31+).
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .then(blurMod)
+                .background(Ridge.bg100.copy(alpha = 0.64f))
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            Ridge.ink.copy(alpha = 0.09f),
+                            Ridge.glassFillStrong,
+                        ),
+                    ),
+                ),
+        )
+        // Layer 2: crisp hairline rim.
+        Box(modifier = Modifier.matchParentSize().border(1.dp, Ridge.glassStroke, shape))
+        // Layer 3: unblurred foreground content.
+        Box(
+            modifier = Modifier.padding(contentPadding),
+            content = content,
+        )
+    }
+}
+
+/**
+ * RS-13 (#3): wraps Today's calibrating cards while a new strap is syncing in a frosted-blur Ridge surface
+ * (disabling the inner [NoopCard] glass layer so glass is never nested), leaving them unchanged otherwise.
+ */
+@Composable
+internal fun FrostedCalibratingCard(
+    frosted: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    if (!frosted) {
+        Box(modifier = modifier.fillMaxWidth(), content = content)
+        return
+    }
+    RidgeFrostedBlurCard(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(Metrics.cardRadius),
+        blurRadius = 16.dp,
+        contentPadding = PaddingValues(0.dp),
+    ) {
+        CompositionLocalProvider(LocalFlatCards provides true) {
+            content()
+        }
+    }
+}
+
+/** One alert: an amber eyebrow, headline and one line on the readiness card's glass. The whole card is the tap target. */
 @Composable
 private fun AlertCard(
     eyebrow: String,
@@ -162,17 +241,20 @@ private fun AlertCard(
     val action = stringResource(R.string.today_alert_view_vitals)
     val a11y = listOf(eyebrow, title, spoken, action.trimEnd('→', ' ')).filter { it.isNotBlank() }.joinToString(". ")
     val shape = RoundedCornerShape(Ridge.radiusLg)
-    GlassCard(
+    Box(
+        // Frosted and darkened photograph behind, then the Daily Readiness card's wash and rim in the state's colour.
         modifier = modifier.heightIn(min = TODAY_GLANCE_CARD_HEIGHT).clip(shape).clickable(onClick = onClick)
-            .semantics(mergeDescendants = true) { contentDescription = a11y },
-        contentPadding = PaddingValues(horizontal = if (compact) 14.dp else Ridge.space5, vertical = 12.dp),
+            .semantics(mergeDescendants = true) { contentDescription = a11y }
+            .ridgeFrostedBackdrop()
+            .ridgeGlass(radius = Ridge.radiusLg, tint = Ridge.charge, tintWash = 0.22f, tintBorder = 0.6f)
+            .padding(horizontal = if (compact) 14.dp else Ridge.space5, vertical = 12.dp),
     ) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = TODAY_GLANCE_CARD_HEIGHT - 24.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Ridge.space3),
         ) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(eyebrow.uppercase(), style = RidgeType.eyebrow, color = Ridge.stateModerate, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(eyebrow.uppercase(), style = RidgeType.eyebrow, color = Ridge.charge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 AutoSizeValue(
                     text = title,
                     style = if (compact) RidgeType.body.copy(fontWeight = FontWeight.SemiBold) else RidgeType.titleSm.copy(fontSize = 19.sp, lineHeight = 24.sp),
@@ -183,7 +265,7 @@ private fun AlertCard(
                 }
             }
             if (!compact) {
-                Icon(RidgeIcons.chevronRight, contentDescription = null, tint = Ridge.brand, modifier = Modifier.size(20.dp))
+                Icon(RidgeIcons.chevronRight, contentDescription = null, tint = Ridge.charge, modifier = Modifier.size(20.dp))
             }
         }
     }

@@ -53,9 +53,20 @@ object ZoneHistoryStore {
     }
 }
 
-/** Logs a time-zone change when it happens, so the change is dated to the minute and not to the next app launch. */
+/**
+ * Logs a time-zone change when it happens, and re-anchors the daily backup worker when either the
+ * wall clock or time zone changes (RS-12f).
+ */
 class ZoneChangeReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == Intent.ACTION_TIMEZONE_CHANGED) ZoneHistoryStore.recordCurrent(context)
+        when (intent.action) {
+            Intent.ACTION_TIMEZONE_CHANGED -> {
+                ZoneHistoryStore.recordCurrent(context)
+                com.noop.ui.BackupSync.onTimeOrZoneChanged(context)
+            }
+            Intent.ACTION_TIME_CHANGED -> {
+                com.noop.ui.BackupSync.onTimeOrZoneChanged(context)
+            }
+        }
     }
 }

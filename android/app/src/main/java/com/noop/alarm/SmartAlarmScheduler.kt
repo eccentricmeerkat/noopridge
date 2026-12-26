@@ -83,13 +83,22 @@ object SmartAlarmScheduler {
     }
 
     /**
-     * Re-arm the EXACT same hard deadline that was previously persisted (used by the boot receiver so
-     * the alarm survives a restart). No-op if nothing is scheduled or it's already in the past.
+     * Re-arm the persisted alarm after a device reboot (used by [SmartAlarmBootReceiver]): if the
+     * persisted hard deadline is still in the future, re-schedule that exact deadline; if it has
+     * already passed while the phone was powered off, re-arm the next future occurrence via [arm]
+     * so an enabled alarm never becomes permanently silent after an overnight shutdown.
      */
-    fun rearmPersisted(context: Context, store: SmartAlarmStore) {
+    fun rearmPersisted(
+        context: Context,
+        store: SmartAlarmStore,
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
         if (!store.enabled) return
         val deadlineMs = store.scheduledDeadlineMs
-        if (deadlineMs <= System.currentTimeMillis()) return
+        if (deadlineMs <= nowMs) {
+            arm(context, store)
+            return
+        }
         if (!canScheduleExact(context)) return
         scheduleExact(context, deadlineMs)
     }

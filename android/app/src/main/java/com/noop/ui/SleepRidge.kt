@@ -1,5 +1,34 @@
 package com.noop.ui
 
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.findRootCoordinates
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.composed
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -91,10 +120,15 @@ internal fun buildDebtChart(debtByDay: Map<String, Double>, trackedDays: Set<Str
 /** "Last night · Tue 10 Nov" over the Playfair "Sleep" (board header). */
 @Composable
 internal fun RidgeSleepHeader(eyebrow: String) {
-    Column(verticalArrangement = Arrangement.spacedBy(Ridge.space1)) {
-        RidgeEyebrow(eyebrow)
+    // Sleep 2.0: the hero lettering over the mountains, spaced capitals then the page name.
+    Column(Modifier.padding(start = 2.dp), verticalArrangement = Arrangement.spacedBy(Ridge.space2)) {
         Text(
-            stringResource(R.string.nav_sleep), style = RidgeType.titleXl, color = Ridge.ink,
+            eyebrow.uppercase(java.util.Locale.getDefault()),
+            style = RidgeType.eyebrow.copy(fontSize = 12.5.sp, lineHeight = 16.sp, letterSpacing = 0.24.em, fontWeight = FontWeight.Medium),
+            color = Ridge.ink.copy(alpha = 0.94f),
+        )
+        Text(
+            stringResource(R.string.nav_sleep), style = RidgeType.titleXl.copy(fontSize = 36.sp, lineHeight = 40.sp), color = Ridge.ink,
             modifier = Modifier.semantics { heading() },
         )
     }
@@ -187,18 +221,16 @@ internal fun RidgeSleepDebtCard(c: DebtChart) {
                 NeedsData(stringResource(R.string.trends_ridge_needs_days, 0), 120.dp)
                 return@Column
             }
-            // Whole-hour ticks: up to three equal steps of whole hours covering max(120 min, worst).
-            val stepH = maxOf(1.0, ceil(c.scaleMax / 60.0 / 3.0))
-            val steps = ceil(c.scaleMax / 60.0 / stepH).toInt().coerceAtLeast(2)
-            val hi = steps * stepH * 60.0
-            val axis = Axis(0.0, hi, (0..steps).map { it * stepH * 60.0 })
+            // No ticks are drawn, so the tallest bar reaches the top of the plot and no empty band sits above it.
+            val hi = c.scaleMax.toDouble()
+            val axis = Axis(0.0, hi, listOf(0.0, hi))
             val notTracked = stringResource(R.string.trends_ridge_not_tracked)
             val debtFmt = stringResource(R.string.sleep_ridge_debt_tip)
             val worstIndex = c.worstIndex
             RidgePlot(
                 n = c.days.size,
                 axis = axis,
-                height = 170.dp,
+                height = 130.dp,
                 bars = true,
                 yLabel = { "" },
                 yLabels = false,
@@ -209,7 +241,7 @@ internal fun RidgeSleepDebtCard(c: DebtChart) {
                 contentDescription = stringResource(R.string.sleep_ridge_debt_a11y, DEBT_NIGHTS, fmt(c.lastNight), fmt(c.average)),
                 accent = Ridge.brand,
                 scrubY = { c.debtMin[it] },
-                tip = { i -> ScrubTip(c.debtMin[i]?.let { debtFmt.format(fmt(it)) } ?: notTracked, dayLabel(c.days[i])) },
+                tip = { i -> ScrubTip(c.debtMin[i]?.let { debtFmt.format(fmt(it)) } ?: notTracked, dayLabelWithWeekday(c.days[i])) },
             ) { g ->
                 c.debtMin.forEachIndexed { i, m ->
                     when {
@@ -259,33 +291,20 @@ internal fun hoursVsNeeded(trendHours: List<Double>, trendNeedHours: List<Double
 internal fun RidgeHoursVsNeededCard(
     sleptMin: Double,
     split: SleepNeedSplit,
-    score: Double?,
-    source: String,
-    onHowRestWorks: () -> Unit,
+    baseIsManual: Boolean? = null,
 ) {
     val hoursFmt = stringResource(R.string.sleep_ridge_hvn_hours)
     val one = { x: Double -> hoursFmt.format(String.format(java.util.Locale.getDefault(), "%.1f", x)) }
     val needMin = split.totalMin
     val percent = if (needMin > 0.0) (sleptMin / needMin * 100.0).coerceAtLeast(0.0).roundToInt() else 0
     GlassCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(18.dp)) {
-        Column(verticalArrangement = Arrangement.spacedBy(Ridge.space4)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    stringResource(R.string.sleep_ridge_hvn_title), style = TRN_H2, color = Ridge.ink,
-                    modifier = Modifier.weight(1f).semantics { heading() },
-                )
-                Text(
-                    stringResource(R.string.sleep_ridge_hvn_link),
-                    style = TRN_LEGEND.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline),
-                    color = Ridge.brand,
-                    modifier = Modifier.heightIn(min = 48.dp).clickable(onClick = onHowRestWorks).wrapContentHeight(Alignment.CenterVertically),
-                )
-            }
+        Column(verticalArrangement = Arrangement.spacedBy(Ridge.space2)) {
+            Text(stringResource(R.string.sleep_ridge_hvn_title), style = TRN_H2, color = Ridge.ink, modifier = Modifier.semantics { heading() })
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Ridge.space1)) {
                     // Board: "of X needed" sits beside the hours, on their baseline.
                     Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(one(sleptMin / 60.0), style = RidgeType.numeralLg.copy(lineHeight = 48.sp), color = Ridge.ink)
+                        Text(one(sleptMin / 60.0), style = RidgeType.numeralLg.copy(lineHeight = 40.sp), color = Ridge.ink)
                         Text(
                             stringResource(R.string.sleep_ridge_hvn_needed, one(needMin / 60.0)),
                             style = TRN_SUB.copy(fontSize = 15.sp), color = Ridge.inkMuted, maxLines = 1,
@@ -293,29 +312,18 @@ internal fun RidgeHoursVsNeededCard(
                         )
                     }
                     Text(stringResource(R.string.sleep_ridge_hvn_slept, percent), style = TRN_SUB, color = Ridge.inkMuted)
-                    // Provenance stays (each value carries its source), under the board's lines.
-                    if (source.isNotBlank()) Text(source, style = TRN_LEGEND, color = Ridge.inkSubtle)
-                }
-                if (score != null) {
-                    Text(
-                        stringResource(R.string.sleep_ridge_rest_chip, score.roundToInt()),
-                        style = TRN_LEGEND.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold),
-                        color = Ridge.brand, maxLines = 1,
-                        modifier = Modifier
-                            .border(1.dp, Ridge.brand.copy(alpha = 0.4f), RoundedCornerShape(Ridge.radiusPill))
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                    )
                 }
             }
-            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 HvnBarHeader(stringResource(R.string.sleep_ridge_hos_title), hoursMinutesPadded(sleptMin))
-                HoursOfSleepBar(hoursOfSleepFill(sleptMin, needMin), stringResource(R.string.sleep_ridge_hos_a11y, hoursMinutesPadded(sleptMin), percent, hoursMinutesPadded(needMin)))
+                HoursOfSleepBar(hoursOfSleepFill(sleptMin, needMin), needBarFraction(sleptMin, needMin), stringResource(R.string.sleep_ridge_hos_a11y, hoursMinutesPadded(sleptMin), percent, hoursMinutesPadded(needMin)))
                 HvnBarHeader(stringResource(R.string.sleep_ridge_need_title), hoursMinutesPadded(needMin))
-                SleepNeededBar(split)
+                SleepNeededBar(split, needBarFraction(sleptMin, needMin))
             }
-            SleepNeedTable(split)
-            // RS-1-2: how the figure is built, with the Effort part named as an estimate (a NOOP heuristic, not a study's number).
-            Text(stringResource(R.string.sleep_ridge_need_note), style = TRN_LEGEND, color = Ridge.inkSubtle)
+            Spacer(Modifier.height(Ridge.space2))
+            RidgeNeedTiles(
+                split, if (baseIsManual == true) R.string.vital_ridge_sleep_need_base_manual else R.string.tonight_plan_base,
+            )
         }
     }
 }
@@ -331,7 +339,7 @@ private fun HvnBarHeader(label: String, value: String) {
 
 /** The board's Hours of sleep bar: a faint track and a mint gradient fill with a soft glow, [fill] 0 to 1. */
 @Composable
-private fun HoursOfSleepBar(fill: Float, a11y: String) {
+private fun HoursOfSleepBar(fill: Float, needAt: Float, a11y: String) {
     val track = RoundedCornerShape(8.dp)
     Box(
         Modifier.fillMaxWidth().height(16.dp)
@@ -346,12 +354,20 @@ private fun HoursOfSleepBar(fill: Float, a11y: String) {
                     .background(Brush.horizontalGradient(0f to Ridge.brandDeep, 0.7f to Ridge.brand, 1f to lerp(Ridge.brand, Ridge.ink, 0.35f)), track),
             )
         }
+        // Past the need: a thin mark where the need falls, so the extra reads as extra.
+        if (needAt < 0.995f) {
+            Row(Modifier.fillMaxSize()) {
+                Spacer(Modifier.weight(needAt))
+                Box(Modifier.size(width = 2.dp, height = 16.dp).background(Ridge.ink.copy(alpha = 0.8f)))
+                Spacer(Modifier.weight(1f - needAt))
+            }
+        }
     }
 }
 
 /** The three-part Sleep needed bar: Base (grey), Recent Effort (blue), Sleep debt (orange); parts of 0 are left out. */
 @Composable
-private fun SleepNeededBar(split: SleepNeedSplit) {
+private fun SleepNeededBar(split: SleepNeedSplit, widthFraction: Float = 1f) {
     val parts = listOf(
         split.baseMin to Ridge.glassStroke.copy(alpha = 0.4f),
         (split.effortMin ?: 0).toDouble() to Ridge.effort,
@@ -361,7 +377,7 @@ private fun SleepNeededBar(split: SleepNeedSplit) {
         R.string.sleep_ridge_need_a11y, hoursMinutesPadded(split.totalMin), hoursMinutesPadded(split.baseMin),
         hoursMinutesPadded((split.effortMin ?: 0).toDouble()), hoursMinutesPadded(split.debtMin.toDouble()),
     )
-    Row(Modifier.fillMaxWidth().height(16.dp).semantics { contentDescription = a11y }, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+    Row(Modifier.fillMaxWidth(widthFraction.coerceIn(0.05f, 1f)).height(16.dp).semantics { contentDescription = a11y }, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
         parts.forEachIndexed { i, (min, color) ->
             val first = i == 0
             val last = i == parts.lastIndex
@@ -370,37 +386,6 @@ private fun SleepNeededBar(split: SleepNeedSplit) {
                 topEnd = if (last) 8.dp else 3.dp, bottomEnd = if (last) 8.dp else 3.dp,
             )
             Box(Modifier.weight(min.toFloat()).fillMaxHeight().background(color, shape))
-        }
-    }
-}
-
-/** The breakdown table under the bars: Base sleep, Recent Effort ("—" without enough Effort history) and Sleep debt. */
-@Composable
-private fun SleepNeedTable(split: SleepNeedSplit) {
-    val shape = RoundedCornerShape(Ridge.radiusMd)
-    Column(
-        Modifier.fillMaxWidth()
-            .background(Ridge.bg000.copy(alpha = 0.4f), shape)
-            .border(1.dp, Ridge.glassStroke.copy(alpha = 0.10f), shape)
-            .padding(horizontal = 14.dp, vertical = 4.dp),
-    ) {
-        NeedRow(Ridge.glassStroke.copy(alpha = 0.4f), stringResource(R.string.sleep_ridge_need_base), hoursMinutesPadded(split.baseMin), Ridge.ink, divider = false)
-        NeedRow(
-            Ridge.effort, stringResource(R.string.sleep_ridge_need_effort),
-            split.effortMin?.let { hoursMinutesPadded(it.toDouble(), signed = true) } ?: "—", Ridge.effort, divider = true,
-        )
-        NeedRow(Ridge.stateLow, stringResource(R.string.sleep_ridge_need_debt), hoursMinutesPadded(split.debtMin.toDouble(), signed = true), Ridge.stateLow, divider = true)
-    }
-}
-
-@Composable
-private fun NeedRow(swatch: Color, label: String, value: String, valueColor: Color, divider: Boolean) {
-    Column {
-        if (divider) Box(Modifier.fillMaxWidth().height(1.dp).background(Ridge.glassStroke))
-        Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Box(Modifier.size(10.dp).background(swatch, RoundedCornerShape(3.dp)))
-            Text(label, style = RidgeType.bodySm.copy(fontSize = 14.sp), color = Ridge.ink, modifier = Modifier.weight(1f))
-            Text(value, style = RidgeType.numeralMd.copy(fontSize = 16.sp, lineHeight = 20.sp), color = valueColor)
         }
     }
 }
@@ -420,58 +405,102 @@ internal fun clockOfMinutes(minutes: Int, uses24Hour: Boolean, locale: java.util
     java.time.LocalTime.of((minutes / 60) % 24, minutes % 60)
         .format(java.time.format.DateTimeFormatter.ofPattern(com.noop.analytics.ClockFormat.hourMinutePattern(uses24Hour), locale))
 
+
+private const val SLEEP_ART_RATIO = 1719f / 780f
+private val SLEEP_ART_TRAVEL = 560.dp
+private const val SLEEP_ART_LAG = 230f / 560f
+
 /**
- * B2-4a-4: the board's Tonight card with what the app has (owner D12: no lights-out or wind-down rule). A mint
- * "Alarm ›" link opens the Alarms screen; under it the smart-wake window and whether the alarm is on.
+ * Sleep 2.0: the page's mountain night. It leaves with the scroll at a slower rate for the first 560 dp (the board's
+ * parallax), then one to one. Still under reduced motion only in the sense that it has no animation of its own.
  */
 @Composable
-internal fun RidgeTonightCard(
-    wake: TonightWake?, alarmOn: Boolean, uses24Hour: Boolean, onOpen: () -> Unit,
-    bedtime: Bedtime? = null, nights: Int = RecommendedBedtime.MIN_NIGHTS,
-) {
-    GlassCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(18.dp)) {
-        Column(verticalArrangement = Arrangement.spacedBy(Ridge.space3)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                RidgeEyebrow(stringResource(R.string.sleep_ridge_tonight_eyebrow), Modifier.weight(1f).semantics { heading() })
-                Text(
-                    stringResource(R.string.sleep_ridge_tonight_link),
-                    style = TRN_LEGEND.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), color = Ridge.brand,
-                    modifier = Modifier.heightIn(min = 48.dp).clickable(onClick = onOpen).wrapContentHeight(Alignment.CenterVertically),
-                )
+internal fun RidgeSleepBackdrop() {
+    val height = LocalConfiguration.current.screenWidthDp.dp * SLEEP_ART_RATIO
+    val scrollPx = LocalPageScrollPx.current
+    // While the art is the page's backdrop, the frosted cards draw a blurred copy of it (ridgeSleepFrost).
+    DisposableEffect(Unit) {
+        SleepFrost.on = true
+        onDispose { SleepFrost.on = false }
+    }
+    Box(
+        Modifier.fillMaxWidth().height(height)
+            .onGloballyPositioned { SleepFrost.backdropTop = it.positionInRoot().y }
+            .graphicsLayer {
+                val s = scrollPx()
+                translationY = -(s - minOf(s, SLEEP_ART_TRAVEL.toPx()) * SLEEP_ART_LAG)
             }
-            // BS-x2-2 item 11: recommended bedtime = wake target minus tonight's need (never a made-up time).
-            if (bedtime != null) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Ridge.space4)) {
-                    TonightClock(Modifier.weight(1f), Icons.Filled.Bedtime, clockOfMinutes(bedtime.bedMin, uses24Hour), stringResource(R.string.sleep_ridge_tonight_bedtime))
-                    TonightClock(
-                        Modifier.weight(1f), Icons.Filled.WbTwilight, clockOfMinutes(bedtime.wakeMin, uses24Hour),
-                        stringResource(if (bedtime.fromAlarm) R.string.sleep_ridge_tonight_wake_alarm else R.string.sleep_ridge_tonight_wake_typical),
-                    )
-                }
-                if (bedtime.paybackMin > 0) {
-                    Text(stringResource(R.string.sleep_ridge_tonight_payback, bedtime.paybackMin), style = TRN_SUB, color = Ridge.inkMuted)
-                }
-            } else {
-                Text(stringResource(R.string.sleep_ridge_tonight_needs_nights, RecommendedBedtime.MIN_NIGHTS), style = TRN_SUB, color = Ridge.inkMuted)
-            }
-            if (!alarmOn) {
-                com.noop.ui.ridge.RidgeButton(
-                    text = stringResource(R.string.sleep_ridge_tonight_set_alarm), onClick = onOpen,
-                    modifier = Modifier.fillMaxWidth(), kind = com.noop.ui.ridge.RidgeButtonKind.Secondary,
-                )
-            }
-        }
+            .clearAndSetSemantics {},
+    ) {
+        Image(
+            painterResource(R.drawable.ridge_sleep_bg), contentDescription = null,
+            contentScale = ContentScale.FillWidth, alignment = Alignment.TopCenter, modifier = Modifier.fillMaxSize(),
+        )
+        Box(
+            Modifier.fillMaxWidth().height(180.dp).background(
+                Brush.verticalGradient(
+                    0f to Ridge.bg000.copy(alpha = 0.22f), 0.55f to Ridge.bg000.copy(alpha = 0.06f), 1f to Color.Transparent,
+                ),
+            ),
+        )
+        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.69f to Color.Transparent, 1f to Ridge.bg100)))
     }
 }
 
-/** One of the card's two large clock times: an icon, the time, and what it is. */
-@Composable
-private fun TonightClock(modifier: Modifier, icon: androidx.compose.ui.graphics.vector.ImageVector, time: String, label: String) {
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(Ridge.space1)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Ridge.space2)) {
-            androidx.compose.material3.Icon(icon, contentDescription = null, tint = Ridge.inkMuted, modifier = Modifier.size(22.dp))
-            Text(time, style = RidgeType.numeralMd.copy(fontSize = 28.sp, lineHeight = 32.sp), color = Ridge.ink, maxLines = 1, softWrap = false)
-        }
-        Text(label.uppercase(), style = TRN_STAT_LABEL, color = Ridge.inkSubtle)
+/** Where the Sleep art sits, shared with the frosted cards drawn over it. */
+internal object SleepFrost {
+    var on by mutableStateOf(false)
+    var backdropTop by mutableFloatStateOf(0f)
+    val photo = BlurredPagePhoto(R.drawable.ridge_sleep_bg, SLEEP_ART_W)
+}
+
+private const val SLEEP_ART_W = 780f
+
+/**
+ * The Today hero's frost for a Sleep card: a lightly blurred copy of the page's mountain night, lined up with the real
+ * art (its parallax included) and faded like it, clipped to the card's [radius]. Nothing is drawn when the art is not
+ * the backdrop or the copy is not ready, so the card keeps its own glass.
+ */
+internal fun Modifier.ridgeSleepFrost(radius: Dp): Modifier = composed {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val scrollPx = LocalPageScrollPx.current
+    val on = SleepFrost.on
+    if (on) {
+        val widthPx = context.resources.displayMetrics.widthPixels
+        val sigmaPx = with(density) { HERO_PANEL_BLUR.toPx() }
+        LaunchedEffect(widthPx, sigmaPx) { SleepFrost.photo.prewarm(context, widthPx, sigmaPx) }
     }
+    val blurred = if (on) SleepFrost.photo.bitmap else null
+    var at by remember { mutableStateOf(Offset.Zero) }
+    var rootWidth by remember { mutableFloatStateOf(0f) }
+    this
+        .onGloballyPositioned {
+            at = it.positionInRoot()
+            rootWidth = it.findRootCoordinates().size.width.toFloat()
+        }
+        .clip(RoundedCornerShape(radius))
+        .drawBehind {
+            if (blurred == null || rootWidth <= 0f) return@drawBehind
+            val s = scrollPx()
+            val top = SleepFrost.backdropTop - (s - minOf(s, SLEEP_ART_TRAVEL.toPx()) * SLEEP_ART_LAG)
+            val h = rootWidth * SLEEP_ART_RATIO
+            translate(left = -at.x, top = top - at.y) {
+                drawImage(blurred, dstSize = IntSize(rootWidth.roundToInt(), h.roundToInt()), filterQuality = FilterQuality.High)
+                // The art's own top shade and its fade into the page, as RidgeSleepBackdrop draws them.
+                drawRect(
+                    Brush.verticalGradient(
+                        0f to Ridge.bg000.copy(alpha = 0.22f), 0.55f to Ridge.bg000.copy(alpha = 0.06f), 1f to Color.Transparent,
+                        endY = 180.dp.toPx(),
+                    ),
+                    size = Size(rootWidth, 180.dp.toPx()),
+                )
+                drawRect(
+                    Brush.verticalGradient(0.69f to Color.Transparent, 1f to Ridge.bg100, startY = 0f, endY = h),
+                    size = Size(rootWidth, h),
+                )
+                // Past the art's foot, the page colour, as behind the real art.
+                drawRect(Ridge.bg100, topLeft = Offset(0f, h - 1f), size = Size(rootWidth, 100_000f))
+            }
+        }
 }

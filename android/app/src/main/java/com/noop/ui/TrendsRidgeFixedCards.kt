@@ -9,9 +9,11 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -26,7 +28,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ModalBottomSheet
+import com.noop.ui.haptic.ModalBottomSheet
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -73,7 +75,8 @@ import kotlin.math.roundToInt
 internal fun loadAxis(t: LoadTrend): Axis {
     val lines = (t.acute + t.chronic).filterNotNull()
     val lo = floor(minOf(lines.minOrNull() ?: 30.0, 30.0) / 10) * 10
-    val hi = ceil(maxOf((t.effort.filterNotNull() + lines).maxOrNull() ?: 80.0, 80.0) / 10) * 10
+    // Just above the tallest bar or line, so the plot is not mostly empty sky.
+    val hi = maxOf(ceil(((t.effort.filterNotNull() + lines).maxOrNull() ?: 70.0).plus(2.0) / 10) * 10, lo + 20)
     return Axis(lo, hi, generateSequence(lo) { it + 10 }.takeWhile { it <= hi + 1e-9 }.toList())
 }
 
@@ -95,8 +98,12 @@ internal fun RidgeLoadCard(
         ratio < 1.5 -> stringResource(R.string.trends_ridge_load_building)
         else -> stringResource(R.string.trends_ridge_load_spiking)
     }
-    val sub = if (ratio != null) stringResource(R.string.trends_ridge_load_sub, fmt(t.latestAcute), fmt(t.latestChronic)) else null
-    TrendCard(eyebrow = stringResource(R.string.trends_ridge_load_eyebrow), title = title, sub = sub, onOpen = onOpen) {
+    val sub = if (ratio != null) {
+        val acute = fmt(t.latestAcute)
+        val chronic = fmt(t.latestChronic)
+        highlighted(stringResource(R.string.trends_ridge_load_sub, acute, chronic), Ridge.effort, acute, chronic)
+    } else null
+    TrendCard(eyebrow = stringResource(R.string.trends_ridge_load_eyebrow), title = title, subSpan = sub, onOpen = onOpen) {
         if (ratio != null) {
             val pct = ((ratio - 1) * 100).roundToInt()
             val ramp = ratio >= LOAD_RAMP_RATIO
@@ -105,7 +112,7 @@ internal fun RidgeLoadCard(
                 when {
                     pct > 0 -> stringResource(R.string.trends_ridge_change_up, pct)
                     pct < 0 -> stringResource(R.string.trends_ridge_change_down, -pct)
-                    else -> stringResource(R.string.trends_ridge_change_flat)
+                    else -> stringResource(R.string.trends_ridge_change_flat, 0) // RS-5e: was printed raw as "0%%"
                 },
                 style = TRN_LEGEND, color = color,
                 modifier = Modifier
@@ -269,7 +276,15 @@ private fun RidgeScatterSheet(scatter: Map<Int, ChargeEffortScatter>, effortScal
             if (rText == null) {
                 NeedsData(stringResource(R.string.trends_ridge_scatter_needs, SCATTER_MIN_PAIRS, sc.n), 220.dp)
             } else {
-                Text(stringResource(R.string.trends_ridge_scatter_stat, sc.n, rText), style = TRN_SUB, color = Ridge.ink)
+                val stat = stringResource(R.string.trends_ridge_scatter_stat, sc.n, rText)
+                Text(
+                    androidx.compose.ui.text.buildAnnotatedString {
+                        append(stat)
+                        val at = stat.indexOf(rText)
+                        if (at >= 0) addStyle(androidx.compose.ui.text.SpanStyle(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold), maxOf(0, stat.lastIndexOf("r = ", at)), at + rText.length)
+                    },
+                    style = TRN_SUB, color = Ridge.ink,
+                )
                 val a11y = stringResource(R.string.trends_ridge_scatter_a11y, lagLabels.getValue(lag), sc.n, rText)
                 Text(stringResource(R.string.trends_ridge_scatter_y), style = TRN_LEGEND, color = Ridge.rest)
                 ScatterPlot(sc.points, effortScale, Modifier.fillMaxWidth().height(232.dp).semantics { contentDescription = a11y })
@@ -389,9 +404,30 @@ internal fun RidgeIntensityCard(t: IntensityTrend, onOpen: (() -> Unit)? = null)
 }
 // MARK: - Synthesis calendar (B2-2a-6, C-TRN-SYN)
 
-/** The Synthesis heat-grid cell size (the board's 13 px cell, 3 px gap). */
-private val SYN_CELL = 13.dp
-private val SYN_GAP = 3.dp
+/** Cell width and height, column gap (also between the weekday letters and the first column) and row gap, in dp. */
+internal data class SynthesisGridGeometry(
+    val cellWidthDp: Float,
+    val cellHeightDp: Float,
+    val hGapDp: Float,
+    val vGapDp: Float,
+)
+
+/** The column gap of the Consistency grid below, so the two calendars read at one scale. */
+private val SYN_HGAP = 6.dp
+private val SYN_WEEKDAY_COL_W = 14.dp
+private val SYN_MONTH_ROW_H = 16.dp
+private val SYN_MONTH_ROW_GAP = 6.dp
+private val SYN_CELL_RADIUS = 4.dp
+
+/**
+ * The Daily Readiness calendar drawn as the Consistency grid is: its row height and gaps, with [weeks] columns sharing
+ * what [availableWidthDp] leaves after one gap before each column.
+ */
+internal fun synthesisGridGeometry(availableWidthDp: Float, weeks: Int): SynthesisGridGeometry {
+    val cols = weeks.coerceAtLeast(1)
+    val width = ((availableWidthDp - cols * SYN_HGAP.value) / cols).coerceAtLeast(8f)
+    return SynthesisGridGeometry(width, CELL.value, SYN_HGAP.value, CELL_GAP.value)
+}
 
 @Composable
 internal fun RidgeSynthesisCard(
@@ -399,44 +435,65 @@ internal fun RidgeSynthesisCard(
     onOpen: (() -> Unit)? = null,
     readiness: Boolean = com.noop.metrics.MetricsV2.on(com.noop.metrics.V2Change.READINESS_SCORE),
 ) {
+    val days = s.cells.count { !it.future }
     TrendCard(
         eyebrow = stringResource(if (readiness) R.string.readiness_cal_eyebrow else R.string.trends_ridge_syn_eyebrow),
         title = stringResource(if (readiness) R.string.readiness_cal_title else R.string.trends_ridge_syn_title),
-        sub = stringResource(if (readiness) R.string.readiness_cal_sub else R.string.trends_ridge_syn_sub, SYNTHESIS_WEEKS),
+        subSpan = stringResource(if (readiness) R.string.readiness_cal_sub else R.string.trends_ridge_syn_sub, days)
+            .let { highlighted(it, Ridge.brand, days.toString()) },
         // RS-3b: the card used to open Charge's chart, which is not what a readiness calendar shows.
         onOpen = onOpen.takeUnless { readiness },
         trailing = stringResource(R.string.trends_ridge_syn_days, s.tracked),
     ) {
-        // Monday-first weekday labels on the left (M/W/F/S), then the month row and the 20-column heat grid.
+        // Monday-first weekday labels on the left (M/W/F/S), then the month row and square heat grid.
         DayTipSurface {
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Column(verticalArrangement = Arrangement.spacedBy(SYN_GAP), modifier = Modifier.padding(top = 18.dp)) {
-                // Rows 0/2/4/6 of a Monday-first column are M / W / F / S (the board leaves the rest blank).
-                listOf(DayOfWeek.MONDAY, null, DayOfWeek.WEDNESDAY, null, DayOfWeek.FRIDAY, null, DayOfWeek.SUNDAY)
-                    .forEach { dow ->
-                        Box(Modifier.width(12.dp).height(SYN_CELL), contentAlignment = Alignment.Center) {
-                            if (dow != null) {
-                                Text(
-                                    dow.getDisplayName(TextStyle.NARROW_STANDALONE, Locale.getDefault()),
-                                    style = TRN_STAT_LABEL, color = Ridge.inkSubtle,
-                                )
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val weeks = (s.cells.size / 7).coerceAtLeast(1)
+            val geo = synthesisGridGeometry((maxWidth - SYN_WEEKDAY_COL_W).value, weeks)
+            val cellWidth = geo.cellWidthDp.dp
+            val cell = geo.cellHeightDp.dp
+            val hGap = geo.hGapDp.dp
+            val vGap = geo.vGapDp.dp
+            Row {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(vGap),
+                    modifier = Modifier.padding(top = SYN_MONTH_ROW_H + SYN_MONTH_ROW_GAP),
+                ) {
+                    // Rows 0/2/4/6 of a Monday-first column are M / W / F / S (the board leaves the rest blank).
+                    listOf(DayOfWeek.MONDAY, null, DayOfWeek.WEDNESDAY, null, DayOfWeek.FRIDAY, null, DayOfWeek.SUNDAY)
+                        .forEach { dow ->
+                            Box(Modifier.width(SYN_WEEKDAY_COL_W).height(cell), contentAlignment = Alignment.Center) {
+                                if (dow != null) {
+                                    Text(
+                                        dow.getDisplayName(TextStyle.NARROW_STANDALONE, Locale.getDefault()),
+                                        style = TRN_STAT_LABEL, color = Ridge.inkSubtle,
+                                    )
+                                }
+                            }
+                        }
+                }
+                Column(Modifier.weight(1f)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(start = hGap).height(SYN_MONTH_ROW_H),
+                    ) {
+                        s.monthLabels.forEach { m ->
+                            Box(Modifier.width(cellWidth + hGap), contentAlignment = Alignment.CenterStart) {
+                                if (m.isNotEmpty()) {
+                                    Text(m, style = TRN_STAT_LABEL, color = Ridge.inkSubtle, maxLines = 1, softWrap = false)
+                                }
                             }
                         }
                     }
-            }
-            Column(Modifier.weight(1f)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(SYN_GAP), modifier = Modifier.height(14.dp)) {
-                    s.monthLabels.forEach { m ->
-                        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                            if (m.isNotEmpty()) Text(m, style = TRN_STAT_LABEL, color = Ridge.inkSubtle)
-                        }
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(SYN_GAP)) {
-                    for (w in 0 until SYNTHESIS_WEEKS) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(SYN_GAP)) {
-                            for (dow in 0 until 7) {
-                                SynthesisCellView(s.cells[w * 7 + dow])
+                    Spacer(Modifier.height(SYN_MONTH_ROW_GAP))
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(start = hGap),
+                        horizontalArrangement = Arrangement.spacedBy(hGap),
+                    ) {
+                        for (w in 0 until weeks) {
+                            Column(verticalArrangement = Arrangement.spacedBy(vGap)) {
+                                for (dow in 0 until 7) {
+                                    SynthesisCellView(s.cells[w * 7 + dow], cellWidth, cell)
+                                }
                             }
                         }
                     }
@@ -452,7 +509,7 @@ internal fun RidgeSynthesisCard(
                     .weight(1f)
                     .height(6.dp)
                     .background(
-                        Brush.horizontalGradient(SYNTHESIS_STATE_COLOURS),
+                        Brush.horizontalGradient(READINESS_CALENDAR_COLOURS),
                         RoundedCornerShape(3.dp),
                     ),
             )
@@ -461,6 +518,11 @@ internal fun RidgeSynthesisCard(
         SynthesisShareStats(s)
     }
 }
+
+/** Daily Readiness calendar fills: deeper dark red for Depleted so it reads unmistakably dark on the night grid. */
+internal val READINESS_CALENDAR_COLOURS = listOf(
+    Ridge.stateDepletedCalendar, Ridge.stateLow, Ridge.stateModerate, Ridge.brand, Ridge.effort,
+)
 
 /** The five Synthesis stage names, Depleted → Peak, as the Today card draws them. */
 private val SYNTHESIS_WORD_RES = listOf(
@@ -472,10 +534,10 @@ private val SYNTHESIS_WORD_RES = listOf(
 )
 
 @Composable
-private fun SynthesisCellView(c: SynthesisCell) {
-    val shape = RoundedCornerShape(4.dp)
-    val fill = c.band?.let { SYNTHESIS_STATE_COLOURS[it] }
-    var m = Modifier.fillMaxWidth().height(SYN_CELL)
+private fun SynthesisCellView(c: SynthesisCell, width: androidx.compose.ui.unit.Dp, height: androidx.compose.ui.unit.Dp) {
+    val shape = RoundedCornerShape(SYN_CELL_RADIUS)
+    val fill = c.band?.let { READINESS_CALENDAR_COLOURS[it] }
+    var m = Modifier.width(width).height(height)
     if (!c.future) {
         m = if (fill != null) m.background(fill, shape)
         else m.background(Ridge.glassFill, shape).border(1.dp, Ridge.glassStroke.copy(alpha = 0.7f), shape)

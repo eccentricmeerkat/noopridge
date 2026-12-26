@@ -604,6 +604,7 @@ private fun HeaderStrapOrb(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val pct = batteryPct?.roundToInt()
+    val lowBattery = com.noop.notif.BatteryAlertPolicy.isLow(pct, connected, charging)
     val state = when {
         !connected -> StrapOrbState.DISCONNECTED
         charging -> StrapOrbState.CHARGING
@@ -612,6 +613,7 @@ private fun HeaderStrapOrb(
     }
     // Away with a scan on offer, the orb is the connect control the header's Bluetooth disc used to be (#2169).
     val scanTap = if (state == StrapOrbState.DISCONNECTED) onRescan else null
+    val lowLabel = uiString(R.string.strap_battery_low_label)
     val description = when (state) {
         StrapOrbState.DISCONNECTED -> when {
             scanTap != null && scanning -> uiString(R.string.sq8_strap_orb_scanning)
@@ -619,7 +621,10 @@ private fun HeaderStrapOrb(
             else -> uiString(R.string.sq8_strap_orb_disconnected)
         }
         StrapOrbState.CHARGING -> uiString(R.string.sq8_strap_orb_charging)
-        StrapOrbState.LEVEL -> uiString(R.string.sq8_strap_orb_level, pct ?: 0)
+        StrapOrbState.LEVEL -> {
+            val base = uiString(R.string.sq8_strap_orb_level, pct ?: 0)
+            if (lowBattery) "$base · $lowLabel" else base
+        }
         StrapOrbState.UNKNOWN -> uiString(R.string.sq8_strap_orb_unknown)
     }
     val syncLine = sync.description
@@ -629,6 +634,7 @@ private fun HeaderStrapOrb(
         size = HeaderClusterControl,
         syncing = sync is HeaderSyncStatus.Syncing,
         scanning = scanning,
+        lowWarning = lowBattery,
         modifier = Modifier
             .liquidPress(interaction)
             .clickable(

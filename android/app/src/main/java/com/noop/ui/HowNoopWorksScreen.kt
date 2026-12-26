@@ -165,7 +165,6 @@ fun HowNoopWorksScreen(onClose: () -> Unit) {
     if (ridgeShell) {
         // SQ9 S1: a Ridge page, the five primer sections as accordions (the first open).
         RidgeSheetPage(
-            eyebrow = stringResource(R.string.nav_hub),
             title = uiString(R.string.l10n_how_noop_works_screen_how_noop_works_3396b27a),
             subtitle = uiString(R.string.l10n_how_noop_works_screen_sleep_scores_recording_where_your_numbers_1b3e981f),
             backDescription = uiString(R.string.l10n_how_noop_works_screen_close_bbfa773e),

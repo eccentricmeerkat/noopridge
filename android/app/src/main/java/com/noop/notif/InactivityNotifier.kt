@@ -9,7 +9,6 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.noop.R
-import com.noop.ui.NotifPrefs
 import com.noop.ui.appLaunchIntent
 
 /**
@@ -18,9 +17,7 @@ import com.noop.ui.appLaunchIntent
  * so a wrist buzz the user might miss is ALSO surfaced as a local notification. Called from
  * `WhoopBleClient.maybeBuzzInactivity` right after the buzz fires.
  *
- * Gated on the SAME wrist-alerts master ([NotifPrefs.MASTER]) the SedentaryDetector reads, so turning
- * wrist alerts off silences this too — belt-and-suspenders, since the engine's `mayBuzz` already checks
- * the master before reporting `shouldBuzz`.
+ * The reminder's own switch is the gate; whether the strap also buzzes is [StrapBuzz].
  */
 object InactivityNotifier {
     private const val CHANNEL_ID = "noop_inactivity"
@@ -28,8 +25,6 @@ object InactivityNotifier {
 
     @SuppressLint("MissingPermission") // guarded by areNotificationsEnabled() + runCatching
     fun onNudged(context: Context, minutes: Int) {
-        // Mirror the iOS master gate: the engine already honours it before buzzing, re-check anyway.
-        if (!NotifPrefs.getBool(context, NotifPrefs.MASTER, false)) return
         val body = if (minutes > 0) {
             "You've been seated for about $minutes min. Time to move."
         } else {

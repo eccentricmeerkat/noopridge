@@ -72,6 +72,8 @@ data class ChargeDriver(
     val baseline: Double?,
     val unit: ChargeDriverUnit,
     val verdict: ChargeDriverVerdict,
+    /** RS-10b, the sleep row only: the debt and the nights in a row an hour or more in debt. */
+    val debtMin: Double = 0.0,
 )
 
 object RecoveryDrivers {
@@ -108,6 +110,7 @@ object RecoveryDrivers {
         respBaseline: BaselineState?,
         sleepPerf: Double?,
         skinTempDev: Double? = null,
+        sleep: SleepDebtCharge.Parts? = null,
     ): List<ChargeDriver> {
         // No score => no real contributions to attribute (cold-start). recovery(...) enforces the usable
         // gate; mirror it so a nil headline never yields fabricated driver rows.
@@ -120,7 +123,7 @@ object RecoveryDrivers {
         val full = RecoveryScorer.recovery(
             hrv = hrv, rhr = rhr, resp = resp,
             hrvBaseline = hrvBaseline, rhrBaseline = rhrB,
-            respBaseline = respBaseline, sleepPerf = sleepPerf, skinTempDev = skinTempDev,
+            respBaseline = respBaseline, sleepPerf = sleepPerf, skinTempDev = skinTempDev, sleepDelta = sleep?.delta, hrvGuard = sleep?.hrvGuard ?: 0,
         ) ?: return emptyList()
 
         // Marginal-vs-neutral attribution: a term's deltaPoints is the full score minus the score
@@ -157,7 +160,7 @@ object RecoveryDrivers {
                     RecoveryScorer.recovery(
                         hrv = hrvBaseline.baseline, rhr = rhr, resp = resp,
                         hrvBaseline = hrvBaseline, rhrBaseline = rhrB,
-                        respBaseline = respBaseline, sleepPerf = sleepPerf, skinTempDev = skinTempDev,
+                        respBaseline = respBaseline, sleepPerf = sleepPerf, skinTempDev = skinTempDev, sleepDelta = sleep?.delta, hrvGuard = 0,
                     ),
                 ),
                 value = hrv,
@@ -179,7 +182,7 @@ object RecoveryDrivers {
                         RecoveryScorer.recovery(
                             hrv = hrv, rhr = rhrB.baseline, resp = resp,
                             hrvBaseline = hrvBaseline, rhrBaseline = rhrB,
-                            respBaseline = respBaseline, sleepPerf = sleepPerf, skinTempDev = skinTempDev,
+                            respBaseline = respBaseline, sleepPerf = sleepPerf, skinTempDev = skinTempDev, sleepDelta = sleep?.delta, hrvGuard = sleep?.hrvGuard ?: 0,
                         ),
                     ),
                     value = rhr,
@@ -190,7 +193,31 @@ object RecoveryDrivers {
             )
         }
         // Rest quality (the Rest composite; neutral at sleepPerfCenter).
-        if (sleepPerf != null) {
+        if (sleep != null) {
+            // RS-10b: Hours vs needed and the debt, in the points they actually moved the score.
+            drivers.add(
+                ChargeDriver(
+                    label = ChargeDriverLabel.SLEEP_QUALITY,
+                    deltaPoints = points(
+                        RecoveryScorer.recovery(
+                            hrv = hrv, rhr = rhr, resp = resp,
+                            hrvBaseline = hrvBaseline, rhrBaseline = rhrB,
+                            respBaseline = respBaseline, sleepPerf = sleepPerf, skinTempDev = skinTempDev,
+                            sleepDelta = 0, hrvGuard = sleep.hrvGuard,
+                        ),
+                    ),
+                    value = sleep.sleepPct,
+                    baseline = null,
+                    unit = ChargeDriverUnit.PERCENT,
+                    verdict = when {
+                        sleep.delta > 0 -> ChargeDriverVerdict.STRONG_NIGHT_SUPPORTING
+                        sleep.delta < 0 -> ChargeDriverVerdict.BELOW_GOOD_NIGHT_LIMITING
+                        else -> ChargeDriverVerdict.TYPICAL_NIGHT
+                    },
+                    debtMin = sleep.debtMin,
+                ),
+            )
+        } else if (sleepPerf != null) {
             drivers.add(
                 ChargeDriver(
                     label = ChargeDriverLabel.SLEEP_QUALITY,
@@ -199,7 +226,7 @@ object RecoveryDrivers {
                             hrv = hrv, rhr = rhr, resp = resp,
                             hrvBaseline = hrvBaseline, rhrBaseline = rhrB,
                             respBaseline = respBaseline, sleepPerf = RecoveryScorer.sleepPerfCenter,
-                            skinTempDev = skinTempDev,
+                            skinTempDev = skinTempDev, sleepDelta = sleep?.delta, hrvGuard = sleep?.hrvGuard ?: 0,
                         ),
                     ),
                     value = sleepPerf * 100.0,
@@ -218,7 +245,7 @@ object RecoveryDrivers {
                         RecoveryScorer.recovery(
                             hrv = hrv, rhr = rhr, resp = respBaseline.baseline,
                             hrvBaseline = hrvBaseline, rhrBaseline = rhrB,
-                            respBaseline = respBaseline, sleepPerf = sleepPerf, skinTempDev = skinTempDev,
+                            respBaseline = respBaseline, sleepPerf = sleepPerf, skinTempDev = skinTempDev, sleepDelta = sleep?.delta, hrvGuard = sleep?.hrvGuard ?: 0,
                         ),
                     ),
                     value = resp,
@@ -238,7 +265,7 @@ object RecoveryDrivers {
                         RecoveryScorer.recovery(
                             hrv = hrv, rhr = rhr, resp = resp,
                             hrvBaseline = hrvBaseline, rhrBaseline = rhrB,
-                            respBaseline = respBaseline, sleepPerf = sleepPerf, skinTempDev = 0.0,
+                            respBaseline = respBaseline, sleepPerf = sleepPerf, skinTempDev = 0.0, sleepDelta = sleep?.delta, hrvGuard = sleep?.hrvGuard ?: 0,
                         ),
                     ),
                     value = skinTempDev,

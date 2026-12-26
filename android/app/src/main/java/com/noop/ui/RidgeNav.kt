@@ -47,6 +47,15 @@ internal fun ridgeTabFor(current: Destination): Destination =
 internal fun ridgeStackTab(inStack: (Destination) -> Boolean): Destination =
     ridgeTabDestinations.drop(1).firstOrNull(inStack) ?: Destination.Today
 
+/** A tap on the tab whose root is already showing; the page scaffold on screen scrolls back to its top. */
+internal object ScrollToTop {
+    private val taps = kotlinx.coroutines.flow.MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val requests: kotlinx.coroutines.flow.Flow<Unit> get() = taps
+    fun request() {
+        taps.tryEmit(Unit)
+    }
+}
+
 /** #72: what a tab tap does. Tapping the tab that owns the stack returns to its root; any other tab switches to it. */
 internal enum class RidgeTabTap { STAY, POP_TO_ROOT, SWITCH }
 

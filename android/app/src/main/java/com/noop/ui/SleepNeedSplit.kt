@@ -2,6 +2,7 @@ package com.noop.ui
 
 import com.noop.metrics.MetricsV2
 import com.noop.metrics.V2Change
+import androidx.compose.runtime.getValue
 import java.time.LocalDate
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
@@ -22,8 +23,8 @@ import kotlin.math.sqrt
  */
 
 /** Tonight's need in its three parts, in minutes. [effortMin] is null when there is too little Effort history to say. */
-internal data class SleepNeedSplit(val baseMin: Double, val effortMin: Int?, val debtMin: Int) {
-    val totalMin: Double get() = baseMin + (effortMin ?: 0) + debtMin
+internal data class SleepNeedSplit(val baseMin: Double, val effortMin: Int?, val debtMin: Int, val napMin: Int = 0) {
+    val totalMin: Double get() = maxOf(0.0, baseMin + (effortMin ?: 0) + debtMin - napMin)
 }
 
 internal object SleepNeedParts {
@@ -81,18 +82,45 @@ internal fun hoursMinutesPadded(minutes: Double, signed: Boolean = false): Strin
     return (if (signed) "+" else "") + "${m / 60}h ${(m % 60).toString().padStart(2, '0')}m"
 }
 
-/** The Hours of sleep bar's fill, 0 to 1 (a night past the need fills the track; the label keeps the real %). */
-internal fun hoursOfSleepFill(sleptMin: Double, needMin: Double): Float =
-    if (needMin <= 0.0) 0f else (sleptMin / needMin).coerceIn(0.0, 1.0).toFloat()
+/**
+ * RS-8-03: short breakdown line shown on the Sleep need card whenever debt payback and/or recent
+ * Effort raise tonight's need above Base, e.g. "Base 8h 00m + 33m to recover debt".
+ * Returns null when tonight's need equals Base.
+ */
+internal fun sleepNeedHigherSummary(split: SleepNeedSplit): String? {
+    val debt = split.debtMin
+    val effort = (split.effortMin ?: 0).coerceAtLeast(0)
+    if (debt <= 0 && effort <= 0) return null
+    val base = hoursMinutesPadded(split.baseMin)
+    return when {
+        debt > 0 && effort > 0 -> "Base $base + ${debt}m to recover debt + ${effort}m recent Effort"
+        debt > 0 -> "Base $base + ${debt}m to recover debt"
+        else -> "Base $base + ${effort}m recent Effort"
+    }
+}
 
 /**
- * The Sleep page's split for tonight from the screen's own inputs: the debt the Sleep debt card headlines (the latest
- * tracked night's rolling shortfall, the one the bedtime's payback also reads) and today's Effort against the previous
- * 30 days. One function, so the Hours vs Needed card and the Hours asleep need line always show the same total.
+ * RS-11 (B2): both bars share one scale, the larger of the night's sleep and the need. A night past the need fills the
+ * Hours of sleep track and the Sleep needed bar shortens to where the need falls, so the extra reads as extra.
+ */
+internal fun hoursBarScale(sleptMin: Double, needMin: Double): Double = maxOf(sleptMin, needMin, 1.0)
+
+/** The Hours of sleep bar's fill, 0 to 1, on the shared scale. */
+internal fun hoursOfSleepFill(sleptMin: Double, needMin: Double): Float =
+    if (needMin <= 0.0) 0f else (sleptMin / hoursBarScale(sleptMin, needMin)).coerceIn(0.0, 1.0).toFloat()
+
+/** How much of the track the need takes on the shared scale: 1 unless the night ran past it. */
+internal fun needBarFraction(sleptMin: Double, needMin: Double): Float =
+    if (needMin <= 0.0) 1f else (needMin / hoursBarScale(sleptMin, needMin)).coerceIn(0.0, 1.0).toFloat()
+
+/**
+ * The Sleep page's split for tonight (RS-10b): the base need, a quarter of the debt the Sleep debt card headlines, less
+ * today's naps. Effort is no longer a part. One function, so every card on the page shows the same total.
  */
 internal fun ridgeSleepNeedSplit(days: List<com.noop.data.DailyMetric>, m: SleepModel?, today: LocalDate = LocalDate.now()): SleepNeedSplit? {
-    val (todayEffort, effortHistory) = SleepNeedParts.effortInputs(days, today)
-    return SleepNeedParts.split(m?.trendNeedHours?.lastOrNull(), ridgeDebtNow(days, m), todayEffort, effortHistory)
+    m ?: return null
+    val split = SleepNeedParts.split(m.baseNeedMin?.div(60.0), ridgeDebtNow(days, m), null, emptyList(), effortOn = false)
+    return split?.copy(napMin = (m.napMinByDay[today.toString()] ?: 0.0).roundToInt())
 }
 
 /** The latest tracked night's rolling sleep-debt shortfall in minutes, as the Sleep debt card headlines it. */
@@ -102,3 +130,18 @@ internal fun ridgeDebtNow(days: List<com.noop.data.DailyMetric>, m: SleepModel?)
     return buildDebtChart(m.debtByDay, days.filter { (it.totalSleepMin ?: 0.0) > 0.0 }.map { it.day }.toSet(), last).lastNight
 }
 
+
+/** Nap minutes per day for the plan's sleep need (RS-10b); empty until read. */
+@androidx.compose.runtime.Composable
+internal fun rememberNapMinutesByDay(key: Any?): Map<String, Double> {
+    val app = androidx.compose.ui.platform.LocalContext.current.applicationContext as? com.noop.NoopApplication
+    val naps by androidx.compose.runtime.produceState(emptyMap<String, Double>(), key, app) {
+        app ?: return@produceState
+        val repo = com.noop.data.WhoopRepository.from(app)
+        val strap = app.sourceCoordinator.activeDeviceId.value ?: app.activeDeviceId
+        value = runCatching {
+            napSleepMinutesByDay(loadSleepTabSessions(repo, strap), repo.habitualMidsleepSec(strap), null)
+        }.getOrDefault(emptyMap())
+    }
+    return naps
+}

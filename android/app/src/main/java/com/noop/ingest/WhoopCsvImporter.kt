@@ -42,7 +42,7 @@ import kotlin.math.roundToInt
  */
 object WhoopCsvImporter {
 
-    private const val WHOOP_DEVICE = "my-whoop"
+    const val WHOOP_DEVICE = "my-whoop"
     private const val SOURCE_LABEL = "WHOOP"
 
     private const val CYCLES_NAME = "physiological_cycles.csv"
@@ -464,6 +464,9 @@ object WhoopCsvImporter {
                         restingHr = null, // resting HR is a cycles/recovery field, not in sleeps.csv
                         avgHrv = null,    // HRV likewise is a recovery field, not in sleeps.csv
                         stagesJSON = stagesJson(lightMin, deepMin, remMin, awakeMin),
+                        zoneId = row["cycle_timezone"]?.takeIf { it.isNotBlank() }?.let {
+                            java.time.ZoneOffset.ofTotalSeconds(tz * 60).id
+                        },
                     )
                 )
             }

@@ -88,7 +88,7 @@ class RidgeScrollTest {
             .contains("translationY = -size.height * backdropExitProgress(scrollPx(), exitPx())"))
         assertTrue(source("main/java/com/noop/ui/ridge/RidgePageBackdrop.kt").contains("translationY = -scrollPx()"))
         val components = source("main/java/com/noop/ui/Components.kt")
-        assertEquals("both shared scaffolds provide the scroll", 2, components.split("provides pageScrollPx").size - 1)
+        assertEquals("both shared scaffolds provide the scroll to the backdrop, the lazy one to its rows too", 3, components.split("provides pageScrollPx").size - 1)
         assertTrue(components.contains("rememberListScrollPx(listState, rowSpacing)"))
         assertTrue(components.contains(".verticalScroll(pageScroll)"))
     }

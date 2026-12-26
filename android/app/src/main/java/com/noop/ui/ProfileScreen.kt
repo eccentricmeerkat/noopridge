@@ -135,15 +135,16 @@ fun ProfileScreen(vm: AppViewModel, onOpenStepsCalibration: () -> Unit) {
                         }
                     }
                     PfRow {
+                        val selectedSex = SEX_OPTIONS.firstOrNull { it.tag == profile.knownSex }
                         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text(stringResource(R.string.l10n_settings_screen_sex_e301dd60), style = PF_LABEL, color = Ridge.ink)
                             Spacer(Modifier.weight(1f))
                             val sexLabels = SEX_OPTIONS.associateWith { it.label }
-                            RidgeSegmentedPills(
+                            RidgeSegmentedPills<SexOption?>(
                                 items = SEX_OPTIONS,
-                                selected = SEX_OPTIONS.firstOrNull { it.tag == profile.sex } ?: SEX_OPTIONS[0],
-                                onSelect = { o -> mutate { profile.sex = o.tag } },
-                                label = { sexLabels.getValue(it) },
+                                selected = selectedSex,
+                                onSelect = { o -> if (o != null) mutate { profile.sex = o.tag } },
+                                label = { o -> o?.let { sexLabels.getValue(it) }.orEmpty() },
                                 // Owner, 25 Nov: the pills keep their own width at the right, with space after "Sex".
                                 fill = false,
                                 itemPadding = 12.dp,
@@ -151,10 +152,21 @@ fun ProfileScreen(vm: AppViewModel, onOpenStepsCalibration: () -> Unit) {
                                 height = 36.dp,
                             )
                         }
+                        if (selectedSex == null) {
+                            PfSub("Choose to unlock age-and-sex reference bands on Where you stand.")
+                        }
                     }
                     PfRow {
-                        // B2-X: the latest imported weight, to compare with what was entered.
-                        val importedKg by produceState<Double?>(null, vm) { value = latestImportedWeightKg(vm) }
+                        // B2-X / RS-7-03: the latest imported weight, to compare with what was entered
+                        // and to explain imported-weight precedence in the Weight info dialog.
+                        val importedWeight by produceState<com.noop.data.ImportedWeight?>(null, vm) { value = latestImportedWeight(vm) }
+                        val importedKg = importedWeight?.kg
+                        var showWeightInfo by remember { mutableStateOf(false) }
+                        val trendKg by produceState<Double?>(null, vm, importedWeight) { value = vm.repo.trendImportedWeight()?.kg }
+                        val resolvedWeight = profile.resolvedWeight(importedWeight)
+                        val weightInfoButton: @Composable () -> Unit = {
+                            WeightInfoIconButton(onClick = { showWeightInfo = true })
+                        }
                         if (unitSystem == UnitSystem.IMPERIAL) {
                             val lb = UnitFormatter.kgToPounds(profile.weightKg)
                             PfStep(
@@ -162,6 +174,7 @@ fun ProfileScreen(vm: AppViewModel, onOpenStepsCalibration: () -> Unit) {
                                 decDesc = "Decrease weight", incDesc = "Increase weight",
                                 onMinus = { mutate { profile.weightKg = (lb - 1) / UnitFormatter.POUNDS_PER_KILOGRAM } },
                                 onPlus = { mutate { profile.weightKg = (lb + 1) / UnitFormatter.POUNDS_PER_KILOGRAM } },
+                                labelTrailing = weightInfoButton,
                             )
                         } else {
                             PfStep(
@@ -169,6 +182,15 @@ fun ProfileScreen(vm: AppViewModel, onOpenStepsCalibration: () -> Unit) {
                                 decDesc = "Decrease weight", incDesc = "Increase weight",
                                 onMinus = { mutate { profile.weightKg -= 0.5 } },
                                 onPlus = { mutate { profile.weightKg += 0.5 } },
+                                labelTrailing = weightInfoButton,
+                            )
+                        }
+                        if (showWeightInfo) {
+                            WeightInfoDialog(
+                                resolved = resolvedWeight,
+                                trendKg = trendKg,
+                                unitSystem = unitSystem,
+                                onDismiss = { showWeightInfo = false },
                             )
                         }
                         if (WeightCheck.differs(profile.weightKg, importedKg)) {
@@ -241,6 +263,43 @@ fun ProfileScreen(vm: AppViewModel, onOpenStepsCalibration: () -> Unit) {
                             if (manual) stringResource(R.string.profile_ridge_manual_hint) else stringResource(R.string.profile_ridge_auto_max, profile.hrMaxAuto),
                             end = true,
                         )
+                    }
+                    if (com.noop.metrics.MetricsV2.on(com.noop.metrics.V2Change.SLEEP_NEED_OVERRIDE)) {
+                        PfRow {
+                            val overrideMin = profile.sleepNeedOverrideMin
+                            val manual = overrideMin > 0
+                            PfStep(
+                                label = stringResource(R.string.profile_ridge_sleep_need),
+                                value = if (manual) hoursMinutesPadded(overrideMin.toDouble()) else stringResource(R.string.profile_ridge_auto),
+                                unit = "",
+                                valueColor = if (manual) Ridge.ink else Ridge.brand,
+                                decDesc = stringResource(R.string.profile_ridge_sleep_need_dec),
+                                incDesc = stringResource(R.string.profile_ridge_sleep_need_inc),
+                                onMinus = { mutate { profile.stepSleepNeed(up = false) } },
+                                onPlus = { mutate { profile.stepSleepNeed(up = true) } },
+                            )
+                            Text(
+                                stringResource(
+                                    if (manual) R.string.profile_ridge_sleep_need_manual_hint
+                                    else R.string.profile_ridge_sleep_need_auto_hint,
+                                ),
+                                style = PF_NOTE,
+                                color = if (manual) Ridge.brand else Ridge.inkSubtle,
+                                textAlign = if (manual) TextAlign.End else TextAlign.Start,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(
+                                        if (manual) {
+                                            Modifier.clickable(role = androidx.compose.ui.semantics.Role.Button) {
+                                                mutate { profile.sleepNeedOverrideMin = 0 }
+                                            }
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
+                                    .padding(bottom = 6.dp),
+                            )
+                        }
                     }
                     PfRow {
                         Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -327,14 +386,22 @@ private fun PfSub(text: String, end: Boolean = false, color: Color = Ridge.inkSu
 
 /** label, value + unit (min 76 dp, end aligned) and two round step buttons: the board's `isStep` row. */
 @Composable
-private fun PfStep(
+internal fun PfStep(
     label: String, value: String, unit: String,
     decDesc: String, incDesc: String,
     onMinus: () -> Unit, onPlus: () -> Unit,
     valueColor: Color = Ridge.ink, valueWeight: FontWeight = FontWeight.SemiBold,
+    labelTrailing: (@Composable () -> Unit)? = null,
 ) {
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(label, style = PF_LABEL, color = Ridge.ink, modifier = Modifier.weight(1f))
+        if (labelTrailing != null) {
+            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                Text(label, style = PF_LABEL, color = Ridge.ink, modifier = Modifier.weight(1f, fill = false))
+                labelTrailing()
+            }
+        } else {
+            Text(label, style = PF_LABEL, color = Ridge.ink, modifier = Modifier.weight(1f))
+        }
         Row(Modifier.widthIn(min = 76.dp), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.Bottom) {
             Text(value, style = PF_VALUE.copy(fontWeight = valueWeight), color = valueColor)
             if (unit.isNotEmpty()) Text(unit, style = PF_SMALL, color = Ridge.inkMuted, modifier = Modifier.padding(start = 6.dp, bottom = 1.dp))

@@ -41,14 +41,14 @@ internal object RidgeReleaseNotes {
     /** The same title on one line, for the changelog entry and the Updates inbox. */
     const val TITLE_ONE_LINE = "Welcome to Noop Ridge"
     /** The version string the changelog, the auto-shown sheet and the Updates inbox stamp. */
-    const val VERSION = "12.2.4"
+    const val VERSION = "12.3.2"
     const val DATE = "December 2026"
     const val ENTRY_SUBTITLE = "Ridge v1.0"
     /** This project's home, and the project Ridge is built on (credited in the About footer). */
     const val PROJECT_URL = "https://github.com/eccentricmeerkat/noopridge"
     const val UPSTREAM_URL = "https://github.com/ryanbr/noop"
     /** The version the About header shows. */
-    const val DISPLAY_VERSION = "12.2"
+    const val DISPLAY_VERSION = "12.3"
 
     /**
      * RS-2c: one entry per release, newest first. The page groups them by major.minor (12.2, 12.1 with 12.1.2, 12.0) into one
@@ -56,6 +56,30 @@ internal object RidgeReleaseNotes {
      * grouped as 12.0 (owner, 26 Nov).
      */
     val releases: List<RidgeRelease> = listOf(
+        RidgeRelease(
+            "12.3.2",
+            listOf(
+                "**Today widgets, rebuilt.** The library now has four sizes. New ones follow a target through the day, show any metric or your last 7 days, watch a daily limit, count down a detox, and draw your muscle load and caffeine. Hold a widget, then tap it, to change what it shows. Your old Energy balance widget is now called Calories burned.",
+                "**Workouts, redesigned.** A 7, 30 or 60-day range selector drives a unified Effort hero, top workouts by time, a darker-red calories burned calendar with tappable day summaries, and collapsible Cardio and Strength sections. Drag or tap across Strength training volume to inspect any day or week, and import multiple GPX, TCX or FIT files (or a zip) at once.",
+                "**Strength workout detail.** Imported Hevy and Liftosaur sessions open a dedicated Strength detail page with working sets, folded warm-ups, supersets, plan targets, failure/AMRAP/drop set tags, last-time comparisons, a per-session Muscle map pop-up, strap HR zones, and session RPE and notes. Re-importing fills in set details without duplicating sessions.",
+                "**Smart Haptics, quiet hours and power saving.** Choose which calls, people and apps tap your wrist, each with its own tap count and test buzz — kept on-device with no message text stored. Toggle phone alerts and strap buzz independently, optionally let illness and heart-rate alerts break through quiet hours, and get immediate background sync updates when changing power saving.",
+                "**Backup, Your data and Settings.** Backup & restore shows your last backup's file name and size, inline stale warnings, 7/14/30-day retention, safer temp-file writes, and side-file restore protection. Your data is now one tidy page with a new \"For your AI assistant\" JSON export (metrics only, never keys or contacts). Settings is grouped into General, Device and health, Data (with on-phone Storage), and Tools; Broadcast heart rate moved to Devices.",
+                "**Ridge Metrics and Insights.** A searchable directory of all 39 metrics with Strap, Imported, Derived and Ridge Formula labels — tap any metric for its full guide page. Every metric in Insights now explains in plain language whether higher, lower or staying close to your baseline is better.",
+                "**Food and Nutrition CSVs.** Step back through past days on Food, see calorie deficits and ±10% macro ranges, and import nutrition CSVs from Your data to populate Food and Today's nutrition widgets (keeping Health Connect data on shared days). Health Connect meals now sync to the end of today.",
+                "**Goals, achievements and Mindfulness.** Goals has a long-term goal that sets weekly habits, a more compact Weekly Review badge stamped with the latest report date, and tapping \"View achievement\" from a pop-up now opens straight to that badge. Health Connect mindfulness sessions now sync both ways.",
+                "**Today, Trends and smaller fixes.** Today's calibrating cards soften with a frosted blur while a new strap syncs, vitals warnings carry a frosted amber glow, the Caffeine card has a new \"i\" sensitivity note, and Trends' Daily Readiness calendar uses evenly spaced squares with a darker crimson red for Depleted. Hours vs Needed shares one scale and WHOOP 4.0 skin temperature is back, marked as an estimate.",
+            ),
+        ),
+        RidgeRelease(
+            "12.2.5",
+            listOf(
+                "**Calories on Trends.** The top chart shows the total calories you burned each day, with your workouts in orange. Its scale starts at 1,500 unless a day was lower. In Insights, Calories and Sleep score are bar charts.",
+                "**Blood oxygen from your imports.** SpO\u2082 from Health Connect or Apple Health was dropped on any night your strap also recorded. It now shows on Today, Vital signs, Baseline and Insights, ahead of the strap estimate. Run one Health Connect import to fill in past nights.",
+                "**Imports that finish.** Leaving the screen no longer stops an import, and a second tap won't start another. Health Connect workouts keep their sport and heart rate. If you allowed only some data types, the import uses those and asks again for the rest.",
+                "**Lighter on the battery.** The liquid orbs and the night sky now redraw 30 times a second, which cuts Today's CPU use by about 40% while it sits open. A start-up profile helps the first launches after an update.",
+                "**Smaller fixes.** On a fresh install Health Connect asks for every permission the app reads. Today and imports no longer crash on Android 8 to 13. Trends' no-change chip lost its stray % sign. After restoring a backup, the app picks your strap the same way every time.",
+            ),
+        ),
         RidgeRelease(
             "12.2.4",
             listOf(

@@ -38,8 +38,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.noop.R
+import java.time.Instant
+import java.time.ZoneId
 import java.util.Locale
-import java.util.TimeZone
 import kotlin.math.roundToInt
 
 /**
@@ -132,6 +133,7 @@ internal fun HypnogramWithAxis(
     stages: List<Pair<String, Float>>,
     onsetTs: Long?,
     wakeTs: Long?,
+    zone: ZoneId = ZoneId.systemDefault(),
 ) {
     val showsAxis = onsetTs != null && wakeTs != null
     Column(verticalArrangement = Arrangement.spacedBy(Metrics.space6)) {
@@ -193,7 +195,7 @@ internal fun HypnogramWithAxis(
             }
         }
         if (showsAxis && onsetTs != null && wakeTs != null) {
-            ClockLabelRow(onsetTs, wakeTs)
+            ClockLabelRow(onsetTs, wakeTs, zone)
         }
     }
 }
@@ -219,6 +221,7 @@ internal fun FilledHypnogram(
     filled: Boolean = true,
     // The stage-colour ramp: NOOP tokens (Fill), Garmin's (Garmin Fill), or Oura's (Ribbon).
     palette: SleepStagePalette = SleepStagePalette.NOOP,
+    zone: ZoneId = ZoneId.systemDefault(),
 ) {
     if (segments.isEmpty()) return
     val originSec = (onsetTs?.toDouble()) ?: segments.minOf { it.start }.toDouble()
@@ -246,7 +249,7 @@ internal fun FilledHypnogram(
     // #1821: the reader's CHOSEN clock, not the raw device switch. Reading the device here would have
     // left the hypnogram axis in 24h while the sleep card above it changed - the setting half-applied.
     val is24h = ClockPrefs.uses24Hour(LocalContext.current)
-    val axisTicks = if (showsAxis) hypnogramAxisTicks(onsetTs!!, wakeTs!!, maxAxisLabels, is24h) else emptyList()
+    val axisTicks = if (showsAxis) hypnogramAxisTicks(onsetTs!!, wakeTs!!, maxAxisLabels, is24h, zone) else emptyList()
     var scrub by remember(intervals) { mutableStateOf<ScrubHit?>(null) }
     // The crosshair tracks the FINGER. Snapping it to the resolved segment would put the line up to
     // half a segment from the touch while the readout named the time where the finger actually was.
@@ -391,7 +394,7 @@ internal fun FilledHypnogram(
                     maxLines = 1,
                 )
                 Text(
-                    clockTimeLabel(hit.timestamp, is24h),
+                    clockTimeLabel(hit.timestamp, is24h, zone),
                     style = NoopType.footnote,
                     color = Palette.textPrimary,
                     maxLines = 1,
@@ -450,11 +453,12 @@ internal fun hypnogramAxisTicks(
     wakeTs: Long,
     maxLabels: Int,
     is24h: Boolean = true,
+    zone: ZoneId = ZoneId.systemDefault(),
 ): List<Pair<Float, String>> {
     val span = (wakeTs - onsetTs).toDouble()
-    if (span <= 0.0) return listOf(0f to axisEdgeLabel(onsetTs, is24h))
+    if (span <= 0.0) return listOf(0f to axisEdgeLabel(onsetTs, is24h, zone))
     val out = ArrayList<Pair<Float, String>>()
-    out.add(0f to axisEdgeLabel(onsetTs, is24h))
+    out.add(0f to axisEdgeLabel(onsetTs, is24h, zone))
     val spanHours = span / 3600.0
     val interiorTarget = (maxLabels - 2).coerceAtLeast(1)
     val stepH = intArrayOf(1, 2, 3, 4, 6, 8, 12).firstOrNull { spanHours / it <= interiorTarget + 0.5 } ?: 12
@@ -463,16 +467,16 @@ internal fun hypnogramAxisTicks(
     // an epoch-aligned 3h step lands at local :30, and axisHourLabel's "HH:00" would then LIE. Local midnight
     // is a whole number of days (a multiple of stepSec for every stepH that divides 24), so shifting into
     // local-epoch space by the zone offset, aligning there, and shifting back puts every mark on a true :00.
-    val offset = TimeZone.getDefault().getOffset(onsetTs * 1000L) / 1000L
+    val offset = zone.rules.getOffset(Instant.ofEpochSecond(onsetTs)).totalSeconds.toLong()
     var t = (((onsetTs + offset) / stepSec) + 1L) * stepSec - offset // first LOCAL hour boundary after onset
     while (t < wakeTs) {
         val frac = ((t - onsetTs).toDouble() / span).toFloat()
         // Drop marks within ~18% of an edge so a round-hour label can't overlap the onset/wake label — sized
         // for the WIDER 12h edge ("10:25 AM"), plus half the mark's own width, on a phone.
-        if (frac > 0.18f && frac < 0.82f) out.add(frac to axisHourLabel(t, is24h))
+        if (frac > 0.18f && frac < 0.82f) out.add(frac to axisHourLabel(t, is24h, zone))
         t += stepSec
     }
-    out.add(1f to axisEdgeLabel(wakeTs, is24h))
+    out.add(1f to axisEdgeLabel(wakeTs, is24h, zone))
     return out
 }
 
@@ -514,11 +518,11 @@ private fun hypnogramSummaryFor(intervals: List<StageInterval>): String =
  * [HypnogramWithAxis] so the #988 stage-timeline rows share the exact same axis rendering.
  */
 @Composable
-internal fun ClockLabelRow(onsetTs: Long, wakeTs: Long) {
+internal fun ClockLabelRow(onsetTs: Long, wakeTs: Long, zone: ZoneId = ZoneId.systemDefault()) {
     val is24h = ClockPrefs.uses24Hour(LocalContext.current)   // #1821
-    val onset = clockTimeLabel(onsetTs, is24h)
-    val mid = clockTimeLabel((onsetTs + wakeTs) / 2L, is24h)
-    val wake = clockTimeLabel(wakeTs, is24h)
+    val onset = clockTimeLabel(onsetTs, is24h, zone)
+    val mid = clockTimeLabel((onsetTs + wakeTs) / 2L, is24h, zone)
+    val wake = clockTimeLabel(wakeTs, is24h, zone)
     Row(modifier = Modifier.fillMaxWidth()) {
         Text(
             onset,

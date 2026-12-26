@@ -1,5 +1,9 @@
 package com.noop.ui.ridge.chart
 
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.temporal.ChronoUnit
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -102,6 +106,30 @@ fun effortAxis(values: List<Double>, whoop: Boolean): Axis {
 }
 
 /**
+ * Y-axis for an Insights line chart (RS-7-01): encompasses all finite [values], any [normal] band,
+ * and any [referenceValue] (e.g. 100% on Hours vs Needed), with 10% headroom above and below so
+ * reference lines and readings never clip at the plot bounds.
+ */
+fun exploreLineAxis(
+    values: List<Double>,
+    normal: ClosedFloatingPointRange<Double>? = null,
+    referenceValue: Double? = null,
+): Axis {
+    val clean = values.filter { it.isFinite() }
+    if (clean.isEmpty()) {
+        val c = referenceValue ?: 0.0
+        return Axis(c - 1.0, c + 1.0, listOf(c - 1.0, c, c + 1.0))
+    }
+    val lo0 = minOf(clean.min(), normal?.start ?: Double.MAX_VALUE, referenceValue ?: Double.MAX_VALUE)
+    val hi0 = maxOf(clean.max(), normal?.endInclusive ?: -Double.MAX_VALUE, referenceValue ?: -Double.MAX_VALUE)
+    val pad = ((hi0 - lo0) * 0.10).takeIf { it > 0.0 } ?: 1.0
+    val axLo = lo0 - pad
+    val axHi = hi0 + pad
+    val midTick = if (referenceValue != null && referenceValue in axLo..axHi) referenceValue else (axLo + axHi) / 2.0
+    return Axis(axLo, axHi, listOf(axLo, midTick, axHi))
+}
+
+/**
  * The trailing [window]-day mean at each index of [values], or null where fewer than [minN] of those days are
  * tracked (§6.3: 4 of 7). Indices before the first full window still average what exists, so pass [lead] extra
  * leading days and the result is the slice after them, aligned with the visible window.
@@ -193,4 +221,108 @@ fun sleepNight(totalSleepMin: Double?, lightMin: Double?, deepMin: Double?, remM
     if (stageSum <= 0.0) return SleepNight.Unstaged(asleep)
     val k = asleep / stageSum
     return SleepNight.Staged(asleep, l * k, d * k, r * k)
+}
+
+// MARK: - Calendar-proportional daily x-axis (RS-7-02)
+
+/** A daily series aligned to consecutive civil calendar [days], with `null` where no reading exists. */
+data class CalendarSeries(
+    val days: List<LocalDate>,
+    val values: List<Double?>,
+) {
+    /** Real reading count (never counts empty calendar days). */
+    val readingCount: Int get() = values.count { it != null }
+}
+
+/**
+ * Aligns sparse [(LocalDate, Double)] readings onto a contiguous civil-day axis from [startDay] (or
+ * [endDay] - ([rangeDays] - 1), or the earliest reading) through [endDay] (or the latest reading).
+ * Missing days stay `null` — never zero-filled or interpolated.
+ */
+fun buildCalendarSeries(
+    points: List<Pair<LocalDate, Double>>,
+    rangeDays: Int? = null,
+    startDay: LocalDate? = null,
+    endDay: LocalDate? = null,
+): CalendarSeries {
+    val byDay = HashMap<LocalDate, Double>()
+    for ((d, v) in points) {
+        if (v.isFinite()) byDay[d] = v
+    }
+    if (byDay.isEmpty() && (startDay == null || endDay == null)) {
+        return CalendarSeries(emptyList(), emptyList())
+    }
+    val resolvedEnd = endDay ?: byDay.keys.max()
+    val resolvedStart = startDay
+        ?: if (rangeDays != null) resolvedEnd.minusDays((rangeDays.coerceAtLeast(1) - 1).toLong())
+        else byDay.keys.min()
+    if (resolvedStart.isAfter(resolvedEnd)) return CalendarSeries(emptyList(), emptyList())
+    val totalDays = ChronoUnit.DAYS.between(resolvedStart, resolvedEnd).toInt() + 1
+    val days = (0 until totalDays).map { resolvedStart.plusDays(it.toLong()) }
+    return CalendarSeries(days = days, values = days.map { byDay[it] })
+}
+
+/**
+ * Whole civil-day offset from [startDay] to [date] via `toEpochDay()`, so month ends, leap years,
+ * and DST transitions in any timezone never skew daily spacing.
+ */
+fun calendarDayOffset(startDay: LocalDate, date: LocalDate): Int =
+    (date.toEpochDay() - startDay.toEpochDay()).toInt()
+
+/**
+ * Maps [date] to its horizontal fraction (0..1) on the daily axis [startDay]..[endDay].
+ * Returns `null` if [endDay] precedes [startDay] or [date] falls outside the range.
+ */
+fun calendarDateXFrac(
+    date: LocalDate,
+    startDay: LocalDate,
+    endDay: LocalDate,
+    bars: Boolean = false,
+): Float? {
+    if (endDay.isBefore(startDay)) return null
+    val totalDays = (endDay.toEpochDay() - startDay.toEpochDay()).toInt() + 1
+    val idx = calendarDayOffset(startDay, date)
+    if (idx !in 0 until totalDays) return null
+    return slotFrac(idx, totalDays, bars)
+}
+
+/**
+ * Maps an [Instant] in [zone] to its civil calendar date first, then places it on [startDay]..[endDay].
+ * Ensures 23-hour spring-forward and 25-hour fall-back DST days keep exact 1-day spacing.
+ */
+fun calendarInstantXFrac(
+    instant: Instant,
+    zone: ZoneId,
+    startDay: LocalDate,
+    endDay: LocalDate,
+    bars: Boolean = false,
+): Float? = calendarDateXFrac(instant.atZone(zone).toLocalDate(), startDay, endDay, bars)
+
+/**
+ * Indices of ticks to label on a calendar axis of [n] daily ticks. Keeps 1-day tick spacing across
+ * all [n] slots while labelling only a clean subset (up to [max], always both ends) when [n] >= 6.
+ */
+fun calendarLabelSlots(n: Int, max: Int = 5): List<Int> = when {
+    n <= 0 -> emptyList()
+    n == 1 -> listOf(0)
+    n <= 5 -> (0 until n).toList()
+    n == 7 -> listOf(0, 2, 4, 6)
+    else -> axisLabelSlots(n, max = max)
+}
+
+/** A line segment between two real readings in a calendar series; [isGap] is true when days are missing in between. */
+data class DailyLineSegment(val fromIndex: Int, val toIndex: Int, val isGap: Boolean)
+
+/** Indices in [values] that hold a finite reading. */
+fun dailyTrackedIndices(values: List<Double?>): List<Int> =
+    values.indices.filter { values[it]?.isFinite() == true }
+
+/**
+ * Segments connecting consecutive real readings in [values]. Returns empty when fewer than two real
+ * readings exist (single reading draws as a lone dot, no line). Never interpolates values into missing slots.
+ */
+fun dailyLineSegments(values: List<Double?>): List<DailyLineSegment> {
+    val tracked = dailyTrackedIndices(values)
+    if (tracked.size < 2) return emptyList()
+    return tracked.zipWithNext { a, b -> DailyLineSegment(a, b, isGap = b - a > 1) }
 }

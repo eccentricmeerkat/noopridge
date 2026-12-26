@@ -43,9 +43,13 @@ class BackupSettingsCodecTest {
             "dayCycle.mode" to "sleep_onset",
             // #today-hosted-cards: the one layout pref carried, a JSON [String] stored under the String kind.
             "today.hostedCards" to "[\"sleep.sleepMarks\"]",
+            // R2-S2-01: Today 2.0 widget grid layout (versioned JSON string).
+            "today.widgetLayoutV2" to """{"version":2,"widgets":[{"id":"water","type":"water","size":"s11"}]}""",
             // #1361: custom journal behaviours, a newline-joined name list — the embedded newline must
             // survive the JSON round-trip (and stay byte-identical to the Apple value).
             "journal.customBehaviors" to "Cold plunge\nMagnesium",
+            // R2-S8-01: Goals week-start preference.
+            "goals.weekStart" to "SUNDAY",
         )
         val json = requireNotNull(BackupSettingsCodec.encode(values))
         val back = BackupSettingsCodec.decode(json)
@@ -63,7 +67,9 @@ class BackupSettingsCodecTest {
         assertEquals("whoop", back["effort.scale"])
         assertEquals("sleep_onset", back["dayCycle.mode"])
         assertEquals("[\"sleep.sleepMarks\"]", back["today.hostedCards"])
+        assertEquals("""{"version":2,"widgets":[{"id":"water","type":"water","size":"s11"}]}""", back["today.widgetLayoutV2"])
         assertEquals("Cold plunge\nMagnesium", back["journal.customBehaviors"])
+        assertEquals("SUNDAY", back["goals.weekStart"])
         assertEquals(values.size, back.size)
     }
 

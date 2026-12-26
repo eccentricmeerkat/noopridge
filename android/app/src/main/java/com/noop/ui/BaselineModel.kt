@@ -73,6 +73,8 @@ internal data class LongRunSeries(
     val latest30: Double?,
     val position: NormalPosition,
     val axis: Axis,
+    /** The personal range at the end of each slot; [band] is the latest. */
+    val bands: List<ClosedFloatingPointRange<Double>?> = emptyList(),
 )
 
 internal data class BaselineModel(
@@ -157,7 +159,10 @@ internal fun buildBaseline(
             latest < band.start -> NormalPosition.BELOW
             else -> NormalPosition.WITHIN
         }
-        return LongRunSeries(nb, mb, band, latest, position, heartAxis(nb.filterNotNull() + mb.filterNotNull(), band, minSpan, step))
+        val slotEnds = (0 until n).chunked(bucket).map { start.plusDays(it.last().toLong()) }
+        val bands = rollingNormalRanges(registry, id, slotEnds, personalOnly = true)
+        val axis = heartAxis(nb.filterNotNull() + mb.filterNotNull(), bandSpan(bands + listOf(band)), minSpan, step)
+        return LongRunSeries(nb, mb, band, latest, position, axis, bands)
     }
 
     return BaselineModel(

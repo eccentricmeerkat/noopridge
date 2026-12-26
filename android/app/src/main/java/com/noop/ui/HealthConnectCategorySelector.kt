@@ -86,6 +86,8 @@ private fun ImportCategory.titleRes(): Int = when (this) {
     ImportCategory.RECOVERY -> R.string.health_connect_category_recovery
     ImportCategory.ACTIVITY -> R.string.health_connect_category_activity
     ImportCategory.BODY_COMPOSITION -> R.string.health_connect_category_body_composition
+    ImportCategory.NUTRITION -> R.string.health_connect_category_nutrition
+    ImportCategory.MINDFULNESS -> R.string.health_connect_category_mindfulness
 }
 
 @StringRes
@@ -93,4 +95,6 @@ private fun ImportCategory.detailRes(): Int = when (this) {
     ImportCategory.RECOVERY -> R.string.health_connect_category_recovery_detail
     ImportCategory.ACTIVITY -> R.string.health_connect_category_activity_detail
     ImportCategory.BODY_COMPOSITION -> R.string.health_connect_category_body_composition_detail
+    ImportCategory.NUTRITION -> R.string.health_connect_category_nutrition_detail
+    ImportCategory.MINDFULNESS -> R.string.health_connect_category_mindfulness_detail
 }

@@ -1,7 +1,9 @@
 package com.noop.ui.ridge
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,6 +25,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.noop.ui.Ridge
 import com.noop.ui.RidgeType
 
@@ -41,6 +44,7 @@ fun RidgeListRow(
     iconTint: Color = Ridge.inkMuted,
     subtitle: String? = null,
     trailing: String? = null,
+    badge: String? = null,
     chevron: Boolean = true,
     onClick: (() -> Unit)? = null,
 ) {
@@ -72,6 +76,19 @@ fun RidgeListRow(
             }
         }
         if (trailing != null) Text(trailing, style = RidgeType.bodySm, color = Ridge.inkMuted, maxLines = 1)
+        if (badge != null) {
+            val pill = RoundedCornerShape(Ridge.radiusPill)
+            Text(
+                badge,
+                style = RidgeType.eyebrow.copy(fontSize = 10.sp, lineHeight = 14.sp),
+                color = Ridge.brand,
+                maxLines = 1,
+                modifier = Modifier
+                    .background(Ridge.brand.copy(alpha = 0.10f), pill)
+                    .border(1.dp, Ridge.brand.copy(alpha = 0.50f), pill)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+            )
+        }
         if (chevron) Icon(RidgeIcons.chevronRight, contentDescription = null, tint = Ridge.inkSubtle, modifier = Modifier.size(18.dp))
     }
 }

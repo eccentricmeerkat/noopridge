@@ -1,5 +1,6 @@
 package com.noop.ui
 
+import com.noop.ui.ridge.GlassCard
 import com.noop.R
 import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.layout.Arrangement
@@ -164,7 +165,8 @@ fun AutoWorkoutNudgeCard(
         }
     }
 
-    NoopCard(tint = Palette.accent) {
+    // The Activities cards above it are glass cards: the same corners.
+    GlassCard(Modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(modifier = Modifier.fillMaxWidth()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {

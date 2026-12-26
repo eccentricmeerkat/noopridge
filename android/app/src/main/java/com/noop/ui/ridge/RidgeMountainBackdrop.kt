@@ -40,8 +40,8 @@ object RidgeMountainBackdrop {
     )
     private val SKY = intArrayOf(0xFF1F3550.toInt(), 0xFF1E354B.toInt(), 0xFF15273A.toInt())
 
-    /** The page colour the backdrop fades into: Ridge bg-100 (#131F26), per the owner's brief. */
-    const val PAGE_BASE: Int = 0xFF131F26.toInt()
+    /** The page colour the backdrop fades into: Ridge bg-100 (#0B1921), the owner's darker page colour (RS-9). */
+    const val PAGE_BASE: Int = 0xFF0B1921.toInt()
 
     /** mulberry32, as the reference, so a seed means the same sequence on every run. */
     private class Rng(seed: Int) {
@@ -155,6 +155,17 @@ object RidgeMountainBackdrop {
         val grain = Paint().apply { shader = BitmapShader(tile, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT) }
         c.drawRect(0f, 0f, W, H, grain)
         tile.recycle()
+
+        // 6. RS-6-02: dissolve the bottom fog glow and grain cleanly into [base] before the bottom edge
+        //    so scrolling or viewport height differences never expose a horizontal seam against pageCanvas.
+        val bottomFade = Paint()
+        bottomFade.shader = LinearGradient(
+            0f, H * 0.84f, 0f, H * 0.97f,
+            intArrayOf(withAlpha(base, 0f), withAlpha(base, 1f)),
+            floatArrayOf(0f, 1f),
+            Shader.TileMode.CLAMP,
+        )
+        c.drawRect(0f, H * 0.84f, W, H, bottomFade)
         return bmp
     }
 }

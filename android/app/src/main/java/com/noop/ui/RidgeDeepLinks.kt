@@ -27,10 +27,29 @@ internal const val WORKOUT_ROUTE = "workout/{start}"
 
 internal fun workoutRoute(startTs: Long): String = "workout/$startTs"
 
+/** RS-12d: Strength workout detail page for sessions with imported or logged set data. */
+internal const val STRENGTH_WORKOUT_ROUTE = "strength_workout/{start}"
+
+internal fun strengthWorkoutRoute(startTs: Long): String = "strength_workout/$startTs"
+
 /** The route Insights › Explore registers with a preselected metric (A-03, A-02). */
 internal const val EXPLORE_METRIC_ROUTE = "explore/{m}"
 
 internal fun exploreRoute(metricKey: String): String = "explore/$metricKey"
+
+/** Ridge 2.0 parameterised route builders (R2-S3-01). */
+internal fun mindSessionRoute(protocolId: String? = null): String =
+    "mind_session/${protocolId?.takeIf { it.isNotBlank() } ?: "default"}"
+
+internal fun weekReviewRoute(weekStart: String? = null): String =
+    "week_review/${weekStart?.takeIf { it.isNotBlank() } ?: "current"}"
+
+internal fun goalAddRoute(cadence: String? = null): String =
+    "goal_add/${cadence?.takeIf { it.isNotBlank() } ?: "daily"}"
+
+internal fun goalEditRoute(goalId: String): String = "goal_edit/$goalId"
+
+internal fun nextPassRoute(feature: String): String = "next_pass/$feature"
 
 /** Trends ranges a link may ask for. */
 internal fun trendsRangeFor(mode: String?): RidgeTrendsRange? =
@@ -60,6 +79,16 @@ internal fun parseNoopLink(link: String?): DeepLinkTarget? {
         "workouts" -> DeepLinkTarget.Push(Destination.Workouts.route)
         // Coach settings shares the conversation's view model and needs Coach below it; a link opens Coach.
         "coach_settings" -> DeepLinkTarget.Push(Destination.Coach.route)
+        // Ridge 2.0 routes & deep links (R2-S3-01).
+        "journal" -> DeepLinkTarget.Push(Destination.Insights.route)
+        "mind_session" -> DeepLinkTarget.Push(mindSessionRoute(path.firstOrNull()))
+        "week_review" -> DeepLinkTarget.Push(weekReviewRoute(path.firstOrNull()))
+        "goal_setup" -> DeepLinkTarget.Push(Destination.GoalSetup.route)
+        "goal_add" -> DeepLinkTarget.Push(goalAddRoute(path.firstOrNull()))
+        "goal_edit" -> path.firstOrNull()?.takeIf { it.isNotBlank() }
+            ?.let { DeepLinkTarget.Push(goalEditRoute(it)) }
+            ?: DeepLinkTarget.Push(Destination.Goals.route)
+        "next_pass" -> DeepLinkTarget.Push(nextPassRoute(path.firstOrNull() ?: "feature"))
         else -> Destination.entries
             .firstOrNull { it.route == host && '{' !in it.route }
             ?.let { DeepLinkTarget.Push(it.route) }

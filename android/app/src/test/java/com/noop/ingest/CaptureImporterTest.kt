@@ -158,7 +158,7 @@ class CaptureImporterTest {
     }
 
     @Test
-    fun decodeMapsV18HeartRateAndV25Gravity() {
+    fun decodeMapsV18HeartRateAndV25Waveform() {
         val json = captureJson(
             whoop5Char to v18,
             whoop4Char to v25a, whoop4Char to v25b, whoop4Char to v25c,
@@ -168,7 +168,7 @@ class CaptureImporterTest {
         val w5 = decoded.batches[DeviceFamily.WHOOP5]!!
         assertTrue(w5.hr.any { it.bpm == 102 })
         val w4 = decoded.batches[DeviceFamily.WHOOP4]!!
-        assertEquals(3, w4.gravity.size)
+        assertEquals(3, w4.ppgWaveform.size)
         assertTrue(decoded.rejects.values.all { it.isEmpty() })
     }
 

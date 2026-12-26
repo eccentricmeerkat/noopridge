@@ -84,11 +84,18 @@ internal fun HostedCardsSection(
     val modelBackedHosted = setOf(HostedCard.STAGES_VS_TYPICAL, HostedCard.NIGHT_DETAIL, HostedCard.SLEEP_DEBT, HostedCard.STAGES, HostedCard.HOURS_VS_NEEDED, HostedCard.CONSISTENCY)
     val needsSleepModel = cards.any { it in modelBackedHosted }
     var hostedSleepModel by remember { mutableStateOf<SleepModel?>(null) }
-    LaunchedEffect(needsSleepModel, days, viewModel.activeStrapId) {
+    val profile = ProfileStore.from(context)
+    val manualNeedMin = profile.sleepNeedOverrideMin.takeIf { it > 0 }
+    LaunchedEffect(needsSleepModel, days, viewModel.activeStrapId, manualNeedMin) {
         // OFF the main thread: a LaunchedEffect body runs on it, and this walks the night's stages.
         hostedSleepModel = if (needsSleepModel) {
             withContext(Dispatchers.Default) {
-                buildHostedSleepModel(viewModel.repo, viewModel.activeStrapId, days)
+                buildHostedSleepModel(
+                    viewModel.repo, viewModel.activeStrapId, days,
+                    sourceClock = com.noop.data.ZoneHistoryStore.clock(context),
+                    oneNeedAge = profile.knownAge,
+                    manualSleepNeedMin = manualNeedMin,
+                )
             }
         } else {
             null

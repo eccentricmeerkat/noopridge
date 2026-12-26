@@ -114,12 +114,12 @@ object MetricArbitrationPolicy {
             }
 
         MetricKind.CALORIES ->
-            // Active energy is an estimate everywhere; phone aggregate slightly over a strap estimate.
+            // Calories come from the strap (owner, 19 Dec 2026); a phone's figure only fills a day it has none for.
             when (source) {
+                FusionSource.WHOOP_IMPORT -> 0
+                FusionSource.NOOP_COMPUTED -> 1
                 FusionSource.APPLE_HEALTH -> 2
                 FusionSource.HEALTH_CONNECT -> 2
-                FusionSource.WHOOP_IMPORT -> 3
-                FusionSource.NOOP_COMPUTED -> 3
                 FusionSource.XIAOMI_BAND -> 3
                 FusionSource.NUTRITION_CSV -> 3
                 FusionSource.LOCAL_CACHE -> 3

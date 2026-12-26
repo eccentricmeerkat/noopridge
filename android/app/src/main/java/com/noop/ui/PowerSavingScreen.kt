@@ -46,6 +46,11 @@ fun PowerSavingScreen(vm: AppViewModel) {
         title = stringResource(R.string.power_saving),
         subtitle = "Ease the load on your strap when its battery is running low.",
     ) {
+    // RS-9: the V2 board's page under Ridge; the same preferences and calls as below.
+    if (LocalRidgeToolPage.current) {
+        RidgePowerSaving(vm)
+        return@ScreenScaffold
+    }
     // #477 Power saving. Two BENIGN battery levers only: the offload-cadence stretch (%-gated) and
     // the HRV-capture pause (Battery-Saver-gated). The riskier connection-priority idle throttle is
     // deliberately not surfaced here — it stays dormant pending on-strap validation (#478).

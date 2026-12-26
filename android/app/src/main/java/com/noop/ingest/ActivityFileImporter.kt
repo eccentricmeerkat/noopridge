@@ -186,6 +186,106 @@ object ActivityFileImporter {
             return ImportSummary.failure(SOURCE_LABEL, "Could not read the file: ${e.message ?: "unknown error"}")
         }
 
+        return importBytes(bytes, filename, repo, deviceId)
+    }
+
+    /** Most workout files read out of one zip; a bound, so a crafted archive cannot ask for unlimited work. */
+    internal const val MAX_ZIP_ENTRIES = 5_000
+
+    /**
+     * RS-11 (workouts): import several files in one go, and unpack zips. Each picked file is a workout file or a zip of them;
+     * every .gpx / .tcx / .fit inside a zip is imported, other entries are ignored. The summary adds the files up, and says
+     * how many could not be read, rather than failing the batch on one bad file.
+     */
+    suspend fun importMany(
+        context: Context,
+        uris: List<Uri>,
+        repo: WhoopRepository,
+        deviceId: String = SOURCE_ID,
+    ): ImportSummary {
+        if (uris.isEmpty()) return ImportSummary.failure(SOURCE_LABEL, "No file selected.")
+        var imported = 0
+        var failed = 0
+        var steps = 0
+        var first: String? = null
+        var last: String? = null
+        var lastMessage = ""
+        suspend fun take(bytes: ByteArray, name: String?) {
+            val r = importBytes(bytes, name, repo, deviceId)
+            if (r.totalRows > 0) {
+                imported += r.counts["workouts"] ?: 0
+                steps += r.counts["dailyMetric"] ?: 0
+                r.firstDay?.let { d -> if (first == null || d < first!!) first = d }
+                r.lastDay?.let { d -> if (last == null || d > last!!) last = d }
+                lastMessage = r.message
+            } else {
+                failed++
+            }
+        }
+        for (uri in uris) {
+            val name = displayName(context, uri)
+            val bytes = try {
+                context.contentResolver.openInputStream(uri)?.use { it.readCapped(MAX_BYTES) }
+            } catch (_: Exception) { null }
+            if (bytes == null) { failed++; continue }
+            if (isZip(bytes)) {
+                for ((entryName, entryBytes) in zipWorkoutEntries(bytes)) take(entryBytes, entryName)
+            } else {
+                take(bytes, name)
+            }
+        }
+        if (imported == 0) {
+            return ImportSummary.failure(
+                SOURCE_LABEL,
+                "No usable activity found - pick .gpx, .tcx or .fit files, or a zip of them.",
+            )
+        }
+        val counts = linkedMapOf("workouts" to imported)
+        if (steps > 0) counts["dailyMetric"] = steps
+        return ImportSummary(
+            source = SOURCE_LABEL,
+            counts = counts,
+            firstDay = first,
+            lastDay = last,
+            message = if (imported == 1 && failed == 0) lastMessage else buildString {
+                append("Imported $imported workout${if (imported == 1) "" else "s"}")
+                if (first != null && last != null && first != last) append(" from $first to $last")
+                if (failed > 0) append(", $failed file${if (failed == 1) "" else "s"} could not be read")
+                append(".")
+            },
+        )
+    }
+
+    private fun isZip(b: ByteArray): Boolean = b.size > 4 && b[0] == 'P'.code.toByte() && b[1] == 'K'.code.toByte()
+
+    /** The workout files inside a zip: name and bytes, capped in count and in the size of each entry. */
+    internal fun zipWorkoutEntries(bytes: ByteArray): List<Pair<String, ByteArray>> {
+        val out = ArrayList<Pair<String, ByteArray>>()
+        runCatching {
+            java.util.zip.ZipInputStream(ByteArrayInputStream(bytes)).use { zin ->
+                var seen = 0
+                while (seen < MAX_ZIP_ENTRIES) {
+                    val e = zin.nextEntry ?: break
+                    seen++
+                    val name = e.name
+                    val lower = name.lowercase()
+                    if (e.isDirectory || name.substringAfterLast('/').startsWith(".") ||
+                        !(lower.endsWith(".gpx") || lower.endsWith(".tcx") || lower.endsWith(".fit"))
+                    ) continue
+                    out.add(name.substringAfterLast('/') to zin.readCapped(MAX_BYTES))
+                }
+            }
+        }
+        return out
+    }
+
+    /** Parse one file's [bytes] and store the workout; the shared body behind [importExport] and [importMany]. */
+    private suspend fun importBytes(
+        bytes: ByteArray,
+        filename: String?,
+        repo: WhoopRepository,
+        deviceId: String,
+    ): ImportSummary {
         val result = parse(bytes, filename)
         val activity = result.activity
         val durationS = activity?.durationS

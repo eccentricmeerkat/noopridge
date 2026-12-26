@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Alarm
+import androidx.compose.material.icons.filled.BatteryAlert
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Email
@@ -36,7 +37,7 @@ import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Videocam
-import androidx.compose.material3.DropdownMenu
+import com.noop.ui.haptic.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -62,7 +63,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.unit.sp
+import com.noop.ui.haptic.Dialog
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.noop.notif.CallAlertController
@@ -156,6 +158,8 @@ internal object NotifPrefs {
     const val QUIET = "notif.quietHoursEnabled"
     const val QUIET_START = "notif.quietStartMinutes"
     const val QUIET_END = "notif.quietEndMinutes"
+    /** RS-12e: allow health exceptions (illness & heart-rate alerts) to break through quiet hours. Default OFF. */
+    const val QUIET_HEALTH_EXCEPTIONS = "notif.quietHealthExceptions"
     const val CALLS_MASTER = "notif.calls.masterEnabled"
     const val CALLS_PHONE = "notif.calls.phoneEnabled"
     const val CALLS_VOIP = "notif.calls.voipEnabled"
@@ -210,23 +214,42 @@ internal object NotifPrefs {
 
     fun callLoops(ctx: Context): Int = callPattern(ctx).loops
 
+    /** Whether health exceptions (illness and heart-rate alerts) break through quiet hours. Default OFF. */
+    fun healthExceptionsBreakThrough(ctx: Context): Boolean =
+        getBool(ctx, QUIET_HEALTH_EXCEPTIONS, false)
+
+    fun setHealthExceptionsBreakThrough(ctx: Context, on: Boolean) =
+        setBool(ctx, QUIET_HEALTH_EXCEPTIONS, on)
+
+    /** Pure quiet-window boundary check covering same-day and midnight-crossing windows (`RS-12e`). */
+    fun isMinuteInQuietWindow(nowMin: Int, startMin: Int, endMin: Int): Boolean {
+        val now = Math.floorMod(nowMin, 24 * 60)
+        val start = Math.floorMod(startMin, 24 * 60)
+        val end = Math.floorMod(endMin, 24 * 60)
+        if (start == end) return false
+        return if (start < end) now in start until end else (now >= start || now < end)
+    }
+
     fun inQuietHours(ctx: Context): Boolean {
         if (!getBool(ctx, QUIET, false)) return false
         val start = getInt(ctx, QUIET_START, 22 * 60)
         val end = getInt(ctx, QUIET_END, 7 * 60)
         val cal = Calendar.getInstance()
         val now = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
-        // Quiet window may wrap midnight (e.g. 22:00 -> 07:00).
-        return if (start <= end) now in start until end else (now >= start || now < end)
+        return isMinuteInQuietWindow(now, start, end)
     }
 }
 
 // MARK: - Screen
 
 @Composable
-fun NotificationsSettingsScreen(vm: AppViewModel) {
+fun NotificationsSettingsScreen(vm: AppViewModel, wristOnly: Boolean = false) {
     val context = LocalContext.current
     val live by vm.live.collectAsStateWithLifecycle()
+    val batteryAlertsEnabled by vm.batteryAlertsEnabled.collectAsStateWithLifecycle()
+    val batteryNotifPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { _ -> }
 
     // Header settings, seeded from prefs once and written through on change.
     var masterEnabled by remember { mutableStateOf(NotifPrefs.getBool(context, NotifPrefs.MASTER, false)) }
@@ -435,44 +458,69 @@ fun NotificationsSettingsScreen(vm: AppViewModel) {
                     NotifPrefs.setBool(context, NotifPrefs.ALL_OTHER, it)
                 },
             )
-            RowDivider()
-            FormToggleRow(
-                label = uiString(R.string.l10n_notifications_settings_screen_quiet_hours_706b24d0),
-                help = "Mute wrist alerts overnight.",
-                checked = quietHoursEnabled,
-                onChange = {
-                    quietHoursEnabled = it
-                    NotifPrefs.setBool(context, NotifPrefs.QUIET, it)
-                },
-            )
-            if (quietHoursEnabled) {
+            if (!wristOnly) {
                 RowDivider()
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Text(uiString(R.string.l10n_notifications_settings_screen_from_3f66052a), style = NoopType.body, color = Palette.textPrimary)
-                    TimeChip(
-                        minutes = quietStartMinutes,
-                        accessibilityLabel = "Quiet hours start",
-                        onPicked = {
-                            quietStartMinutes = it
-                            NotifPrefs.setInt(context, NotifPrefs.QUIET_START, it)
-                        },
-                    )
-                    Text("to", style = NoopType.body, color = Palette.textSecondary)
-                    TimeChip(
-                        minutes = quietEndMinutes,
-                        accessibilityLabel = "Quiet hours end",
-                        onPicked = {
-                            quietEndMinutes = it
-                            NotifPrefs.setInt(context, NotifPrefs.QUIET_END, it)
-                        },
-                    )
-                    Spacer(Modifier.weight(1f))
+                FormToggleRow(
+                    label = uiString(R.string.l10n_notifications_settings_screen_quiet_hours_706b24d0),
+                    help = "Mute wrist alerts overnight.",
+                    checked = quietHoursEnabled,
+                    onChange = {
+                        quietHoursEnabled = it
+                        NotifPrefs.setBool(context, NotifPrefs.QUIET, it)
+                    },
+                )
+                if (quietHoursEnabled) {
+                    RowDivider()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(uiString(R.string.l10n_notifications_settings_screen_from_3f66052a), style = NoopType.body, color = Palette.textPrimary)
+                        TimeChip(
+                            minutes = quietStartMinutes,
+                            accessibilityLabel = "Quiet hours start",
+                            onPicked = {
+                                quietStartMinutes = it
+                                NotifPrefs.setInt(context, NotifPrefs.QUIET_START, it)
+                            },
+                        )
+                        Text("to", style = NoopType.body, color = Palette.textSecondary)
+                        TimeChip(
+                            minutes = quietEndMinutes,
+                            accessibilityLabel = "Quiet hours end",
+                            onPicked = {
+                                quietEndMinutes = it
+                                NotifPrefs.setInt(context, NotifPrefs.QUIET_END, it)
+                            },
+                        )
+                        Spacer(Modifier.weight(1f))
+                    }
                 }
             }
+        }
+
+        if (wristOnly) return@ScreenScaffold
+
+        // MARK: Strap battery warning (RS-6-01)
+        AlertSection(
+            icon = Icons.Filled.BatteryAlert,
+            title = stringResource(R.string.notif_strap_battery_section),
+            blurb = stringResource(R.string.notif_strap_battery_blurb),
+        ) {
+            FormToggleRow(
+                label = stringResource(R.string.notif_low_battery_warning_title),
+                help = stringResource(R.string.notif_low_battery_warning_desc),
+                checked = batteryAlertsEnabled,
+                onChange = { enabled ->
+                    vm.setBatteryAlertsEnabled(enabled)
+                    if (enabled && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
+                        !com.noop.notif.BatteryAlertNotifier.hasNotificationPermission(context)
+                    ) {
+                        batteryNotifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                },
+            )
         }
 
         // MARK: Daily reports (#517) — phone notifications, not wrist buzzes. Opt-in, default OFF, no AI.
@@ -869,13 +917,25 @@ internal fun TimeChip(
     minutes: Int,
     accessibilityLabel: String,
     onPicked: (Int) -> Unit,
+    /** Ridge boards: the time as a plain Playfair figure, no chip. */
+    ridgeFigure: Boolean = false,
 ) {
     var showPicker by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(50)
     val hour = minutes / 60
     val minute = minutes % 60
-    Text(
-        text = uiString(R.string.l10n_notifications_settings_screen_02d_02d_ce23a78c, hour, minute),
+    val label = uiString(R.string.l10n_notifications_settings_screen_02d_02d_ce23a78c, hour, minute)
+    if (ridgeFigure) Text(
+        text = label,
+        style = RidgeType.titleSm.copy(fontSize = 18.sp, lineHeight = 22.sp),
+        color = Ridge.ink,
+        modifier = Modifier
+            .clip(shape)
+            .clickable { showPicker = true }
+            .padding(horizontal = 6.dp, vertical = 6.dp)
+            .semantics { contentDescription = accessibilityLabel },
+    ) else Text(
+        text = label,
         style = NoopType.number(15f),
         color = Palette.accent,
         modifier = Modifier

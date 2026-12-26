@@ -186,6 +186,45 @@ fun rememberQuietMotion(): Boolean {
 fun rememberPoseStill(): Boolean =
     rememberReduceMotion() || rememberPowerSaveMode() || rememberQuietMotion()
 
+/**
+ * RS-5k / PS-1: how long an ambient clock that just drew at [frameNanos] waits before asking for its next frame. Every
+ * clock aims at the same grid (multiples of 1/[fps] s in frame time), waking a little before the next grid line, so two
+ * loops on one screen (Sleep's orb and vessel) draw on the same frames. Separate 30 fps clocks out of step would
+ * still redraw the screen 60 times a second between them.
+ */
+internal fun ambientPauseMs(frameNanos: Long, fps: Int): Long {
+    val period = 1_000_000_000L / fps.coerceAtLeast(1)
+    val next = (frameNanos / period + 1) * period
+    return ((next - frameNanos) / 1_000_000L - AMBIENT_WAKE_EARLY_MS).coerceAtLeast(0L)
+}
+
+/** RS-5k / PS-1: wake this long before the grid line, so the next display frame at or after it is caught. */
+private const val AMBIENT_WAKE_EARLY_MS = 4L
+
+/** RS-5k / PS-1: the frame rate the ambient liquid loops (orb slosh, vessels, tubes, sky) redraw at. */
+const val AMBIENT_FPS = 30
+
+/**
+ * RS-5k / PS-1: a monotonic seconds clock for an ambient loop, advanced at most [fps] times a second. The orbs, vessels
+ * and tubes only show a slow slosh, so redrawing them on every display frame (60 to 120 a second) cost Today and Sleep
+ * 12 to 28% of a core on the emulator while nothing moved. The clock waits between frames instead of asking for every
+ * one, so the screen is not redrawn in between. Callers still gate the loop on [rememberPoseStill].
+ */
+@Composable
+fun rememberAmbientSeconds(fps: Int = AMBIENT_FPS): androidx.compose.runtime.State<Double> {
+    val seconds = remember { androidx.compose.runtime.mutableDoubleStateOf(0.0) }
+    LaunchedEffect(fps) {
+        var last = 0L
+        while (true) {
+            val frame = androidx.compose.runtime.withFrameNanos { it }
+            if (last != 0L) seconds.doubleValue += (frame - last) / 1_000_000_000.0
+            last = frame
+            delay(ambientPauseMs(frame, fps))
+        }
+    }
+    return seconds
+}
+
 // MARK: - NoopMotion springs / tokens
 
 object NoopMotion {

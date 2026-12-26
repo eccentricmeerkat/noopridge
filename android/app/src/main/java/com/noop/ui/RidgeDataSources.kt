@@ -30,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -40,10 +41,16 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.stateDescription
 import com.noop.R
 import com.noop.ui.ridge.GlassCard
 import com.noop.ui.ridge.RidgeButton
 import com.noop.ui.ridge.RidgeButtonKind
+import com.noop.ui.ridge.RidgeIcons
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -93,6 +100,188 @@ internal fun RidgeSourceCard(
         }
     }
 }
+
+/** One import row of the Other wearables card: a tinted tile, the source, and its Import pill. */
+internal class WearableImportRow(
+    val key: String,
+    val title: String,
+    val description: String,
+    val icon: ImageVector,
+    val tint: Color,
+    val imported: Boolean,
+    /** False while Ridge has no importer for this source: the pill reads "Soon" and does nothing. */
+    val available: Boolean = true,
+    val onImport: () -> Unit = {},
+)
+
+/**
+ * The board's "Other wearables" card (`YourData.dc.html`, 20.12): collapsed to a title, a state pill and a chevron;
+ * open, one row per source with its own Import pill, then the on-device note. [busyKey] is the row whose import runs.
+ */
+@Composable
+internal fun RidgeOtherWearablesCard(rows: List<WearableImportRow>, busyKey: String?, open: Boolean, onToggle: () -> Unit) {
+    val done = rows.count { it.imported }
+    val state = when {
+        busyKey != null -> stringResource(R.string.data_ridge_importing)
+        done > 0 -> stringResource(R.string.data_ridge_wear_n, done)
+        else -> stringResource(R.string.data_ridge_nothing)
+    }
+    val tone = when {
+        busyKey != null -> SourceTone.BUSY
+        done > 0 -> SourceTone.ON
+        else -> SourceTone.OFF
+    }
+    GlassCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable(role = Role.Button, onClick = onToggle)
+                    .semantics { stateDescription = if (open) "expanded" else "collapsed" },
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.Top,
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(stringResource(R.string.data_ridge_wear), style = SRC_TITLE, color = Ridge.ink)
+                    Text(stringResource(R.string.data_ridge_wear_d), style = SRC_DESC, color = Ridge.inkMuted)
+                }
+                RidgeSourcePill(state, tone)
+                Icon(
+                    if (open) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                    contentDescription = null, tint = Ridge.inkSubtle,
+                    modifier = Modifier.padding(top = 1.dp).size(22.dp),
+                )
+            }
+            if (open) {
+                Column(Modifier.fillMaxWidth().padding(top = 10.dp)) {
+                    rows.forEach { r -> WearableRow(r, working = busyKey == r.key, anyBusy = busyKey != null) }
+                }
+                Text(
+                    stringResource(R.string.data_ridge_wear_note),
+                    style = TextStyle(fontSize = 12.sp, lineHeight = 17.sp), color = Ridge.inkSubtle,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WearableRow(r: WearableImportRow, working: Boolean, anyBusy: Boolean) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .drawTopHairline()
+            .padding(vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val tileShape = RoundedCornerShape(12.dp)
+        Box(
+            Modifier
+                .size(44.dp)
+                .clip(tileShape)
+                .background(r.tint.copy(alpha = 0x22 / 255f))
+                .border(BorderStroke(1.dp, r.tint.copy(alpha = 0x40 / 255f)), tileShape),
+            contentAlignment = Alignment.Center,
+        ) { Icon(r.icon, contentDescription = null, tint = r.tint, modifier = Modifier.size(22.dp)) }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(r.title, style = TextStyle(fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold), color = Ridge.ink)
+            Text(r.description, style = TextStyle(fontSize = 13.sp, lineHeight = 19.sp), color = Ridge.inkMuted)
+        }
+        val label = when {
+            !r.available -> stringResource(R.string.data_ridge_w_soon)
+            working -> stringResource(R.string.data_ridge_w_working)
+            r.imported -> stringResource(R.string.data_ridge_imported)
+            else -> stringResource(R.string.data_ridge_w_import)
+        }
+        val a11y = if (r.imported) stringResource(R.string.data_ridge_w_imported_a11y, r.title) else stringResource(R.string.data_ridge_w_import_a11y, r.title)
+        RidgeImportPill(
+            label = label,
+            done = r.imported && r.available && !working,
+            enabled = r.available && !anyBusy,
+            working = working,
+            description = a11y,
+            onClick = r.onImport,
+        )
+    }
+}
+
+/** The board's 34 dp import pill: outlined, green and filled once imported, a spinner while working. */
+@Composable
+internal fun RidgeImportPill(label: String, done: Boolean, enabled: Boolean, working: Boolean, description: String, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(Ridge.radiusPill)
+    val edge = if (done) Ridge.brand else Color(190, 220, 235).copy(alpha = 0.28f)
+    Row(
+        Modifier
+            .widthIn(min = 84.dp)
+            .heightIn(min = 34.dp)
+            .clip(shape)
+            .background(if (done) Ridge.brand.copy(alpha = 0x24 / 255f) else Color.Transparent)
+            .border(BorderStroke(1.dp, edge), shape)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = description }
+            .padding(horizontal = 14.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (working) {
+            androidx.compose.material3.CircularProgressIndicator(
+                modifier = Modifier.padding(end = 8.dp).size(14.dp), strokeWidth = 2.dp,
+                color = Ridge.brand, trackColor = Ridge.brand.copy(alpha = 0.25f),
+            )
+        }
+        Text(
+            label,
+            style = TextStyle(fontSize = 13.sp, lineHeight = 16.sp, fontWeight = FontWeight.SemiBold),
+            color = when {
+                done -> Ridge.brand
+                enabled || working -> Ridge.ink
+                else -> Ridge.inkSubtle
+            },
+            maxLines = 1,
+        )
+    }
+}
+
+private fun Modifier.drawTopHairline(): Modifier = this.then(
+    Modifier.drawBehind { drawLine(hairline, androidx.compose.ui.geometry.Offset(0f, 0f), androidx.compose.ui.geometry.Offset(size.width, 0f), 1.dp.toPx()) },
+)
+
+/** The board's "Backup and Restore" link card at the foot of Your data. */
+@Composable
+internal fun RidgeBackupLinkCard(onClick: () -> Unit) {
+    val shape = RoundedCornerShape(Ridge.radiusLg)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp)
+            .clip(shape)
+            .background(Brush.linearGradient(listOf(Ridge.ink.copy(alpha = 0.07f), RidgeShade.cAACDDC.copy(alpha = 0.04f))))
+            .border(BorderStroke(1.dp, Ridge.ink.copy(alpha = 0.22f)), shape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(RidgeIcons.sync, contentDescription = null, tint = Ridge.brand, modifier = Modifier.size(16.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(
+                stringResource(R.string.data_ridge_backup_link),
+                style = RidgeType.titleSm.copy(fontSize = 22.sp, lineHeight = 26.sp), color = Ridge.ink,
+            )
+            Text(
+                stringResource(R.string.data_ridge_backup_link_d),
+                style = TextStyle(fontSize = 12.sp, lineHeight = 16.sp), color = Ridge.inkMuted, maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            )
+        }
+        Icon(RidgeIcons.chevronRight, contentDescription = null, tint = Ridge.brand, modifier = Modifier.size(20.dp))
+    }
+}
+
+/** Drawn at the foot of each Your data tab (the board's Backup and Restore card); null off that page. */
+internal val LocalYourDataFooter = compositionLocalOf<(@Composable () -> Unit)?> { null }
 
 /** The board's 52 x 32 switch. */
 @Composable
@@ -344,7 +533,7 @@ internal fun RidgeFusedBody(record: FusedRecord, dayLabel: String, isMultiSource
                         val other = point.contributors.drop(1).firstOrNull()
                         val conflict = point.agreement == com.noop.analytics.AgreementState.CONFLICT
                         val agree = when {
-                            !isMultiSource || other == null -> stringResource(R.string.data_ridge_f_only)
+                            other == null -> stringResource(R.string.data_ridge_f_only)
                             point.agreement == com.noop.analytics.AgreementState.AGREE ->
                                 stringResource(R.string.data_ridge_f_agrees, other.source.displayName, FusionFormat.value(other.value, point.metric))
                             else -> stringResource(R.string.data_ridge_f_says, other.source.displayName, FusionFormat.value(other.value, point.metric))

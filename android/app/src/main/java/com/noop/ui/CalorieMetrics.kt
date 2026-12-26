@@ -9,10 +9,13 @@ import java.time.ZoneId
  * The three calorie metrics (owner, 21 Nov 2026), kept apart so each name means one thing:
  *  - **Calories**: total calories burned in a day (resting plus activity). The strap's own whole-day estimate first; a day
  *    with none takes an import's total, and only when the import gives both its resting and its active part.
- *  - **Active calories**: calories burned in the workouts saved in NOOP, summed per day.
+ *  - **Active calories**: calories burned in the workouts recorded or saved in Ridge, summed per day.
  *  - **Active energy**: the general-activity figure Health Connect reports. It only ever comes from Health Connect.
  */
 internal object CalorieMetrics {
+
+    /** The source of a workout recorded or saved in Ridge itself. */
+    private const val RIDGE_SOURCE = "manual"
 
     /** An import's whole-day total: resting plus active, and only when both are present. */
     fun importedTotal(r: AppleDaily): Double? {
@@ -32,9 +35,12 @@ internal object CalorieMetrics {
     fun hcActiveByDay(healthConnectRows: List<AppleDaily>): Map<String, Double> =
         healthConnectRows.mapNotNull { r -> r.activeKcal?.takeIf { it > 0.0 }?.let { r.day to it } }.toMap()
 
-    /** Active calories per day: the energy recorded on the saved workouts (every source, de-duplicated), summed by logical day. */
+    /**
+     * Active calories per day: the energy of workouts started, logged or saved in Ridge (owner, 19 Dec 2026), summed by
+     * logical day. Imports are left out, before de-duplication so an imported copy cannot stand in for a Ridge one.
+     */
     fun workoutKcalByDay(workouts: List<WorkoutRow>, zone: ZoneId = ZoneId.systemDefault()): Map<String, Double> =
-        WorkoutEditing.dedupCrossSource(workouts)
+        WorkoutEditing.dedupCrossSource(workouts.filter { it.source == RIDGE_SOURCE })
             .filter { (it.energyKcal ?: 0.0) > 0.0 }
             .groupBy { logicalDay(Instant.ofEpochSecond(it.startTs).atZone(zone)).toString() }
             .mapValues { (_, ws) -> ws.sumOf { it.energyKcal ?: 0.0 } }

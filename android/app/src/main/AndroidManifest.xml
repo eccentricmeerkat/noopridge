@@ -52,6 +52,10 @@
     <uses-permission
         android:name="android.permission.FOREGROUND_SERVICE_LOCATION"
         tools:targetApi="34" />
+    <!-- RS-12f: keep the process alive while a backup restore copies and verifies the database. -->
+    <uses-permission
+        android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"
+        tools:targetApi="34" />
 
     <!-- Android 13+ (API 33+): the ongoing "strap connected" notification is user-dismissable and
          must be granted at runtime. Requested in MainActivity alongside the BLE permissions. -->
@@ -121,6 +125,9 @@
          Connect silently drops the runtime request and live workouts never write back (#412). -->
     <uses-permission android:name="android.permission.health.WRITE_EXERCISE" />
     <uses-permission android:name="android.permission.health.WRITE_DISTANCE" />
+    <!-- VO2 max writeback (#1525): requested in the same batch as the writes above, so it MUST be declared or
+         Health Connect silently drops that whole request (RS-5e / FBF-01, ported from Forge; credit J-Gur/noopjg). -->
+    <uses-permission android:name="android.permission.health.WRITE_VO2_MAX" />
     <!-- Item 17: without this Health Connect only returns the last 30 days before the first grant. -->
     <uses-permission android:name="android.permission.health.READ_HEALTH_DATA_HISTORY" />
     <uses-permission android:name="android.permission.health.READ_VO2_MAX" />
@@ -128,6 +135,9 @@
     <uses-permission android:name="android.permission.health.READ_BODY_FAT" />
     <uses-permission android:name="android.permission.health.READ_LEAN_BODY_MASS" />
     <uses-permission android:name="android.permission.health.READ_EXERCISE" />
+    <!-- The Activity import reads DistanceRecord (workout distance), so READ_DISTANCE is in its request. Undeclared,
+         Health Connect dropped the whole Activity request: no steps, calories, workouts or VO2 max (RS-5e / FBF-01). -->
+    <uses-permission android:name="android.permission.health.READ_DISTANCE" />
     <!-- #1205: GPS route data attached to an exercise session. This permission CANNOT be granted via
          the standard Health Connect permission dialog — it is granted in Settings or via the
          ExerciseRouteRequestContract dialog. Declaring it here lets a user who has granted it in
@@ -138,6 +148,16 @@
          bottle don't have to be entered twice. Read-only; NOOP never writes water back. MUST be
          declared or Health Connect silently drops the runtime request (same trap as #412 above). -->
     <uses-permission android:name="android.permission.health.READ_HYDRATION" />
+    <!-- Food and nutrition logged in other apps (Ridge-S4 / R2-S4-01). Health Connect is the sole
+         food source in Ridge. Read-only; NOOP never writes nutrition back. MUST be declared or
+         Health Connect silently drops the runtime request. -->
+    <uses-permission android:name="android.permission.health.READ_NUTRITION" />
+    <!-- Ridge-S5 (D2-11): Mindfulness session read/write permissions for Health Connect
+         MindfulnessSessionRecord. The platform names have no _SESSION suffix (connect-client 1.1.0
+         and later match them); a wrong name is ignored and never shown to the user. Write-back is
+         opt-in and default OFF; declared here so Health Connect never silently drops requests. -->
+    <uses-permission android:name="android.permission.health.READ_MINDFULNESS" />
+    <uses-permission android:name="android.permission.health.WRITE_MINDFULNESS" />
 
     <!-- Resolve the Health Connect provider on Android 14+ (platform) and earlier (app). -->
     <queries>
@@ -259,6 +279,12 @@
             android:exported="false"
             android:foregroundServiceType="connectedDevice|location" />
 
+        <!-- RS-12f: keeps the app alive during a backup restore so switching apps doesn't interrupt it. -->
+        <service
+            android:name="com.noop.ui.BackupRestoreService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
         <!-- Wrist alerts: this is what makes NOOP appear in Android's Notification Access list. The
              system binds it (guarded by BIND_NOTIFICATION_LISTENER_SERVICE) only after the user grants
              access; it reads which app posted a notification — never the content — to buzz the strap,
@@ -344,6 +370,20 @@
                 android:resource="@xml/coach_brief_widget_info" />
         </receiver>
 
+        <!-- R2-S11-04 / D2-04: Goals home-screen widget. Reads purely from SharedPreferences
+             snapshot (GoalsWidgetSnapshotStore) — never queries Room on UI thread. -->
+        <receiver
+            android:name="com.noop.widget.GoalsWidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_goals_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/goals_widget_info" />
+        </receiver>
+
         <!-- Optional native phone-call alerts. The receiver only reacts to ringing/offhook/idle state
              and never reads the incoming-number extra. Delivery is gated by the Notifications screen
              settings and by the just-in-time READ_PHONE_STATE runtime permission. -->
@@ -374,13 +414,14 @@
             </intent-filter>
         </receiver>
 
-        <!-- RS-4a: logs a time-zone change as it happens, so past days are scored in the zone the user was in.
-             TIMEZONE_CHANGED is exempt from the implicit-broadcast limits. Not exported. -->
+        <!-- RS-4a & RS-12f: logs time-zone changes and reschedules daily backup on time/zone changes.
+             Both broadcasts are exempt from implicit-broadcast limits. Not exported. -->
         <receiver
             android:name="com.noop.data.ZoneChangeReceiver"
             android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.TIME_SET" />
             </intent-filter>
         </receiver>
 

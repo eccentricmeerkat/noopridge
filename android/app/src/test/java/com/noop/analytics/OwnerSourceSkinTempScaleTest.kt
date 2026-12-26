@@ -43,13 +43,13 @@ class OwnerSourceSkinTempScaleTest {
     private fun hr(ts: Long, bpm: Int = 55) = HrSample(deviceId = dev, ts = ts, bpm = bpm)
     private fun skin(ts: Long, raw: Int) = SkinTempSample(deviceId = dev, ts = ts, raw = raw)
 
-    /** A night of a real WHOOP 4.0's raw skin-temp ADC, at the reported median. */
+    /** A night of a real WHOOP 4.0's skin temperature, in tenths of a degree (RS-10). */
     private fun night(): Triple<List<DetectedSleep>, List<HrSample>, List<SkinTempSample>> {
         val start = 1_787_000_000L
         return Triple(
             listOf(session(start, 600)),
             (0 until 600).map { hr(start + it) },
-            (0 until 600).map { skin(start + it, 772) },
+            (0 until 600).map { skin(start + it, 340) },
         )
     }
 

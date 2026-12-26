@@ -28,6 +28,33 @@ class WindDownStore(private val prefs: SharedPreferences) {
         get() = prefs.getInt(KEY_LEAD, DEFAULT_LEAD).coerceIn(LEAD_MIN, LEAD_MAX)
         set(v) = prefs.edit().putInt(KEY_LEAD, v.coerceIn(LEAD_MIN, LEAD_MAX)).apply()
 
+    // RS-9: tonight's plan, as the Sleep page last worked it out. When present the reminder is timed from it:
+    // [PLAN_LEAD] minutes before the planned bedtime.
+    val planInBedMinutes: Int? get() = prefs.getInt(KEY_PLAN_IN_BED, -1).takeIf { it > 0 }
+    val planBedMinute: Int? get() = prefs.getInt(KEY_PLAN_BED, -1).takeIf { it >= 0 }
+
+    /** Stores the plan; true when it differs from what was stored. [typicalWakeMinute] is null when an alarm sets the wake. */
+    fun setPlan(inBedMinutes: Int, bedMinute: Int, typicalWakeMinute: Int?, wakeShiftMinutes: Int): Boolean {
+        val next = listOf(inBedMinutes, bedMinute, typicalWakeMinute ?: -1, wakeShiftMinutes)
+        val keys = listOf(KEY_PLAN_IN_BED, KEY_PLAN_BED, KEY_PLAN_TYPICAL_WAKE, KEY_PLAN_WAKE_SHIFT)
+        if (keys.map { prefs.getInt(it, -1) } == next) return false
+        prefs.edit().apply { keys.zip(next).forEach { (k, v) -> putInt(k, v) } }.apply()
+        return true
+    }
+
+    /** The wake to count back from for an alarm target: the typical wake without an alarm, else the window's end. */
+    fun planWake(targetMinutes: Int): Int {
+        if (planInBedMinutes == null) return targetMinutes
+        val typical = prefs.getInt(KEY_PLAN_TYPICAL_WAKE, -1)
+        return if (typical >= 0) typical else (targetMinutes + prefs.getInt(KEY_PLAN_WAKE_SHIFT, 0)) % (24 * 60)
+    }
+
+    /** True when the plan follows the typical wake, so per-weekday alarm times do not apply. */
+    val planIgnoresWeekdays: Boolean get() = planInBedMinutes != null && prefs.getInt(KEY_PLAN_TYPICAL_WAKE, -1) >= 0
+
+    private val needForNudge: Int get() = planInBedMinutes ?: sleepNeedMinutes
+    private val leadForNudge: Int get() = if (planInBedMinutes != null) PLAN_LEAD else leadMinutes
+
     /**
      * How many days BEFORE the wake day the nudge falls: 0 for the same day, -1 for the evening before.
      *
@@ -41,7 +68,7 @@ class WindDownStore(private val prefs: SharedPreferences) {
      * pointing at the next day's wake, which may be a different time entirely.
      */
     fun nudgeDayShift(wakeMinutes: Int): Int =
-        nudgeDayShift(wakeMinutes, sleepNeedMinutes, leadMinutes)
+        nudgeDayShift(wakeMinutes, needForNudge, leadForNudge)
 
     /**
      * Minute-of-day the nudge should fire, derived from a wake time: wake − sleepNeed − lead,
@@ -50,7 +77,7 @@ class WindDownStore(private val prefs: SharedPreferences) {
      * The wrap loses WHICH day that minute belongs to, which is why [nudgeDayShift] exists beside it.
      */
     fun nudgeMinuteOfDay(wakeMinutes: Int): Int {
-        val raw = wakeMinutes - sleepNeedMinutes - leadMinutes
+        val raw = wakeMinutes - needForNudge - leadForNudge
         val day = 24 * 60
         return ((raw % day) + day) % day
     }
@@ -64,6 +91,12 @@ class WindDownStore(private val prefs: SharedPreferences) {
         private const val KEY_ENABLED = "windDown.enabled"
         private const val KEY_SLEEP_NEED = "windDown.sleepNeedMinutes"
         private const val KEY_LEAD = "windDown.leadMinutes"
+
+        private const val KEY_PLAN_IN_BED = "windDown.planInBedMinutes"
+        private const val KEY_PLAN_BED = "windDown.planBedMinute"
+        private const val KEY_PLAN_TYPICAL_WAKE = "windDown.planTypicalWakeMinute"
+        private const val KEY_PLAN_WAKE_SHIFT = "windDown.planWakeShiftMinutes"
+        const val PLAN_LEAD = 30
 
         const val DEFAULT_SLEEP_NEED = 8 * 60
         const val DEFAULT_LEAD = 30

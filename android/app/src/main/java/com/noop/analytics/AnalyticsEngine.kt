@@ -317,13 +317,6 @@ object AnalyticsEngine {
         // Default WHOOP5 keeps every 5/MG + pure-function caller byte-identical; IntelligenceEngine passes
         // the day owner's real family.
         skinTempFamily: DeviceFamily = DeviceFamily.WHOOP5,
-        // Per-device WHOOP 4.0 worn anchor raw (#938 second capture): the raw that maps to 33.0 °C for THIS
-        // device. The @72 skin-temp ADC's register offset is per-device — a second real 4.0 strap shares the
-        // floor (~509) + saturation (2047) but has a worn band ~1100–1600, which the global 826 anchor maps
-        // to 47–72 °C, failing 100% of the worn gate. IntelligenceEngine learns it once per run from the
-        // owner's own worn median. null → the family-aware conversion uses the global Whoop4SkinTemp.ANCHOR_RAW,
-        // so every 5/MG + pure-function caller stays byte-identical (WHOOP5 ignores the anchor entirely).
-        skinTempAnchorRaw: Double? = null,
         // #1467: 0 (default) keeps every existing caller's skin-temp "worn" gate exact-timestamp,
         // byte-identical. IntelligenceEngine passes a non-zero value for an owner whose HR and
         // skin-temp streams aren't co-sampled at 1 Hz (an Oura ring) — see
@@ -715,7 +708,7 @@ object AnalyticsEngine {
         // mean is harvested; IntelligenceEngine seeds the baseline from those means and re-derives the
         // deviation in pass 2 (mirrors avgHrv→recovery). Computed BEFORE Charge so the Charge skin-temp
         // penalty can read it. APPROXIMATE. (PR #85)
-        val nightlySkinTempC = wornNightlySkinTempC(matched, hr, skinTemp, skinTempFamily, skinTempAnchorRaw,
+        val nightlySkinTempC = wornNightlySkinTempC(matched, hr, skinTemp, skinTempFamily,
             wornToleranceSec = skinTempWornToleranceSec)
         val skinTempDevC: Double? = nightlySkinTempC?.let { v ->
             baselines.skinTemp?.takeIf { it.usable }?.let { round2(Baselines.deviation(v, it).delta) }
@@ -1037,15 +1030,12 @@ object AnalyticsEngine {
         hr: List<HrSample>,
         skinTemp: List<SkinTempSample>,
         family: DeviceFamily = DeviceFamily.WHOOP5,
-        // Per-device WHOOP 4.0 worn anchor raw (#938); null → the global Whoop4SkinTemp.ANCHOR_RAW, keeping
-        // 5/MG + pure-function callers byte-identical. Threaded straight to the funnel's conversion.
-        anchorRaw: Double? = null,
         minSamples: Int = MIN_SKIN_TEMP_SAMPLES_INLINE,
         // #1467: how many seconds apart a "worn" HR sample may sit from a skin-temp sample and still
         // count it as concurrent. Default 0 = today's exact-timestamp match, byte-identical for every
         // existing caller. See [skinTempFunnel]'s doc for why a ring needs this > 0.
         wornToleranceSec: Long = 0,
-    ): Double? = skinTempFunnel(sessions, hr, skinTemp, family, anchorRaw, minSamples, wornToleranceSec).mean
+    ): Double? = skinTempFunnel(sessions, hr, skinTemp, family, minSamples, wornToleranceSec).mean
 
     /**
      * Nightly means of the WHOOP 4.0 raw SpO2 PPG channels (red/IR ADC) over the detected in-bed
@@ -1254,12 +1244,14 @@ object AnalyticsEngine {
         val rawMin: Int? = null,
         val rawMedian: Int? = null,
         val rawMax: Int? = null,
-        /** Raw samples inside the worn ADC band (WORN_MIN..WORN_MAX_RAW); ≥100 lets the per-device anchor learn. */
+        /** Raw samples inside the worn band (WORN_MIN..WORN_MAX_RAW). */
         val inBandCount: Int = 0,
-        /** The anchor raw actually used for the °C map (caller's per-device anchor, else the global 826). null on 5/MG. */
-        val resolvedAnchorRaw: Double? = null,
-        /** What °C the median raw maps to under [resolvedAnchorRaw]; outside 28–42 °C ⇒ every worn sample gated out. */
+        /** What °C the median raw maps to; outside 28–42 °C ⇒ the worn samples are gated out. */
         val medianMappedC: Double? = null,
+        /** WHOOP 4.0: the night was dropped because too few samples had warmed up to the night's level. */
+        val unsettled: Boolean = false,
+        /** RS-11 (C4): the mean is an estimate from the pre-RS-10 register, not a real offset-76 reading. */
+        val legacyEstimate: Boolean = false,
     ) {
         /** True when the night produced no usable mean - the case this diagnostic exists to triage. */
         val isAbsent: Boolean get() = mean == null
@@ -1274,13 +1266,10 @@ object AnalyticsEngine {
                     "outOfRange=$droppedOutOfRange]"
                 if (rawMin != null && rawMedian != null && rawMax != null) {
                     s += "\nskin-temp-raw: raw[min=$rawMin p50=$rawMedian max=$rawMax] inBand=$inBandCount/$totalSamples"
-                    if (resolvedAnchorRaw != null && medianMappedC != null) {
-                        s += String.format(
-                            java.util.Locale.US,
-                            "; anchor=%.0f → p50 maps %.1f°C (worn gate 28–42°C, ADC band 550–2040)",
-                            resolvedAnchorRaw, medianMappedC,
-                        )
+                    if (medianMappedC != null) {
+                        s += String.format(java.util.Locale.US, "; p50 maps %.1f°C (worn gate 28–42°C)", medianMappedC)
                     }
+                    if (unsettled) s += "; unsettled night, not used"
                 }
                 return s
             }
@@ -1310,9 +1299,6 @@ object AnalyticsEngine {
         hr: List<HrSample>,
         skinTemp: List<SkinTempSample>,
         family: DeviceFamily = DeviceFamily.WHOOP5,
-        // Per-device WHOOP 4.0 worn anchor raw (#938 second capture); null → the global
-        // Whoop4SkinTemp.ANCHOR_RAW, so 5/MG + pure-function callers are byte-identical.
-        anchorRaw: Double? = null,
         minSamples: Int = MIN_SKIN_TEMP_SAMPLES_INLINE,
         // #1467: 0 (default) = exact-timestamp "worn" match, byte-identical to every caller before this
         // change. A device whose HR and skin-temp streams aren't co-sampled at 1 Hz (an Oura ring)
@@ -1332,9 +1318,8 @@ object AnalyticsEngine {
         } else {
             total
         }
-        val usedAnchor: Double? = if (family == DeviceFamily.WHOOP4) (anchorRaw ?: Whoop4SkinTemp.ANCHOR_RAW) else null
-        val medianMappedC: Double? = if (usedAnchor != null && rawMedian != null) {
-            skinTempCelsius(rawMedian, family, usedAnchor)
+        val medianMappedC: Double? = if (family == DeviceFamily.WHOOP4 && rawMedian != null) {
+            skinTempCelsius(rawMedian, family)
         } else {
             null
         }
@@ -1346,7 +1331,7 @@ object AnalyticsEngine {
                 droppedOutOfWindow = if (sessions.isEmpty()) total else 0,
                 droppedOutOfRange = 0, kept = 0, minSamples = minSamples, mean = null,
                 rawMin = rawMin, rawMedian = rawMedian, rawMax = rawMax,
-                inBandCount = inBandCount, resolvedAnchorRaw = usedAnchor, medianMappedC = medianMappedC,
+                inBandCount = inBandCount, medianMappedC = medianMappedC,
             )
         }
         // #1467: tolerance 0 keeps the ORIGINAL O(1) exact-second HashSet lookup, untouched — every
@@ -1379,6 +1364,13 @@ object AnalyticsEngine {
             }
             return false
         }
+        val wornRaws = ArrayList<Int>()
+        // RS-11 (C4): samples from the pre-RS-10 register, kept aside as an estimate for nights with no real offset-76 data.
+        val legacyAnchor = if (family == DeviceFamily.WHOOP4) {
+            Whoop4SkinTemp.legacyAnchorRaw(sortedRaws) ?: Whoop4SkinTemp.LEGACY_ANCHOR_RAW
+        } else 0.0
+        var legacySum = 0.0
+        var legacyKept = 0
         var sum = 0.0
         var kept = 0
         var notWorn = 0
@@ -1395,20 +1387,33 @@ object AnalyticsEngine {
             // totalSamples. WHOOP5 is untouched here → its centidegree path stays byte-identical.
             if (family == DeviceFamily.WHOOP4 &&
                 t.raw !in Whoop4SkinTemp.WORN_MIN_RAW..Whoop4SkinTemp.WORN_MAX_RAW
-            ) { outOfRange++; continue }
-            // Per-device anchor (#938): null anchorRaw → the global Whoop4SkinTemp.ANCHOR_RAW (826), byte-
-            // identical to the pre-change conversion; WHOOP5 ignores the anchor.
-            val c = skinTempCelsius(t.raw, family, anchorRaw ?: Whoop4SkinTemp.ANCHOR_RAW)
+            ) {
+                if (t.raw in Whoop4SkinTemp.LEGACY_MIN_RAW..Whoop4SkinTemp.LEGACY_MAX_RAW) {
+                    val lc = Whoop4SkinTemp.legacyCelsius(t.raw, legacyAnchor)
+                    if (lc in SKIN_TEMP_MIN_C..SKIN_TEMP_MAX_C) { legacySum += lc; legacyKept++ }
+                }
+                outOfRange++; continue
+            }
+            if (family == DeviceFamily.WHOOP4) wornRaws.add(t.raw)
+            val c = skinTempCelsius(t.raw, family)
             if (c < SKIN_TEMP_MIN_C || c > SKIN_TEMP_MAX_C) { outOfRange++; continue }
             sum += c
             kept++
         }
-        val mean = if (kept >= minSamples) sum / kept else null
+        // RS-10: a WHOOP 4.0 night counts only once the strap has settled at its worn temperature.
+        val unsettled = family == DeviceFamily.WHOOP4 && kept >= minSamples && !Whoop4SkinTemp.settled(wornRaws)
+        // RS-11 (C4): a night with no usable real reading falls back to the old register's estimate. It is moved out of
+        // "out of range" so the buckets still add up to the total.
+        val useLegacy = family == DeviceFamily.WHOOP4 && kept == 0 && legacyKept >= minSamples
+        if (useLegacy) { kept = legacyKept; sum = legacySum; outOfRange -= legacyKept }
+        val mean = if (kept >= minSamples && !unsettled) sum / kept else null
         return SkinTempFunnelDiagnostic(
+            unsettled = unsettled,
+            legacyEstimate = useLegacy,
             totalSamples = total, droppedNotWorn = notWorn, droppedOutOfWindow = outOfWindow,
             droppedOutOfRange = outOfRange, kept = kept, minSamples = minSamples, mean = mean,
             rawMin = rawMin, rawMedian = rawMedian, rawMax = rawMax,
-            inBandCount = inBandCount, resolvedAnchorRaw = usedAnchor, medianMappedC = medianMappedC,
+            inBandCount = inBandCount, medianMappedC = medianMappedC,
         )
     }
 }

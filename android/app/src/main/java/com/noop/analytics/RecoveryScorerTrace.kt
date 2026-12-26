@@ -66,6 +66,7 @@ object RecoveryScorerTrace {
         respBaseline: BaselineState?,
         sleepPerf: Double?,
         skinTempDev: Double? = null,
+        sleepDelta: Int? = null,
     ): Pair<Double?, List<String>> {
         val lines = ArrayList<String>()
         val nilTerms = ArrayList<String>()
@@ -80,7 +81,7 @@ object RecoveryScorerTrace {
         val score = RecoveryScorer.recovery(
             hrv = hrv, rhr = rhr, resp = resp,
             hrvBaseline = hrvBaseline, rhrBaseline = rhrB,
-            respBaseline = respBaseline, sleepPerf = sleepPerf, skinTempDev = skinTempDev,
+            respBaseline = respBaseline, sleepPerf = sleepPerf, skinTempDev = skinTempDev, sleepDelta = sleepDelta,
         )
 
         // Cold-start gate: HRV baseline not usable -> recovery() returns null before any term is built.
@@ -149,7 +150,9 @@ object RecoveryScorerTrace {
         }
 
         // Sleep-performance / Rest-quality term: no baseline needed, centered at sleepPerfCenter.
-        if (sleepPerf != null) {
+        if (sleepDelta != null) {
+            // RS-10b: sleep is applied in points after the curve, so there is no sleep term.
+        } else if (sleepPerf != null) {
             val z = (sleepPerf - RecoveryScorer.sleepPerfCenter) / RecoveryScorer.sleepPerfScale
             terms.add(z to RecoveryScorer.wSleep)
             lines.add(
@@ -211,7 +214,7 @@ object RecoveryScorerTrace {
         if (sat.active && score != null && totalWeight > 0.0) {
             val easedZ = terms.withIndex()
                 .sumOf { (i, t) -> (if (i == 0) sat.easedHrvZ else t.first) * t.second } / totalWeight
-            val wouldBe = RecoveryScorer.logisticScore(easedZ)
+            val wouldBe = (RecoveryScorer.logisticScore(easedZ) + (sleepDelta ?: 0)).coerceIn(0.0, 100.0)
             lines.add(
                 "charge saturation active hrvZraw=${r2(hrvZRaw)} rhrZ=${r2(rhrZForGuard ?: 0.0)} " +
                     "damp=${r2(sat.dampFraction)} wouldEaseHrvZTo=${r2(sat.easedHrvZ)} " +

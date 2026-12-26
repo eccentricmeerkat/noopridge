@@ -83,7 +83,12 @@ internal object CallAlertController {
         }
 
         val ble = (context.applicationContext as? NoopApplication)?.ble ?: return
-        ble.buzz(NotifPrefs.callLoops(context))
+        val loops = if (SmartHapticsPrefs.masterEnabled(context) && SmartHapticsPrefs.callsEnabled(context)) {
+            SmartHapticsPrefs.callsTaps(context)
+        } else {
+            NotifPrefs.callLoops(context)
+        }
+        ble.buzz(loops)
         buzzCount += 1
         lastBuzzAtMs = now
         scheduleNext()
@@ -115,6 +120,8 @@ internal object CallAlertController {
     }
 
     private fun sourceEnabled(context: Context, source: CallAlertSource): Boolean {
+        val smartCalls = SmartHapticsPrefs.masterEnabled(context) && SmartHapticsPrefs.callsEnabled(context)
+        if (smartCalls) return true
         if (!NotifPrefs.getBool(context, NotifPrefs.MASTER, false)) return false
         if (!NotifPrefs.getBool(context, NotifPrefs.CALLS_MASTER, false)) return false
         return when (source) {
@@ -124,8 +131,10 @@ internal object CallAlertController {
     }
 
     private fun deliveryAllowed(context: Context): Boolean {
-        if (!NotifPrefs.getBool(context, NotifPrefs.MASTER, false)) return false
-        if (!NotifPrefs.getBool(context, NotifPrefs.CALLS_MASTER, false)) return false
+        val smartCalls = SmartHapticsPrefs.masterEnabled(context) && SmartHapticsPrefs.callsEnabled(context)
+        val wristCalls = NotifPrefs.getBool(context, NotifPrefs.MASTER, false) &&
+            NotifPrefs.getBool(context, NotifPrefs.CALLS_MASTER, false)
+        if (!smartCalls && !wristCalls) return false
         if (NotifPrefs.inQuietHours(context)) return false
         val ble = (context.applicationContext as? NoopApplication)?.ble ?: return false
         if (NotifPrefs.getBool(context, NotifPrefs.WORN, true) && !ble.state.value.worn) return false

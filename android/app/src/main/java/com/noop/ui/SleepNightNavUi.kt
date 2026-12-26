@@ -35,6 +35,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
@@ -47,11 +48,13 @@ import androidx.compose.ui.unit.sp
 import com.noop.analytics.SleepEditGuard
 import com.noop.analytics.SleepGroupEdit
 import com.noop.data.SleepSession
+import com.noop.data.ZoneHistoryStore
+import java.time.Instant
 import java.time.LocalDate
-import java.text.SimpleDateFormat
+import java.time.ZoneId
 import java.util.Calendar
-import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import com.noop.analytics.ClockFormat
@@ -67,12 +70,12 @@ import com.noop.analytics.ClockFormat
  * combined into one TalkBack element. Mirrors iOS SleepView.sleepWindowRow (PR #289).
  */
 @Composable
-internal fun SleepWindowRow(onsetTs: Long, wakeTs: Long) {
+internal fun SleepWindowRow(onsetTs: Long, wakeTs: Long, zone: ZoneId = ZoneId.systemDefault()) {
     // #1821: the reader's chosen clock. Read here rather than threaded, because this is a composable and
     // LocalContext is the idiomatic source; the label helpers stay pure.
     val is24h = ClockPrefs.uses24Hour(LocalContext.current)
-    val asleep = clockTimeLabel(onsetTs, is24h)
-    val woke = clockTimeLabel(wakeTs, is24h)
+    val asleep = clockTimeLabel(onsetTs, is24h, zone)
+    val woke = clockTimeLabel(wakeTs, is24h, zone)
     if (ridgeShell) {
         RidgeSleepWindowRow(asleep, woke)
         return
@@ -187,16 +190,18 @@ internal fun NightNavHeader(
 
     // Atomic editor (#515): both rows mutate an in-memory draft. Save validates and commits the pair
     // once; Cancel discards it. This mirrors Apple SleepTimeEditor's single start+end save funnel.
+    val sessionZone = remember(session, context) {
+        session?.let { resolveSleepZone(it, ZoneHistoryStore.clock(context)) } ?: ZoneId.systemDefault()
+    }
+    val sessionTimeZone = remember(sessionZone) { TimeZone.getTimeZone(sessionZone) }
     val currentDraft = sleepEditDraft
     if (showTimeChoice && session != null && currentDraft != null) {
-        val timeFmt = SimpleDateFormat(                               // #1821
-            ClockFormat.hourMinutePattern(ClockPrefs.uses24Hour(LocalContext.current)), Locale.US,
-        )
-        val bedText = timeFmt.format(Date(currentDraft.startTs * 1000L))
-        val wakeText = timeFmt.format(Date(currentDraft.endTs * 1000L))
+        val is24hEdit = ClockPrefs.uses24Hour(LocalContext.current)
+        val bedText = clockTimeLabel(currentDraft.startTs, is24hEdit, sessionZone)
+        val wakeText = clockTimeLabel(currentDraft.endTs, is24hEdit, sessionZone)
         val validated = currentDraft.validatedWindow(System.currentTimeMillis() / 1000L)
         val blockShape2 = RoundedCornerShape(Metrics.cornerSm)
-        androidx.compose.material3.AlertDialog(
+        com.noop.ui.haptic.AlertDialog(
             onDismissRequest = {
                 showTimeChoice = false
                 sleepEditDraft = null
@@ -278,12 +283,12 @@ internal fun NightNavHeader(
     // pure SleepTimeEditDraft/SleepEditGuard path pinned by JVM tests.
     val draftForBed = sleepEditDraft
     if (editingBed && session != null && draftForBed != null) {
-        val startCal = Calendar.getInstance().apply { timeInMillis = draftForBed.startTs * 1000L }
+        val startCal = Calendar.getInstance(sessionTimeZone).apply { timeInMillis = draftForBed.startTs * 1000L }
         DisposableEffect(Unit) {
             val dialog = TimePickerDialog(
                 context,
                 { _, h, m ->
-                    val cal = Calendar.getInstance().apply {
+                    val cal = Calendar.getInstance(sessionTimeZone).apply {
                         timeInMillis = draftForBed.startTs * 1000L
                         set(Calendar.HOUR_OF_DAY, h); set(Calendar.MINUTE, m)
                         set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
@@ -291,6 +296,7 @@ internal fun NightNavHeader(
                     sleepEditDraft = draftForBed.withBedCandidate(
                         candidateBedTs = cal.timeInMillis / 1000L,
                         nowTs = System.currentTimeMillis() / 1000L,
+                        zone = sessionZone,
                     )
                 },
                 startCal.get(Calendar.HOUR_OF_DAY),
@@ -310,14 +316,14 @@ internal fun NightNavHeader(
     // preserve the exact endpoint date instead of deriving it from bedtime (#970).
     val draftForWake = sleepEditDraft
     if (editingWake && session != null && draftForWake != null) {
-        val endCal = Calendar.getInstance().apply { timeInMillis = draftForWake.endTs * 1000L }
+        val endCal = Calendar.getInstance(sessionTimeZone).apply { timeInMillis = draftForWake.endTs * 1000L }
         DisposableEffect(Unit) {
             var dateChosen = false
             val dateDialog = DatePickerDialog(
                 context,
                 { _, year, month, day ->
                     dateChosen = true
-                    val selectedDate = Calendar.getInstance().apply {
+                    val selectedDate = Calendar.getInstance(sessionTimeZone).apply {
                         timeInMillis = draftForWake.endTs * 1000L
                         set(Calendar.YEAR, year); set(Calendar.MONTH, month); set(Calendar.DAY_OF_MONTH, day)
                     }
@@ -354,7 +360,7 @@ internal fun NightNavHeader(
 
     // Date jump — capped at today so a future night can't be selected.
     if (showDatePicker && onPickNightDate != null) {
-        val cal = session?.let { Calendar.getInstance().apply { timeInMillis = it.effectiveStartTs * 1000L } }
+        val cal = session?.let { Calendar.getInstance(sessionTimeZone).apply { timeInMillis = it.effectiveStartTs * 1000L } }
             ?: Calendar.getInstance()
         DisposableEffect(Unit) {
             val dialog = DatePickerDialog(
@@ -446,7 +452,7 @@ internal fun NightNavHeader(
     // coverage, so there is nothing to stage it from. Same wording as the iOS SleepTimeEditor alert.
     val pendingTimes = pendingDisjointTimes
     if (pendingTimes != null && session != null) {
-        androidx.compose.material3.AlertDialog(
+        com.noop.ui.haptic.AlertDialog(
             onDismissRequest = { pendingDisjointTimes = null },
             containerColor = Palette.surfaceRaised,
             titleContentColor = Palette.textPrimary,
@@ -573,7 +579,7 @@ internal fun NightNavHeader(
     // Confirm before removing the night — the same on-brand AlertDialog the time-edit chooser
     // uses (surfaceRaised, Noop type tokens), not a bare Material default. (#281)
     if (showDeleteConfirm && session != null) {
-        androidx.compose.material3.AlertDialog(
+        com.noop.ui.haptic.AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
             containerColor = Palette.surfaceRaised,
             titleContentColor = Palette.textPrimary,
@@ -619,26 +625,31 @@ private fun RidgeSleepWindowRow(asleep: String, woke: String) {
     val a11y = uiString(R.string.l10n_sleep_screen_fell_asleep_at_asleep_woke_at_80465b2d, asleep, woke)
     com.noop.ui.ridge.GlassCard(
         Modifier.fillMaxWidth().semantics(mergeDescendants = true) { contentDescription = a11y },
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 18.dp, vertical = 14.dp),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 20.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            RidgeSleepTime(Icons.Filled.Bedtime, uiString(R.string.l10n_sleep_screen_asleep_b9692bbe), asleep)
-            Spacer(Modifier.width(Ridge.space4))
-            Box(Modifier.height(34.dp).width(1.dp).background(Ridge.glassStroke))
-            Spacer(Modifier.width(Ridge.space4))
-            RidgeSleepTime(Icons.Filled.WbSunny, uiString(R.string.l10n_sleep_screen_woke_cfbb59a8), woke)
-            Spacer(Modifier.weight(1f))
+        // Sleep 2.0 board: two equal halves split by a hairline, each a tinted glyph beside its eyebrow and a large time.
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                RidgeSleepTime(Icons.Filled.Bedtime, Ridge.sleepLight, uiString(R.string.l10n_sleep_screen_asleep_b9692bbe), asleep)
+            }
+            Box(Modifier.height(48.dp).width(1.dp).background(Ridge.glassStroke))
+            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                RidgeSleepTime(Icons.Filled.WbSunny, Ridge.charge, uiString(R.string.l10n_sleep_screen_woke_cfbb59a8), woke)
+            }
         }
     }
 }
 
 @Composable
-private fun RidgeSleepTime(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, value: String) {
+private fun RidgeSleepTime(icon: androidx.compose.ui.graphics.vector.ImageVector, tint: Color, label: String, value: String) {
     Row(horizontalArrangement = Arrangement.spacedBy(Ridge.space3), verticalAlignment = Alignment.CenterVertically) {
-        Icon(icon, contentDescription = null, tint = Ridge.brand, modifier = Modifier.size(20.dp))
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(24.dp))
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             com.noop.ui.ridge.RidgeEyebrow(label)
-            Text(value, style = RidgeType.numeralMd.copy(fontSize = 22.sp, lineHeight = 26.sp), color = Ridge.ink, maxLines = 1)
+            Text(
+                value, style = RidgeType.numeralMd.copy(fontSize = 30.sp, lineHeight = 34.sp), color = Ridge.ink, maxLines = 1,
+                softWrap = false,
+            )
         }
     }
 }

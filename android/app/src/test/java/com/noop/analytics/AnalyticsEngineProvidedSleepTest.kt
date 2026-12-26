@@ -110,7 +110,6 @@ class AnalyticsEngineProvidedSleepTest {
             dayGravity = null,
             skinTemp = emptyList(),
             skinTempFamily = DeviceFamily.WHOOP5,
-            skinTempAnchorRaw = null,
             spo2 = emptyList(),
             profile = profile,
             baselines = ProfileBaselines(),

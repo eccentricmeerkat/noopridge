@@ -1,6 +1,7 @@
 package com.noop.ui
 
-import java.util.TimeZone
+import java.time.Instant
+import java.time.ZoneId
 
 /**
  * The visible slice of the night on the Sleep stages chart (BS-x2-2 item 10). Values are seconds from the
@@ -51,10 +52,10 @@ internal object SleepStageWindows {
             ?.let { StageTip(canonicalStage(it.stage), it.startSec, it.endSec, sec) }
 
     /** Whole local-hour marks inside [w] as (fraction across the window, unix seconds); every second hour over five hours so labels never crowd. */
-    fun hourMarks(onsetTs: Long, w: StageWindow): List<Pair<Float, Long>> {
+    fun hourMarks(onsetTs: Long, w: StageWindow, zone: ZoneId = ZoneId.systemDefault()): List<Pair<Float, Long>> {
         val first = onsetTs + w.fromSec.toLong()
         val last = onsetTs + w.toSec.toLong()
-        val offset = TimeZone.getDefault().getOffset(first * 1000L) / 1000L
+        val offset = zone.rules.getOffset(Instant.ofEpochSecond(first)).totalSeconds.toLong()
         val step = if (w.spanSec > 5.0 * 3600.0) 7200L else 3600L
         var t = (Math.floorDiv(first + offset, step) + 1L) * step - offset
         val out = ArrayList<Pair<Float, Long>>()

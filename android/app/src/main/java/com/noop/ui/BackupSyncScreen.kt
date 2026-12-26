@@ -23,8 +23,8 @@ import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
+import com.noop.ui.haptic.AlertDialog
+import com.noop.ui.haptic.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Switch
@@ -42,7 +42,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.noop.data.BackupFailureKind
 import com.noop.data.DataBackup
+import com.noop.data.classifyBackupFailure
+import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.noop.ingest.WhoopCsvImporter
+import com.noop.ingest.OpenStrapImporter
+import com.noop.data.ImportSummary
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
@@ -64,25 +71,63 @@ import kotlinx.coroutines.withContext
  *     the live [DataBackup.importFrom] now also rejects a foreign-but-valid SQLite (Mac/GRDB or other-app DB).
  */
 @Composable
-fun BackupSyncScreen() {
+fun BackupSyncScreen(vm: AppViewModel? = null) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
     var treeUri by remember { mutableStateOf(BackupSyncPrefs.treeUri(context)) }
     var auto by remember { mutableStateOf(BackupSyncPrefs.autoEnabled(context)) }
     var lastMs by remember { mutableStateOf(BackupSyncPrefs.lastBackupMs(context)) }
+    var lastFileName by remember { mutableStateOf(BackupSyncPrefs.lastBackupName(context)) }
+    var lastFileBytes by remember { mutableStateOf(BackupSyncPrefs.lastBackupBytes(context)) }
+    var folderPermLost by remember {
+        mutableStateOf(treeUri != null && !BackupSync.hasFolderPermission(context, treeUri))
+    }
+    var interruptedNotice by remember { mutableStateOf(BackupSyncPrefs.interruptedRestoreNotice(context)) }
     var busy by remember { mutableStateOf(false) }
-    // #1014 family: these failures carry a next step in their LAST clause, which is exactly what a
-    // Toast drops. Held here and shown in a dialog, the same way Settings does.
-    var backupFailure by remember { mutableStateOf<String?>(null) }
+    // #1014 family & RS-12f: classified failure with one clear recovery action.
+    var backupFailure by remember { mutableStateOf<Pair<BackupFailureKind, String>?>(null) }
     // How many dated snapshots to keep; pruning deletes the oldest beyond this (BackupSync.snapshotsToPrune).
     var keep by remember { mutableStateOf(BackupSyncPrefs.keepCount(context)) }
     var keepMenu by remember { mutableStateOf(false) }
     // Time-of-day the daily backup runs (minutes since midnight); default 01:00, user-adjustable.
     var backupMinute by remember { mutableStateOf(BackupSyncPrefs.backupMinute(context)) }
 
-    // Restore-from-folder sheet state: the listed snapshots, and the one pending confirmation.
+    // Restore sheet state: which source is open ("noop", "whoop", "openstrap"), found snapshots, and pending confirm.
+    var activeRestoreSource by remember { mutableStateOf<String?>(null) }
     var snapshots by remember { mutableStateOf<List<BackupSync.SnapshotDoc>>(emptyList()) }
+
+    // The Restore section (Backup.dc.html, 20.12): WHOOP and OpenStrap files add to this phone's history through the
+    // shared import runner; a Noop backup goes through the restore below. Done states read what is already stored.
+    var restoreKey by remember { mutableStateOf<String?>(null) }
+    var whoopDays by remember { mutableStateOf(0) }
+    var openStrapDays by remember { mutableStateOf(0) }
+    val importRunning by DataImportRunner.running.collectAsStateWithLifecycle()
+    suspend fun refreshRestoreCounts() {
+        val repo = vm?.repo ?: return
+        whoopDays = repo.appleDailyCount(WhoopCsvImporter.WHOOP_DEVICE, "0000-01-01", "9999-12-31")
+        openStrapDays = repo.metricSeriesKeyCount(OpenStrapImporter.SOURCE_ID, OpenStrapImporter.DAY_KEY)
+    }
+    LaunchedEffect(vm) { refreshRestoreCounts() }
+    fun runFileImport(key: String, block: suspend () -> ImportSummary) {
+        restoreKey = key
+        val started = DataImportRunner.start(
+            block = block,
+            onError = { ImportSummary.failure("Import", it.message ?: "failed") },
+        ) { summary ->
+            refreshRestoreCounts()
+            Toast.makeText(context, summary.message, Toast.LENGTH_LONG).show()
+        }
+        if (!started) Toast.makeText(context, context.getString(R.string.import_already_running), Toast.LENGTH_LONG).show()
+    }
+    val whoopFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val repo = vm?.repo
+        if (uri != null && repo != null) runFileImport("whoop") { WhoopCsvImporter.importZip(context, uri, repo) }
+    }
+    val openStrapFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val v = vm
+        if (uri != null && v != null) runFileImport("openstrap") { OpenStrapImporter.importExport(context, uri, v.repo).also { v.loadWorkouts() } }
+    }
     var showSnapshotPicker by remember { mutableStateOf(false) }
     var pendingRestore by remember { mutableStateOf<Pair<String, Uri>?>(null) }
 
@@ -95,12 +140,8 @@ fun BackupSyncScreen() {
             busy = false
             when (r) {
                 is DataBackup.ImportResult.NeedsRestart -> Unit // the runner restarts the app itself
-                is DataBackup.ImportResult.Failed -> backupFailure = r.message
-                // #1807: recoverable, but not from here — this screen restores a folder snapshot
-                // directly and has no confirm step to hang the override on. Settings → Backup & restore
-                // → Import does, and shows the same sentence with a way through. Which is the reason
-                // it has to be READABLE here: the dialog is where the reader learns where to go.
-                is DataBackup.ImportResult.TooLarge -> backupFailure = r.message
+                is DataBackup.ImportResult.Failed -> backupFailure = classifyBackupFailure(r.message) to r.message
+                is DataBackup.ImportResult.TooLarge -> backupFailure = BackupFailureKind.UNREADABLE_OR_UNSUPPORTED to r.message
             }
         }
     }
@@ -117,6 +158,7 @@ fun BackupSyncScreen() {
         }
         BackupSyncPrefs.setTreeUri(context, uri)
         treeUri = uri
+        folderPermLost = !BackupSync.hasFolderPermission(context, uri)
         runCatching { BackupSync.reschedule(context) }
     }
 
@@ -131,9 +173,105 @@ fun BackupSyncScreen() {
         pendingRestore = "the selected file" to uri
     }
 
+    fun backupNow() {
+        busy = true
+        scope.launch {
+            try {
+                when (val result = withContext(Dispatchers.IO) { BackupSync.backupNowDetailed(context) }) {
+                    is BackupSync.BackupRunResult.Success -> {
+                        lastMs = BackupSyncPrefs.lastBackupMs(context)
+                        lastFileName = result.fileName
+                        lastFileBytes = result.sizeBytes
+                        folderPermLost = false
+                        val sizeText = formatBackupSize(result.sizeBytes).ifEmpty { result.fileName }
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.rs12f_backup_written, sizeText),
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                    is BackupSync.BackupRunResult.Busy -> {
+                        backupFailure = BackupFailureKind.BUSY to context.getString(R.string.rs12f_backup_busy)
+                    }
+                    is BackupSync.BackupRunResult.Failed -> {
+                        if (result.kind == BackupFailureKind.FOLDER_UNAVAILABLE) {
+                            folderPermLost = treeUri != null && !BackupSync.hasFolderPermission(context, treeUri)
+                        }
+                        backupFailure = result.kind to result.message
+                    }
+                }
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun openRestoreFor(source: String) {
+        if (!ridgeShell) {
+            val tree = treeUri
+            if (tree == null) {
+                pickRestoreFile.launch(RESTORE_MIME_TYPES)
+            } else {
+                scope.launch {
+                    val found = withContext(Dispatchers.IO) {
+                        runCatching { BackupSync.listSnapshotDocs(context, tree) }
+                            .getOrDefault(emptyList())
+                    }
+                    if (found.isEmpty()) {
+                        pickRestoreFile.launch(RESTORE_MIME_TYPES)
+                    } else {
+                        snapshots = found
+                        showSnapshotPicker = true
+                    }
+                }
+            }
+            return
+        }
+        if (source == "noop" || source == "ridge") {
+            val tree = treeUri
+            scope.launch {
+                val found = if (tree != null) {
+                    withContext(Dispatchers.IO) {
+                        runCatching { BackupSync.listSnapshotDocs(context, tree) }
+                            .getOrDefault(emptyList())
+                    }
+                } else {
+                    emptyList()
+                }
+                snapshots = found
+                activeRestoreSource = source
+                showSnapshotPicker = true
+            }
+        } else {
+            snapshots = emptyList()
+            activeRestoreSource = source
+            showSnapshotPicker = true
+        }
+    }
+
+    val restoreRows = if (vm == null) emptyList() else listOf(
+        RestoreSourceRow(
+            "whoop", "WHOOP", androidx.compose.ui.text.AnnotatedString(stringResource(R.string.backup_ridge_whoop_d)), null,
+            stringResource(R.string.backup_ridge_import), stringResource(R.string.backup_ridge_imported), whoopDays > 0,
+        ) { openRestoreFor("whoop") },
+        RestoreSourceRow(
+            "ridge", "Ridge", androidx.compose.ui.text.AnnotatedString(stringResource(R.string.restore_ridge_d)), RIDGE_APP_ICON_ART,
+            stringResource(R.string.backup_ridge_restore_b), stringResource(R.string.backup_ridge_restored), false,
+        ) { openRestoreFor("ridge") },
+        RestoreSourceRow(
+            "noop", "Noop", noopRestoreLine(), R.drawable.ridge_src_noop,
+            stringResource(R.string.backup_ridge_restore_b), stringResource(R.string.backup_ridge_restored), false,
+        ) { openRestoreFor("noop") },
+        RestoreSourceRow(
+            "openstrap", "OpenStrap", androidx.compose.ui.text.AnnotatedString(stringResource(R.string.backup_ridge_openstrap_d)),
+            R.drawable.ridge_src_openstrap,
+            stringResource(R.string.backup_ridge_restore_b), stringResource(R.string.backup_ridge_restored), openStrapDays > 0,
+        ) { openRestoreFor("openstrap") },
+    )
+
     LazyScreenScaffold(
-        title = if (ridgeShell) stringResource(R.string.nav_backup_sync) else uiString(R.string.l10n_backup_sync_screen_backup_sync_81758ffa),
-        subtitle = "Save a full backup to a folder you choose - point it at Google Drive / Dropbox for off-device sync.",
+        title = if (ridgeShell) stringResource(R.string.rs12f_backup_title) else uiString(R.string.l10n_backup_sync_screen_backup_sync_81758ffa),
+        subtitle = if (ridgeShell) stringResource(R.string.rs12f_backup_subtitle) else "Save a full backup to a folder you choose - point it at Google Drive / Dropbox for off-device sync.",
     ) {
         // 1 · Destination folder
         val folderBlock: LazyListScope.() -> Unit = { item {
@@ -322,29 +460,7 @@ fun BackupSyncScreen() {
                         leadingIcon = Icons.Filled.CloudUpload,
                         fullWidth = true,
                         enabled = treeUri != null && !busy,
-                        onClick = {
-                            busy = true
-                            scope.launch {
-                                // Clear in a `finally` so it clears on ANY exit — the twin of the Apple `defer` in
-                                // `BackupSyncView.backupNow`. The flag now clears after the toast rather than before it,
-                                // which is the point: the screen stays disabled until the work is genuinely finished.
-                                try {
-                                    val ok = withContext(Dispatchers.IO) { BackupSync.backupNow(context) }
-                                    lastMs = BackupSyncPrefs.lastBackupMs(context)
-                                    Toast.makeText(
-                                        context,
-                                        if (ok) {
-                                            "Backed up to your folder."
-                                        } else {
-                                            "Backup failed - re-pick the folder and try again."
-                                        },
-                                        Toast.LENGTH_LONG,
-                                    ).show()
-                                } finally {
-                                    busy = false
-                                }
-                            }
-                        },
+                        onClick = { backupNow() },
                     )
                 }
             }
@@ -365,38 +481,82 @@ fun BackupSyncScreen() {
                         leadingIcon = Icons.Filled.Restore,
                         kind = NoopButtonKind.Secondary,
                         enabled = !busy,
-                        onClick = {
-                            val tree = treeUri
-                            if (tree == null) {
-                                // No folder set: fall back to the tightened file picker.
-                                pickRestoreFile.launch(RESTORE_MIME_TYPES)
-                            } else {
-                                scope.launch {
-                                    val found = withContext(Dispatchers.IO) {
-                                        runCatching { BackupSync.listSnapshotDocs(context, tree) }
-                                            .getOrDefault(emptyList())
-                                    }
-                                    if (found.isEmpty()) {
-                                        // Folder has no snapshots we wrote - point at a file instead.
-                                        pickRestoreFile.launch(RESTORE_MIME_TYPES)
-                                    } else {
-                                        snapshots = found
-                                        showSnapshotPicker = true
-                                    }
-                                }
-                            }
-                        },
+                        onClick = { openRestoreFor("noop") },
                     )
                 }
             }
         } }
 
         // B2 Hub4 (Backup.dc.html): under Ridge the last backup and the daily switch lead, then the folder, then Restore.
-        if (ridgeShell) { autoBlock(); folderBlock(); restoreBlock() } else { folderBlock(); autoBlock(); restoreBlock() }
+        if (ridgeShell) {
+            backupRidgeItems(
+                BackupRidgeModel(
+                    lastMs = lastMs,
+                    folder = treeUri?.let { folderLabel(it) },
+                    auto = auto,
+                    stale = auto && treeUri != null && lastMs > 0L && BackupSync.isBackupStale(lastMs, System.currentTimeMillis()),
+                    keep = keep,
+                    backupMinute = backupMinute,
+                    busy = busy || importRunning != null,
+                    onAuto = {
+                        auto = it
+                        BackupSyncPrefs.setAutoEnabled(context, it)
+                        runCatching { BackupSync.reschedule(context) }
+                    },
+                    onPickFolder = { pickFolder.launch(null) },
+                    onKeep = {
+                        keep = it
+                        BackupSyncPrefs.setKeepCount(context, it)
+                    },
+                    onTime = { m ->
+                        backupMinute = m
+                        BackupSyncPrefs.setBackupMinute(context, m)
+                        runCatching { BackupSync.applyTimeChange(context) }
+                    },
+                    onBackupNow = { backupNow() },
+                    restoreRows = restoreRows,
+                    restoreBusyKey = restoreKey?.takeIf { importRunning != null },
+                    lastFileName = lastFileName,
+                    lastFileBytes = lastFileBytes,
+                    folderPermissionLost = folderPermLost,
+                    interruptedRestoreNotice = interruptedNotice,
+                    onDismissInterruptedNotice = {
+                        interruptedNotice = null
+                        BackupSyncPrefs.setInterruptedRestoreNotice(context, null)
+                    },
+                ),
+            )
+        } else { folderBlock(); autoBlock(); restoreBlock() }
     }
 
-    // Must-fix #1: the snapshot picker - the folder's backups, newest-first.
-    if (showSnapshotPicker) {
+    // Must-fix #1 & RS-12f: "Restore from X" sheet with found files + "Choose another file…".
+    if (showSnapshotPicker && ridgeShell) {
+        val src = activeRestoreSource ?: "noop"
+        val sourceTitle = when (src) {
+            "whoop" -> "WHOOP"
+            "openstrap" -> "OpenStrap"
+            "ridge" -> "Ridge"
+            else -> "Noop"
+        }
+        BackupRestoreSheet(
+            sourceTitle = sourceTitle,
+            replacesAllData = src == "noop" || src == "ridge",
+            snapshots = snapshots,
+            onChooseAnotherFile = {
+                showSnapshotPicker = false
+                when (src) {
+                    "whoop" -> whoopFile.launch(arrayOf("*/*"))
+                    "openstrap" -> openStrapFile.launch(arrayOf("*/*"))
+                    else -> pickRestoreFile.launch(RESTORE_MIME_TYPES)
+                }
+            },
+            onRestore = { _, uri ->
+                showSnapshotPicker = false
+                runRestore(uri)
+            },
+            onDismiss = { showSnapshotPicker = false },
+        )
+    } else if (showSnapshotPicker) {
         AlertDialog(
             onDismissRequest = { showSnapshotPicker = false },
             containerColor = Palette.surfaceOverlay,
@@ -476,8 +636,41 @@ fun BackupSyncScreen() {
         )
     }
 
-    backupFailure?.let { failure ->
-        BackupFailureDialog(message = failure, onDismiss = { backupFailure = null })
+    backupFailure?.let { (kind, failure) ->
+        val actionLabel = when (kind) {
+            BackupFailureKind.FOLDER_UNAVAILABLE -> stringResource(R.string.rs12f_action_choose_folder)
+            BackupFailureKind.NO_SPACE -> stringResource(R.string.rs12f_action_free_space)
+            BackupFailureKind.UNREADABLE_OR_UNSUPPORTED -> stringResource(R.string.rs12f_action_choose_file)
+            BackupFailureKind.STOPPED_PART_WAY -> stringResource(R.string.rs12f_action_try_again)
+            BackupFailureKind.BUSY, BackupFailureKind.OTHER -> null
+        }
+        if (actionLabel != null) {
+            AlertDialog(
+                onDismissRequest = { backupFailure = null },
+                containerColor = Palette.surfaceOverlay,
+                text = { Text(failure, style = NoopType.subhead, color = Palette.textSecondary) },
+                confirmButton = {
+                    TextButton(onClick = {
+                        backupFailure = null
+                        when (kind) {
+                            BackupFailureKind.FOLDER_UNAVAILABLE, BackupFailureKind.NO_SPACE -> pickFolder.launch(null)
+                            BackupFailureKind.UNREADABLE_OR_UNSUPPORTED -> pickRestoreFile.launch(RESTORE_MIME_TYPES)
+                            BackupFailureKind.STOPPED_PART_WAY -> openRestoreFor("noop")
+                            BackupFailureKind.BUSY, BackupFailureKind.OTHER -> Unit
+                        }
+                    }) {
+                        Text(actionLabel, color = Palette.accent)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { backupFailure = null }) {
+                        Text(uiString(R.string.l10n_components_close_bbfa773e), color = Palette.textSecondary)
+                    }
+                },
+            )
+        } else {
+            BackupFailureDialog(message = failure, onDismiss = { backupFailure = null })
+        }
     }
 }
 
@@ -489,7 +682,7 @@ fun BackupSyncScreen() {
  */
 /** Retention choices for the "Keep last snapshots" menu. Each snapshot is a dated .noopbak; the daily
  *  job keeps this many and prunes the oldest. Kept modest — a few days of rollback without hoarding. */
-private val KEEP_OPTIONS = listOf(1, 3, 5, 7, 10, 14)
+private val KEEP_OPTIONS = listOf(1, 3, 5, 7, 10, 14, 30)
 
 private val RESTORE_MIME_TYPES = arrayOf(
     "application/octet-stream",
@@ -501,4 +694,28 @@ private val RESTORE_MIME_TYPES = arrayOf(
 private fun folderLabel(treeUri: Uri): String {
     val seg = treeUri.lastPathSegment ?: return "selected folder"
     return seg.substringAfterLast(':').ifBlank { seg }
+}
+
+/** The Noop row's line: the board names the two backup kinds Ridge reads, each in its own colour. */
+@Composable
+private fun noopRestoreLine(): androidx.compose.ui.text.AnnotatedString {
+    val lead = stringResource(R.string.rs12f_backup_noop_lead)
+    val forge = "Forge"
+    val aura = "Aura"
+    val tail = stringResource(R.string.rs12f_backup_noop_supports, forge, aura)
+    return androidx.compose.ui.text.buildAnnotatedString {
+        append(lead)
+        append(' ')
+        val start = length
+        append(tail)
+        listOf(forge to RidgeShade.cFF9F43, aura to Ridge.effort).forEach { (name, colour) ->
+            val at = tail.indexOf(name)
+            if (at >= 0) {
+                addStyle(
+                    androidx.compose.ui.text.SpanStyle(color = colour, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold),
+                    start + at, start + at + name.length,
+                )
+            }
+        }
+    }
 }

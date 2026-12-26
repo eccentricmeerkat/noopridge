@@ -38,7 +38,7 @@ import androidx.compose.material.icons.filled.MonitorHeart
 import androidx.compose.material.icons.filled.Restaurant
 import androidx.compose.material.icons.filled.SettingsInputAntenna
 import androidx.compose.material.icons.filled.Watch
-import androidx.compose.material3.AlertDialog
+import com.noop.ui.haptic.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -50,6 +50,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -141,6 +142,7 @@ fun DataSourcesScreen(vm: AppViewModel, onOpenLimitations: (() -> Unit)? = null)
     // export so each card reflects its own data rather than both showing under Apple Health (issue #34).
     var hcDays by remember { mutableStateOf<Int?>(null) }
     var hcWorkouts by remember { mutableStateOf<Int?>(null) }
+    var hcMindSessions by remember { mutableStateOf<Int?>(null) }
     // Nutrition CSV writes long-format metricSeries rows under its own source ("nutrition-csv"),
     // so its card counts days-with-calories and weigh-ins straight off that table.
     var nutritionDays by remember { mutableStateOf<Int?>(null) }
@@ -150,8 +152,14 @@ fun DataSourcesScreen(vm: AppViewModel, onOpenLimitations: (() -> Unit)? = null)
     // Imported workout files (GPX / TCX / FIT) write workouts under their own source ("activity-file").
     var activityFiles by remember { mutableStateOf<Int?>(null) }
     var xiaomiDays by remember { mutableStateOf<Int?>(null) }
+    var openStrapDays by remember { mutableStateOf<Int?>(null) }
     // Imported Oura / Fitbit / Garmin exports write daily metrics under their own per-brand source.
     var wearableDays by remember { mutableStateOf<Int?>(null) }
+    var wearableByBrand by remember { mutableStateOf<Map<WearableExportImporter.Brand, Int>>(emptyMap()) }
+    // Other wearables (20.12): which row's picker is open or importing, and the lifting apps imported from, since
+    // Hevy and Liftosaur share one source and their counts cannot tell them apart.
+    var wearPending by rememberSaveable { mutableStateOf<String?>(null) }
+    var liftingApps by remember { mutableStateOf(LiftingAppsImported.read(context)) }
 
     // Count-badge refresh, shared by the initial load below and every importer's post-run refresh.
     // PERF: scalar SQL COUNTs (and one LIMIT-1 existence probe), NOT materialized row lists — the old
@@ -172,21 +180,29 @@ fun DataSourcesScreen(vm: AppViewModel, onOpenLimitations: (() -> Unit)? = null)
         appleWorkouts = vm.repo.workoutsCount("apple-health", 0L, nowS)
         hcDays = vm.repo.appleDailyCount("health-connect", "0000-01-01", "9999-12-31")
         hcWorkouts = vm.repo.workoutsCount("health-connect", 0L, nowS)
+        hcMindSessions = vm.repo.mindSessionsAll().count { it.source == com.noop.data.MindSessionRow.SOURCE_HEALTH_CONNECT }
         nutritionDays = vm.repo.metricSeriesKeyCount(NutritionCsvImporter.SOURCE_ID, "calories_in")
         nutritionWeighIns = vm.repo.metricSeriesKeyCount(NutritionCsvImporter.SOURCE_ID, "weight")
         liftingWorkouts = vm.repo.workoutsCount(LiftingImporter.SOURCE_ID, 0L, nowS)
         activityFiles = vm.repo.workoutsCount(ActivityFileImporter.SOURCE_ID, 0L, nowS)
         xiaomiDays = vm.repo.metricSeriesKeyCount(XiaomiBandImporter.DEFAULT_DEVICE_ID, "steps")
-        wearableDays = WearableExportImporter.Brand.values().sumOf {
+        openStrapDays = vm.repo.metricSeriesKeyCount(
+            com.noop.ingest.OpenStrapImporter.SOURCE_ID, com.noop.ingest.OpenStrapImporter.DAY_KEY,
+        )
+        wearableByBrand = WearableExportImporter.Brand.values().associateWith {
             vm.repo.metricSeriesKeyCount(it.sourceId, "rhr") +
                 vm.repo.metricSeriesKeyCount(it.sourceId, "sleep_total_min")
         }
+        wearableDays = wearableByBrand.values.sum()
     }
 
     LaunchedEffect(Unit) { refreshCounts() }
 
     // Busy flag shared by every importer's Export/Import buttons.
-    var busy by remember { mutableStateOf(false) }
+    var localBusy by remember { mutableStateOf(false) }
+    // RS-5g / FBF-05: an import runs on the app's scope, so it is still running when this screen comes back.
+    val importRunning by DataImportRunner.running.collectAsStateWithLifecycle()
+    val busy = localBusy || importRunning != null
     // ah-delete (#616): drives the "Remove Apple Health imported data" confirm dialog.
     var confirmDeleteApple by remember { mutableStateOf(false) }
     // B2 Hub4: the "Disconnect Health Connect" confirm.
@@ -194,11 +210,10 @@ fun DataSourcesScreen(vm: AppViewModel, onOpenLimitations: (() -> Unit)? = null)
 
     // Run an importer off the main thread, refresh the counts, then toast the result.
     fun runImport(block: suspend () -> ImportSummary) {
-        busy = true
-        scope.launch {
-            val summary = withContext(Dispatchers.IO) {
-                runCatching { block() }.getOrElse { ImportSummary.failure("Import", it.message ?: "failed") }
-            }
+        val started = DataImportRunner.start(
+            block = block,
+            onError = { ImportSummary.failure("Import", it.message ?: "failed") },
+        ) { summary ->
             // Mirror the import into the SAME exported strap log the WHOOP path uses (issue #421 parity),
             // so a tester's file import is captured in a shared debug bundle. On success: brand label +
             // per-table COUNTS only (e.g. "dailyMetric=120, sleepSession=88"). On a zero-row/failed import:
@@ -218,9 +233,9 @@ fun DataSourcesScreen(vm: AppViewModel, onOpenLimitations: (() -> Unit)? = null)
             // file name, path, or health value is in any line. Twin of the macOS DataSourcesView handlers.
             emitImportTrace(context, vm, summary)
             refreshCounts()
-            busy = false
             Toast.makeText(context, summary.message, Toast.LENGTH_LONG).show()
         }
+        if (!started) Toast.makeText(context, context.getString(R.string.import_already_running), Toast.LENGTH_LONG).show()
     }
 
     // SAF pickers — the importers auto-detect zip vs csv/xml from the file's content.
@@ -231,6 +246,14 @@ fun DataSourcesScreen(vm: AppViewModel, onOpenLimitations: (() -> Unit)? = null)
     val appleImportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri -> if (uri != null) runImport { AppleHealthImporter.importExport(context, uri, vm.repo) } }
+
+    val openStrapImportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) runImport {
+            com.noop.ingest.OpenStrapImporter.importExport(context, uri, vm.repo).also { vm.loadWorkouts() }
+        }
+    }
 
     val xiaomiImportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
@@ -245,7 +268,11 @@ fun DataSourcesScreen(vm: AppViewModel, onOpenLimitations: (() -> Unit)? = null)
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) runImport {
-            LiftingImporter.importExport(context, uri, vm.repo).also { vm.loadWorkouts() }
+            LiftingImporter.importExport(context, uri, vm.repo).also { summary ->
+                vm.loadWorkouts()
+                val app = wearPending
+                if (summary.totalRows > 0 && app != null) liftingApps = LiftingAppsImported.add(context, app)
+            }
         }
     }
 
@@ -255,11 +282,12 @@ fun DataSourcesScreen(vm: AppViewModel, onOpenLimitations: (() -> Unit)? = null)
     ) { uri -> if (uri != null) runImport { WearableExportImporter.importExport(context, uri, vm.repo) } }
 
     // Workout file (GPX / TCX / FIT): one imported activity → one workout; reload the Workouts list too.
+    // RS-11: several files at once, and zips of them (a folder of GPX / TCX / FIT, or an export archive).
     val activityFileImportLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri != null) runImport {
-            ActivityFileImporter.importExport(context, uri, vm.repo).also { summary ->
+        ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isNotEmpty()) runImport {
+            ActivityFileImporter.importMany(context, uris, vm.repo).also { summary ->
                 vm.loadWorkouts()
                 // #137 (B1): on a SUCCESSFUL import, register `activity-file` as an `activityFile` device
                 // so the per-day owner resolver can pick it as the day owner on a strap-less day (it
@@ -270,24 +298,7 @@ fun DataSourcesScreen(vm: AppViewModel, onOpenLimitations: (() -> Unit)? = null)
                 // CAN provide (per-day presence is still gated by an actual HR read in the resolver).
                 // Idempotent (OnConflict.REPLACE). Twin of the Swift DataSourcesView `model.registerDevice`
                 // call. See ActivityFileImporter (A) for the matching per-sample HR persist.
-                if (summary.totalRows > 0) {
-                    val now = System.currentTimeMillis() / 1000
-                    vm.registerDevice(
-                        PairedDeviceRow(
-                            id = ActivityFileImporter.SOURCE_ID,
-                            brand = "Workout files",
-                            model = "",
-                            nickname = null,
-                            peripheralId = null,
-                            sourceKind = SourceKind.activityFile.name,
-                            capabilities = Metric.hr.name,
-                            status = DeviceStatus.paired.name,
-                            addedAt = now,
-                            lastSeenAt = now,
-                        ),
-                        makeActive = false,
-                    )
-                }
+                if (summary.totalRows > 0) registerActivityFileSource(vm)
             }
         }
     }
@@ -300,7 +311,9 @@ fun DataSourcesScreen(vm: AppViewModel, onOpenLimitations: (() -> Unit)? = null)
             val granted = runCatching {
                 HealthConnectImporter.client(context).permissionController.getGrantedPermissions()
             }.getOrDefault(emptySet())
-            val wanted = HealthConnectImporter.permissionsFor(HealthConnectImporter.selectedCategories(context))
+            HealthConnectImporter.migrateSelectionFromGrants(context, granted)
+            hcReadCategories = HealthConnectImporter.selectedCategories(context)
+            val wanted = HealthConnectImporter.permissionsFor(hcReadCategories)
             hcGrantedCount = granted.count { it in wanted }
         }
     }
@@ -309,14 +322,25 @@ fun DataSourcesScreen(vm: AppViewModel, onOpenLimitations: (() -> Unit)? = null)
     // Health Connect permission request → import once granted.
     val hcPermissionLauncher = rememberLauncherForActivityResult(
         PermissionController.createRequestPermissionResultContract(),
-    ) { granted ->
-        val selectedPermissions = HealthConnectImporter.permissionsFor(hcReadCategories)
-        if (granted.any { it in selectedPermissions }) {
-            runImport { HealthConnectImporter.import(context, vm.repo, ProfileStore.from(context).heightCm) }
-        } else {
-            Toast.makeText(context, "Permission needed: allow NOOP in Health Connect, then tap Import again.", Toast.LENGTH_LONG).show()
+    ) { _ ->
+        // RS-5g / FBF-13: decide on the grants read again after the dialog, not the dialog's result: depending on the
+        // Android version the result lists only what was granted just now, so an earlier partial grant read as nothing.
+        scope.launch {
+            val granted = runCatching {
+                HealthConnectImporter.client(context).permissionController.getGrantedPermissions()
+            }.getOrDefault(emptySet())
+            val selectedPermissions = HealthConnectImporter.permissionsFor(hcReadCategories)
+            if (granted.any { it in selectedPermissions }) {
+                val withoutGrant = HealthConnectImporter.categoriesWithoutGrant(hcReadCategories, granted)
+                if (withoutGrant.isNotEmpty()) {
+                    vm.ble.externalLog("Import health-connect: withoutGrant=" + withoutGrant.joinToString(",") { it.storageKey })
+                }
+                runImport { HealthConnectImporter.import(context, vm.repo, ProfileStore.from(context).heightCm) }
+            } else {
+                Toast.makeText(context, "Permission needed: allow NOOP in Health Connect, then tap Import again.", Toast.LENGTH_LONG).show()
+            }
+            hcRefreshGrants()
         }
-        hcRefreshGrants()
     }
 
     val healthConnectAvailable = remember {
@@ -345,17 +369,18 @@ fun DataSourcesScreen(vm: AppViewModel, onOpenLimitations: (() -> Unit)? = null)
             // back empty forever (#949). Route through the request once when the set has grown.
             // Item 17: ask once for the history permission too, or Health Connect hides everything older than 30
             // days before the first grant and a long-time user sees "nothing" for most of the window.
+            // RS-5g / FBF-13: every tap asks again for whatever selected type is still missing (a decline used to be
+            // final). Android may skip the dialog after repeated declines; the result then imports what is granted.
             val historyPrefs = NoopPrefs.of(context)
-            val historyOk = HealthConnectImporter.HISTORY_PERMISSION in granted ||
-                historyPrefs.getBoolean("hc.historyAsked", false)
-            if (granted.any { it in selectedPermissions } && historyOk &&
-                !HealthConnectImporter.hasUnaskedPermissions(context, hcReadCategories)
-            ) {
+            val toRequest = HealthConnectImporter.permissionsToRequest(
+                hcReadCategories, granted, historyPrefs.getBoolean("hc.historyAsked", false),
+            )
+            if (toRequest.isEmpty()) {
                 runImport { HealthConnectImporter.import(context, vm.repo, ProfileStore.from(context).heightCm) }
             } else {
                 HealthConnectImporter.markPermissionsAsked(context, hcReadCategories)
                 historyPrefs.edit().putBoolean("hc.historyAsked", true).apply()
-                hcPermissionLauncher.launch(selectedPermissions + HealthConnectImporter.HISTORY_PERMISSION)
+                hcPermissionLauncher.launch(toRequest)
             }
         }
     }
@@ -432,6 +457,7 @@ fun DataSourcesScreen(vm: AppViewModel, onOpenLimitations: (() -> Unit)? = null)
     // cards now compose + get accessibility-walked on scroll — this list of 11 source cards is long. The
     // confirm dialogs below the scaffold are untouched.
     val nothing = stringResource(R.string.data_ridge_nothing)
+    val yourDataFooter = LocalYourDataFooter.current
     val importedLabel = stringResource(R.string.data_ridge_imported)
     LazyScreenScaffold(
         title = uiString(R.string.l10n_data_sources_screen_data_sources_5e43d6bb),
@@ -442,7 +468,7 @@ fun DataSourcesScreen(vm: AppViewModel, onOpenLimitations: (() -> Unit)? = null)
         if (ridgeShell) {
             val hasWhoop = (whoopDays ?: 0) > 0 || (whoopWorkouts ?: 0) > 0
             val hasApple = (appleDays ?: 0) > 0 || (appleWorkouts ?: 0) > 0
-            val hasHcRows = (hcDays ?: 0) > 0 || (hcWorkouts ?: 0) > 0
+            val hasHcRows = (hcDays ?: 0) > 0 || (hcWorkouts ?: 0) > 0 || (hcMindSessions ?: 0) > 0
             val hcState = com.noop.ingest.HealthConnectState.of(
                 HealthConnectImporter.sdkStatus(context), hcGrantedCount, hasHcRows, busy,
             )
@@ -600,6 +626,18 @@ fun DataSourcesScreen(vm: AppViewModel, onOpenLimitations: (() -> Unit)? = null)
                 }
             }
             item {
+                val days = openStrapDays ?: 0
+                RidgeSourceCard(
+                    title = stringResource(R.string.data_ridge_openstrap), description = stringResource(R.string.data_ridge_openstrap_d),
+                    state = if (days > 0) importedLabel else nothing, tone = if (days > 0) SourceTone.ON else SourceTone.OFF,
+                    count = if (days > 0) stringResource(R.string.data_ridge_openstrap_count, days) else null,
+                ) {
+                    RidgeSourceButton(stringResource(R.string.data_ridge_openstrap_b), enabled = !busy) {
+                        openStrapImportLauncher.launch(arrayOf("*/*"))
+                    }
+                }
+            }
+            item {
                 RidgeSourceCard(
                     title = stringResource(R.string.data_ridge_nut), description = stringResource(R.string.data_ridge_nut_d),
                     state = if (hasNutrition) importedLabel else nothing, tone = if (hasNutrition) SourceTone.ON else SourceTone.OFF,
@@ -607,50 +645,53 @@ fun DataSourcesScreen(vm: AppViewModel, onOpenLimitations: (() -> Unit)? = null)
                 ) { RidgeSourceButton(stringResource(R.string.data_ridge_nut_b), enabled = !busy) { nutritionImportLauncher.launch(arrayOf("*/*")) } }
             }
             item {
-                var pick by remember { mutableStateOf(false) }
-                RidgeSourceCard(
-                    title = stringResource(R.string.data_ridge_wear), description = stringResource(R.string.data_ridge_wear_d),
-                    state = if (hasWear) importedLabel else nothing, tone = if (hasWear) SourceTone.ON else SourceTone.OFF,
-                    count = if (hasWear) {
-                        "${(wearableDays ?: 0) + (xiaomiDays ?: 0)} days · ${(liftingWorkouts ?: 0) + (activityFiles ?: 0)} workouts"
-                    } else null,
-                ) {
-                    Box {
-                        RidgeSourceButton(stringResource(R.string.data_ridge_wear_b), enabled = !busy) { pick = true }
-                        androidx.compose.material3.DropdownMenu(expanded = pick, onDismissRequest = { pick = false }) {
-                            listOf(
-                                R.string.data_ridge_w_oura to wearableImportLauncher, R.string.data_ridge_w_mi to xiaomiImportLauncher,
-                                R.string.data_ridge_w_lift to liftingImportLauncher, R.string.data_ridge_w_file to activityFileImportLauncher,
-                            ).forEach { (label, launcher) ->
-                                androidx.compose.material3.DropdownMenuItem(
-                                    text = { Text(stringResource(label), color = Ridge.ink) },
-                                    onClick = { pick = false; launcher.launch(arrayOf("*/*")) },
-                                )
-                            }
-                        }
-                    }
+                var open by rememberSaveable { mutableStateOf(false) }
+                fun pick(key: String, launcher: androidx.activity.result.ActivityResultLauncher<Array<String>>) {
+                    wearPending = key
+                    launcher.launch(arrayOf("*/*"))
                 }
-            }
-            item {
-                val devices = if (hrBroadcastSubscribers == 1) stringResource(R.string.data_ridge_devices_1) else stringResource(R.string.data_ridge_devices_n, hrBroadcastSubscribers)
-                RidgeSourceCard(
-                    title = stringResource(R.string.data_ridge_bc), description = stringResource(R.string.data_ridge_bc_d),
-                    state = when {
-                        !hrBroadcast -> stringResource(R.string.data_ridge_off)
-                        hrBroadcastAdvertising -> stringResource(R.string.data_ridge_broadcasting)
-                        else -> stringResource(R.string.data_ridge_starting)
-                    },
-                    tone = if (hrBroadcast && hrBroadcastAdvertising) SourceTone.ON else if (hrBroadcast) SourceTone.BUSY else SourceTone.OFF,
-                ) {
-                    RidgeToggleRow(stringResource(R.string.data_ridge_bc_row), null, hrBroadcast) { on -> if (on) requestAdvertise() else vm.setHrBroadcast(false) }
-                    if (hrBroadcast) {
-                        Text(
-                            stringResource(R.string.data_ridge_bc_warn, devices),
-                            style = androidx.compose.ui.text.TextStyle(fontSize = 12.sp, lineHeight = 17.sp), color = Ridge.stateLow,
-                        )
-                    }
-                    hrBroadcastStatus?.let { note -> Text(note, style = androidx.compose.ui.text.TextStyle(fontSize = 12.sp, lineHeight = 17.sp), color = Ridge.stateLow) }
-                }
+                val brandDone = { b: WearableExportImporter.Brand -> (wearableByBrand[b] ?: 0) > 0 }
+                val rows = listOf(
+                    WearableImportRow(
+                        "oura", stringResource(R.string.data_ridge_w_oura_t), stringResource(R.string.data_ridge_w_oura_d),
+                        com.noop.ui.ridge.RidgeIcons.wearOura, Ridge.dataHrv, brandDone(WearableExportImporter.Brand.OURA),
+                    ) { pick("oura", wearableImportLauncher) },
+                    WearableImportRow(
+                        "fitbit", stringResource(R.string.data_ridge_w_fitbit_t), stringResource(R.string.data_ridge_w_fitbit_d),
+                        com.noop.ui.ridge.RidgeIcons.wearFitbit, Ridge.dataBreath, brandDone(WearableExportImporter.Brand.FITBIT),
+                    ) { pick("fitbit", wearableImportLauncher) },
+                    WearableImportRow(
+                        "garmin", stringResource(R.string.data_ridge_w_garmin_t), stringResource(R.string.data_ridge_w_garmin_d),
+                        com.noop.ui.ridge.RidgeIcons.wearGarmin, Ridge.effort, brandDone(WearableExportImporter.Brand.GARMIN),
+                    ) { pick("garmin", wearableImportLauncher) },
+                    WearableImportRow(
+                        "mi", stringResource(R.string.data_ridge_w_mi_t), stringResource(R.string.data_ridge_w_mi_d),
+                        com.noop.ui.ridge.RidgeIcons.wearMiBand, RidgeShade.cF0A860, (xiaomiDays ?: 0) > 0,
+                    ) { pick("mi", xiaomiImportLauncher) },
+                    // No Amazfit (Zepp) export importer yet: the row is shown, its pill reads "Soon".
+                    WearableImportRow(
+                        "amazfit", stringResource(R.string.data_ridge_w_amazfit_t), stringResource(R.string.data_ridge_w_amazfit_d),
+                        com.noop.ui.ridge.RidgeIcons.wearAmazfit, RidgeShade.cFF8A65, imported = false, available = false,
+                    ),
+                    WearableImportRow(
+                        "hevy", stringResource(R.string.data_ridge_w_hevy_t), stringResource(R.string.data_ridge_w_hevy_d),
+                        com.noop.ui.ridge.RidgeIcons.wearHevy, Ridge.effort, "hevy" in liftingApps,
+                    ) { pick("hevy", liftingImportLauncher) },
+                    WearableImportRow(
+                        "liftosaur", stringResource(R.string.data_ridge_w_liftosaur_t), stringResource(R.string.data_ridge_w_liftosaur_d),
+                        com.noop.ui.ridge.RidgeIcons.wearLiftosaur, Ridge.stateGood, "liftosaur" in liftingApps,
+                    ) { pick("liftosaur", liftingImportLauncher) },
+                    WearableImportRow(
+                        "gps", stringResource(R.string.data_ridge_w_gps_t), stringResource(R.string.data_ridge_w_gps_d),
+                        com.noop.ui.ridge.RidgeIcons.wearGps, RidgeShade.c5FE6C3, (activityFiles ?: 0) > 0,
+                    ) { pick("gps", activityFileImportLauncher) },
+                )
+                RidgeOtherWearablesCard(
+                    rows = rows,
+                    busyKey = wearPending?.takeIf { busy },
+                    open = open,
+                    onToggle = { open = !open },
+                )
             }
             if (onOpenLimitations != null) {
                 item {
@@ -662,6 +703,7 @@ fun DataSourcesScreen(vm: AppViewModel, onOpenLimitations: (() -> Unit)? = null)
                     )
                 }
             }
+            yourDataFooter?.let { footer -> item { footer() } }
             return@LazyScreenScaffold
         }
         // --- WHOOP data (cached history) ---
@@ -999,7 +1041,7 @@ fun DataSourcesScreen(vm: AppViewModel, onOpenLimitations: (() -> Unit)? = null)
             )
             CountLine(
                 primary = activityFiles?.let { "$it workouts" } ?: "—",
-                secondary = "GPX · TCX · FIT (one workout per file)",
+                secondary = "GPX · TCX · FIT, several files at once, or a zip of them",
             )
             BackupButton(
                 label = uiString(R.string.l10n_data_sources_screen_import_workout_file_a3a28e06),
@@ -1208,7 +1250,7 @@ fun DataSourcesScreen(vm: AppViewModel, onOpenLimitations: (() -> Unit)? = null)
             confirmButton = {
                 TextButton(onClick = {
                     confirmDeleteApple = false
-                    busy = true
+                    localBusy = true
                     scope.launch {
                         runCatching {
                             withContext(Dispatchers.IO) { vm.deletePairedDeviceData("apple-health") }
@@ -1216,7 +1258,7 @@ fun DataSourcesScreen(vm: AppViewModel, onOpenLimitations: (() -> Unit)? = null)
                         vm.ble.externalLog("Import apple-health: imported data removed")
                         refreshCounts()
                         vm.loadWorkouts()
-                        busy = false
+                        localBusy = false
                         Toast.makeText(context, "Removed Apple Health imported data.", Toast.LENGTH_LONG).show()
                     }
                 }) {
@@ -1393,4 +1435,42 @@ internal fun emitImportTrace(
         com.noop.analytics.ImportTrace.dayDeltaLineUnverified(dayCategory, daysMapped = days),
         com.noop.testcentre.TestDomain.IMPORT,
     )
+}
+
+/** Lists imported workout files as a paired (never active) device, so a strap-less day can be theirs (#137). */
+internal suspend fun registerActivityFileSource(vm: AppViewModel) {
+    val now = System.currentTimeMillis() / 1000
+    vm.registerDevice(
+        PairedDeviceRow(
+            id = ActivityFileImporter.SOURCE_ID,
+            brand = "Workout files",
+            model = "",
+            nickname = null,
+            peripheralId = null,
+            sourceKind = SourceKind.activityFile.name,
+            capabilities = Metric.hr.name,
+            status = DeviceStatus.paired.name,
+            addedAt = now,
+            lastSeenAt = now,
+        ),
+        makeActive = false,
+    )
+}
+
+/**
+ * The lifting apps an import came from (20.12 Other wearables rows): Hevy and Liftosaur write to one source, so the
+ * row that started a successful import is remembered here to mark that row Imported.
+ */
+internal object LiftingAppsImported {
+    private const val PREFS = "noop_your_data"
+    private const val KEY = "lifting_apps_imported"
+
+    fun read(context: android.content.Context): Set<String> =
+        context.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE).getStringSet(KEY, emptySet()).orEmpty().toSet()
+
+    fun add(context: android.content.Context, app: String): Set<String> {
+        val next = read(context) + app
+        context.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE).edit().putStringSet(KEY, next).apply()
+        return next
+    }
 }

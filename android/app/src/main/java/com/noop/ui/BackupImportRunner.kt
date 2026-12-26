@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.widget.Toast
 import com.noop.R
+import com.noop.data.BackupOperationLock
 import com.noop.data.DataBackup
 import com.noop.data.ImportProgress
 import com.noop.data.ImportProgressSink
@@ -44,8 +45,9 @@ internal object BackupImportRunner {
     }
 
     /**
-     * Start importing [uri]. Ignored while another import runs. A restored database restarts the app (after [beforeRestart]);
-     * anything else, a failure, a cancel, or a file that needs the size override, goes to [onResult] on the main thread.
+     * Start importing [uri]. Refused while another restore or backup runs ([BackupOperationLock]). A restored database
+     * restarts the app (after [beforeRestart]); anything else, a failure, a cancel, or a file that needs the size
+     * override, goes to [onResult] on the main thread.
      */
     fun start(
         context: Context,
@@ -55,9 +57,18 @@ internal object BackupImportRunner {
         onResult: (DataBackup.ImportResult) -> Unit,
     ) {
         if (running) return
+        if (!BackupOperationLock.tryAcquire(BackupOperationLock.Operation.RESTORE)) {
+            onResult(
+                DataBackup.ImportResult.Failed(
+                    "A backup is currently running. Wait for it to finish, then try restoring again.",
+                ),
+            )
+            return
+        }
         val appContext = context.applicationContext
         cancelRequested = false
         _state.value = State(ImportProgress(com.noop.data.ImportStage.READING, 1, 6), System.currentTimeMillis(), false)
+        BackupRestoreService.start(appContext)
         scope.launch {
             val sink = object : ImportProgressSink {
                 override fun report(progress: ImportProgress) {
@@ -70,12 +81,15 @@ internal object BackupImportRunner {
             val result = runCatching { DataBackup.importFrom(appContext, uri, allowOversize, sink) }
                 .getOrElse { DataBackup.ImportResult.Failed("The backup could not be imported. (${it.message})") }
             if (result is DataBackup.ImportResult.NeedsRestart) {
+                BackupRestoreService.stop(appContext)
                 withContext(Dispatchers.Main) {
                     Toast.makeText(appContext, appContext.getString(R.string.backup_restored_restarting), Toast.LENGTH_LONG).show()
                     beforeRestart()
                 }
                 restartAfterRestore(appContext) // never returns; the dialog stays up until the process is gone
             } else {
+                BackupRestoreService.stop(appContext)
+                BackupOperationLock.release(BackupOperationLock.Operation.RESTORE)
                 _state.value = null
                 withContext(Dispatchers.Main) { onResult(result) }
             }

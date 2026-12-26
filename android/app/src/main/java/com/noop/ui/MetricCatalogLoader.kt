@@ -49,6 +49,31 @@ internal suspend fun CatalogEntry.loadSeries(
         )
         dailyHrStats(buckets, src.stat, zone)
     }.getOrDefault(emptyList())
+    is CatSource.Mindful -> runCatching {
+        val byDay = java.util.TreeMap<String, Double>()
+        for (s in com.noop.analytics.MindAnalytics.qualifyingSessions(vm.repo.mindSessionsAll())) {
+            val mins = (s.durationSec / 60.0).let { Math.round(it).toInt().coerceAtLeast(1) }
+            byDay.merge(s.day, if (src.daysOnly) 1.0 else mins.toDouble(), Double::plus)
+        }
+        if (src.daysOnly) byDay.replaceAll { _, _ -> 1.0 }
+        byDay.map { SeriesPoint(it.key, it.value) }
+    }.getOrDefault(emptyList())
+    is CatSource.Food -> runCatching {
+        val byDay = java.util.TreeMap<String, Double>()
+        // Health Connect food wins; days with no logged meals (all zero) are left to the CSV fallback.
+        for (d in vm.repo.foodDaysInRange("0000-01-01", "9999-12-31")) {
+            if (d.mealCount > 0) src.pick(d).takeIf { it.isFinite() }?.let { byDay[d.day] = it }
+        }
+        src.csvKey?.let { key ->
+            for (r in vm.repo.metricSeries(com.noop.ingest.NutritionCsvImporter.SOURCE_ID, key, "0000-00-00", "9999-99-99")) {
+                if (r.value.isFinite()) byDay.putIfAbsent(r.day, r.value)
+            }
+        }
+        if (src.withLoggedCaffeine) {
+            addLoggedCaffeine(byDay, vm.repo.journal(JOURNAL_DEVICE_ID, "0000-00-00", "9999-99-99"))
+        }
+        byDay.map { SeriesPoint(it.key, it.value) }
+    }.getOrDefault(emptyList())
     CatSource.WorkoutKcal -> runCatching {
         val now = java.time.Instant.now().epochSecond
         CalorieMetrics.workoutKcalByDay(vm.repo.workoutsAllSources(vm.deviceId, 0L, now))
@@ -70,14 +95,26 @@ internal suspend fun CatalogEntry.loadSeries(
     }.getOrDefault(emptyList())
 }
 
+/**
+ * Puts each day's caffeine logged in Ridge (the Journal's mg figure) into [byDay], the food apps' figures. The larger of
+ * the two stands rather than their sum, since a drink logged in both places would otherwise count twice.
+ */
+internal fun addLoggedCaffeine(byDay: MutableMap<String, Double>, journal: List<com.noop.data.JournalEntry>) {
+    for (e in journal) {
+        if (e.question != CAFFEINE_JOURNAL_QUESTION) continue
+        val mg = e.numericValue?.takeIf { it.isFinite() && it > 0.0 } ?: continue
+        byDay[e.day] = maxOf(byDay[e.day] ?: 0.0, mg)
+    }
+}
+
 /** The registry's inputs for the running app (cached by the caller). */
 internal suspend fun registryInputsFor(vm: AppViewModel): V10MetricInputs =
     loadV10MetricInputs(vm.getApplication<NoopApplication>())
 
+/** The newest imported body weight (value, day, source) across Health Connect and Apple Health, or null. */
+internal suspend fun latestImportedWeight(vm: AppViewModel): com.noop.data.ImportedWeight? =
+    vm.repo.latestImportedWeight()
+
 /** The newest imported body weight in kg (Health Connect or Apple Health), or null when none was imported. */
-internal suspend fun latestImportedWeightKg(vm: AppViewModel): Double? = runCatching {
-    latestWeightKg(
-        vm.repo.appleDaily("apple-health", "0000-01-01", "9999-12-31"),
-        vm.repo.appleDaily("health-connect", "0000-01-01", "9999-12-31"),
-    )
-}.getOrNull()
+internal suspend fun latestImportedWeightKg(vm: AppViewModel): Double? =
+    latestImportedWeight(vm)?.kg

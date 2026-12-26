@@ -11,20 +11,22 @@ class RidgeReleaseGroupsTest {
     private fun r(v: String) = RidgeRelease(v, listOf("line $v"))
 
     @Test
-    fun theShippedNotesMakeThreeCards() {
+    fun theShippedNotesMakeFourCards() {
         val groups = groupReleases(RidgeReleaseNotes.releases)
-        assertEquals(listOf("12.2", "12.1", "12.0"), groups.map { it.minor })
-        assertEquals(listOf("12.1.2", "12.1.0"), groups[1].releases.map { it.version })
+        assertEquals(listOf("12.3", "12.2", "12.1", "12.0"), groups.map { it.minor })
+        assertEquals(listOf("12.1.2", "12.1.0"), groups[2].releases.map { it.version })
         assertFalse(hasOlderReleases(RidgeReleaseNotes.releases))
     }
 
     @Test
     fun onlyASharedCardShowsPatchHeadings() {
         val groups = groupReleases(RidgeReleaseNotes.releases)
-        assertEquals(listOf("12.2.4", "12.2.3", "12.2.2", "12.2.0"), groups[0].releases.map { it.version })
-        assertTrue(groups[0].showsPatchHeadings)
+        assertEquals(listOf("12.3.2"), groups[0].releases.map { it.version })
+        assertFalse(groups[0].showsPatchHeadings)
+        assertEquals(listOf("12.2.5", "12.2.4", "12.2.3", "12.2.2", "12.2.0"), groups[1].releases.map { it.version })
         assertTrue(groups[1].showsPatchHeadings)
-        assertFalse(groups[2].showsPatchHeadings)
+        assertTrue(groups[2].showsPatchHeadings)
+        assertFalse(groups[3].showsPatchHeadings)
     }
 
     @Test

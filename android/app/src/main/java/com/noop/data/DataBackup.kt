@@ -542,25 +542,25 @@ object DataBackup {
         val walFile = File(dbFile.path + "-wal")
         val shmFile = File(dbFile.path + "-shm")
         val rollbackFile = File(dbFile.path + ".import-bak")
+        val markerFile = File(dbFile.path + ".restore-in-progress")
 
         // 4. Close the live Room singleton so the file handles are released.
         WhoopDatabase.close()
 
-        // 5. Snapshot the current db so a failed copy can be rolled back.
-        try {
-            rollbackFile.delete()
-            val liveBytes = if (dbFile.exists()) dbFile.length() else 0L
-            report(ImportStage.SAFETY_COPY, 4, 0, liveBytes, cancellable = false)
-            if (dbFile.exists()) {
-                copyWithProgress(dbFile, rollbackFile) { done -> report(ImportStage.SAFETY_COPY, 4, done, liveBytes, cancellable = false) }
-            }
-        } catch (e: IOException) {
+        // 5. Snapshot the current db to a side file FIRST; if it cannot be written, abort before touching live data.
+        val liveBytes = if (dbFile.exists()) dbFile.length() else 0L
+        report(ImportStage.SAFETY_COPY, 4, 0, liveBytes, cancellable = false)
+        val sidecarOk = writeSidecarOrAbort(dbFile, rollbackFile) { src, dst ->
+            copyWithProgress(src, dst) { done -> report(ImportStage.SAFETY_COPY, 4, done, liveBytes, cancellable = false) }
+        }
+        if (!sidecarOk) {
             tempSqlite.delete()
             tempSettings.delete()
-            return ImportResult.Failed("Could not back up the current data: ${e.message}")
+            return ImportResult.Failed("Could not back up the current data to a side file, so restore did not start.")
         }
 
         // 6. Overwrite the db file with the extracted backup, then drop the stale sidecars.
+        runCatching { markerFile.writeText(System.currentTimeMillis().toString()) }
         try {
             dbFile.parentFile?.mkdirs()
             val stagedBytes = tempSqlite.length()
@@ -570,7 +570,7 @@ object DataBackup {
             shmFile.delete()
         } catch (e: IOException) {
             runCatching { if (rollbackFile.exists()) rollbackFile.copyTo(dbFile, overwrite = true) }
-            rollbackFile.delete()
+            runCatching { markerFile.delete() }
             tempSqlite.delete()
             tempSettings.delete()
             return ImportResult.Failed("Import failed, your data is unchanged: ${e.message}")
@@ -588,10 +588,10 @@ object DataBackup {
             tempSettings.delete()
             walFile.delete()
             shmFile.delete()
+            runCatching { markerFile.delete() }
             val message: String
             if (rollbackFile.exists()) {
                 if (runCatching { rollbackFile.copyTo(dbFile, overwrite = true) }.isSuccess) {
-                    rollbackFile.delete()
                     message = "The backup failed its integrity check after the copy. Your previous " +
                         "data was rolled back automatically and is unchanged. " +
                         "(SQLite: ${readableComplaint(complaint)})"
@@ -624,14 +624,11 @@ object DataBackup {
             tempSettings.delete()
         }
 
-        rollbackFile.delete()
+        // Keep rollbackFile on disk as the single pre-restore side file ("just in case"), and clear the
+        // in-progress marker now that verification succeeded.
+        runCatching { markerFile.delete() }
         tempSqlite.delete()
-        // #57 debug: record when a restore swapped the DB, so the export can correlate a restore with a
-        // subsequent write stall (a restore that wasn't followed by a restart is exactly the #57 failure).
-        runCatching {
-            com.noop.ui.NoopPrefs.of(appContext).edit()
-                .putLong("backup.lastRestoreAt", System.currentTimeMillis() / 1000L).apply()
-        }
+        markPostRestoreRebuild(appContext)
         return ImportResult.NeedsRestart
     }
 
@@ -895,10 +892,16 @@ object DataBackup {
         onFinishing: () -> Unit = {},
     ): ImportResult {
         val dbFile = appContext.getDatabasePath(WhoopDatabase.DB_NAME)
+        val rollbackFile = File(dbFile.path + ".import-bak")
+        val markerFile = File(dbFile.path + ".restore-in-progress")
         return try {
             onStart()
             WhoopDatabase.get(appContext).openHelper.writableDatabase // create and migrate to the current schema
             WhoopDatabase.close()
+            if (!writeSidecarOrAbort(dbFile, rollbackFile)) {
+                return ImportResult.Failed("Could not back up the current data to a side file, so restore did not start.")
+            }
+            runCatching { markerFile.writeText(System.currentTimeMillis().toString()) }
             val report = GrdbBackupMerge.merge(dbFile, tempSqlite, onTable)
             onFinishing()
             android.util.Log.i(
@@ -910,16 +913,44 @@ object DataBackup {
             if (tempSettings.exists()) {
                 runCatching { BackupSettingsBridge.apply(appContext, tempSettings.readText(Charsets.UTF_8)) }
             }
-            runCatching {
-                com.noop.ui.NoopPrefs.of(appContext).edit()
-                    .putLong("backup.lastRestoreAt", System.currentTimeMillis() / 1000L).apply()
-            }
+            runCatching { markerFile.delete() }
+            markPostRestoreRebuild(appContext)
             ImportResult.NeedsRestart
         } catch (e: Exception) {
+            runCatching { markerFile.delete() }
             ImportResult.Failed("The backup could not be merged, so nothing was changed. (${e.message})")
         } finally {
             tempSqlite.delete()
             tempSettings.delete()
+        }
+    }
+
+    /**
+     * Record a completed restore and invalidate derived caches so the restarted process rescores,
+     * rebuilds baselines, and reschedules background workers (RS-12f).
+     */
+    private fun markPostRestoreRebuild(appContext: Context) {
+        runCatching {
+            com.noop.ui.NoopPrefs.of(appContext).edit()
+                .putLong("backup.lastRestoreAt", System.currentTimeMillis() / 1000L)
+                .putBoolean("backup.postRestorePending", true)
+                .putString(com.noop.ui.NoopPrefs.KEY_ANALYZE_WATERMARK, "")
+                .remove("noop.stepsMotionCache")
+                .apply()
+        }
+    }
+
+    /**
+     * Check on startup whether a previous restore was killed mid-copy and roll back from the side
+     * file if the live database was left damaged (RS-12f).
+     */
+    fun recoverInterruptedRestoreIfNeeded(context: Context): InterruptedRestoreOutcome {
+        val appContext = context.applicationContext
+        val dbFile = appContext.getDatabasePath(WhoopDatabase.DB_NAME)
+        val markerFile = File(dbFile.path + ".restore-in-progress")
+        val sidecarFile = File(dbFile.path + ".import-bak")
+        return recoverInterruptedRestore(dbFile, markerFile, sidecarFile) { file ->
+            sqliteQuickCheckFailure(file) == null
         }
     }
 

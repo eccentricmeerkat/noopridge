@@ -1,5 +1,10 @@
 package com.noop.ui
 
+import com.noop.ui.ridge.RidgeIcons
+import androidx.compose.ui.text.font.FontWeight
+import com.noop.ui.ridge.RidgeEyebrow
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -54,6 +59,7 @@ import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -107,15 +113,15 @@ private fun HrWindowPills(selection: HrWindow, onSelect: (HrWindow) -> Unit) {
 
 /** B2-1b (Main.dc.html "Heart Rate"): the card's own title, Playfair, over its subline. */
 @Composable
-private fun HrCardTitle(subtitle: String?) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+private fun HrCardTitle(subtitle: String?, modifier: Modifier = Modifier) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
             uiString(R.string.today_section_heart_rate),
             style = RidgeType.titleLg.copy(fontSize = 26.sp, lineHeight = 30.sp),
             color = Ridge.ink,
             modifier = Modifier.semantics { heading() },
         )
-        if (subtitle != null) Text(subtitle, style = RidgeType.bodySm, color = Ridge.inkMuted)
+        if (subtitle != null) Text(subtitle, style = RidgeType.bodySm.copy(fontSize = 12.sp, fontWeight = FontWeight.Light), color = Ridge.inkMuted)
     }
 }
 
@@ -185,13 +191,16 @@ internal fun HeartRateTrendCard(
     // "Today" here is the LOGICAL day (rolls at 04:00 local), so in the small hours after midnight the
     // trend keeps the evening's curve, window start at the logical day's own midnight, "since midnight"
     // subtitle, "Today" label, rather than blanking to an empty new-calendar-day axis (#144).
-    var buckets by remember { mutableStateOf<List<HrBucket>>(emptyList()) }
+    val drawn = viewModel.todayTiles.heartRate?.takeIf { it.day == selectedDay }
+    var buckets by remember { mutableStateOf(drawn?.buckets.orEmpty()) }
+    // False until this day has been read once, so a card still loading does not say there is no heart rate.
+    var loaded by remember { mutableStateOf(drawn != null) }
     // The night's sleep session overlapping the HR window + the day's workouts, the Overview-HR
     // marker layers (sleep band, Charge at wake, sport glyphs at HR peaks). Loaded off the main
     // thread alongside the buckets; each marker self-hides when its data is absent. (PR #285)
-    var sleepToday by remember { mutableStateOf<SleepSession?>(null) }
-    var napsToday by remember { mutableStateOf<List<SleepSession>>(emptyList()) }
-    var workoutsToday by remember { mutableStateOf<List<WorkoutRow>>(emptyList()) }
+    var sleepToday by remember { mutableStateOf(drawn?.sleep) }
+    var napsToday by remember { mutableStateOf(drawn?.naps.orEmpty()) }
+    var workoutsToday by remember { mutableStateOf(drawn?.workouts.orEmpty()) }
     // #985: the selected HR window. rememberSaveable ordinal so the choice survives rotation / process
     // death and feels sticky like a preference; 0 = TODAY, the unchanged full-day default. Forced to
     // TODAY on a past day (no "now" to anchor a rolling window — the pills don't render there either).
@@ -217,10 +226,11 @@ internal fun HeartRateTrendCard(
     val live by viewModel.live.collectAsStateWithLifecycle()
     // Re-load when the day list changes (an import updates it), when the day selector moves, and, via the
     // sync tokens, when a strap offload banks fresh HR samples for the current window. Also on first compose.
+    val context = LocalContext.current
     LaunchedEffect(days, selectedDay, today, live.lastSyncAt, live.syncChunksThisSession, dayCycleMode) {
         // R3c-3: the day window, its main sleep and its workouts come from [loadDayActivity], the same loader
         // the Today Activities section uses, so the chart's lanes and the list can never disagree.
-        val day = loadDayActivity(viewModel, selectedDay, today, dayCycleMode)
+        val day = loadDayActivity(viewModel, selectedDay, today, dayCycleMode, com.noop.data.ZoneHistoryStore.clock(context))
         // #908: the Today HR curve reads the active strap ∪ canonical "my-whoop" union, NOT a hardcoded
         // "my-whoop". A strap re-added via the device manager banks live HR under its own fresh id, so a
         // pinned read showed the "no heart rate banked yet today" empty state. Single-WHOOP ⇒ one id ⇒ same.
@@ -230,6 +240,8 @@ internal fun HeartRateTrendCard(
         sleepToday = day.sleep
         napsToday = day.naps
         workoutsToday = day.workouts
+        loaded = true
+        viewModel.todayTiles.heartRate = HrCardData(selectedDay, buckets, day.sleep, day.naps, day.workouts)
     }
     val selectedLabel = when (selectedDay) {
         today -> uiString(R.string.today_day_today)
@@ -260,7 +272,7 @@ internal fun HeartRateTrendCard(
                 if (selectedDay == today) {
                     HrWindowPills(hrWindow) { hrWindowOrdinal = it.ordinal }
                 }
-                Text(
+                if (loaded) Text(
                     when {
                         selectedDay != today ->
                             uiString(R.string.today_hr_empty_selected_day)
@@ -321,8 +333,9 @@ internal fun HeartRateTrendCard(
     NoopCard {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             // Header, mirrors the macOS ChartCard (title + subtitle, trailing read-out).
-            Row(verticalAlignment = Alignment.Top) {
-                Column(modifier = Modifier.weight(1f)) {
+            // The latest reading sits on the title's baseline, as the board draws it.
+            Row {
+                Column(modifier = Modifier.weight(1f).alignByBaseline()) {
                     // #985: the buckets stay the same 5-minute means whatever the window (view-only
                     // narrowing, no re-read), so the resolution half of the label never changes — only
                     // the span half tells the truth about what's on screen.
@@ -333,7 +346,7 @@ internal fun HeartRateTrendCard(
                     }
                     HrCardTitle(subtitle)
                 }
-                Text(uiString(R.string.l10n_today_screen_latest_bpm_e7bec767, latest), style = NoopType.chartValueLarge, color = Palette.metricRose)
+                BpmValue("$latest", 32.sp, Palette.metricRose, Modifier.alignByBaseline())
             }
             // #985: the window selector, current day only — Today (since midnight, the default) or a
             // rolling last-N-hours cut of the same loaded buckets. A past day has no "now" → no selector.
@@ -348,7 +361,8 @@ internal fun HeartRateTrendCard(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 // The y-rail drops by the activity lane (26 dp plus the 4 dp gap) so its labels stay level with the plot.
-                val laneShown = workoutsToday.any { it.endTs >= visTimestamps.first() && it.startTs <= visTimestamps.last() }
+                val laneShown = workoutsToday.any { it.endTs >= visTimestamps.first() && it.startTs <= visTimestamps.last() } ||
+                    napsToday.any { it.endTs >= visTimestamps.first() && it.effectiveStartTs <= visTimestamps.last() }
                 Column(
                     modifier = Modifier.padding(top = if (laneShown) 30.dp else 0.dp).height(Metrics.chartHeight),
                     verticalArrangement = Arrangement.SpaceBetween,
@@ -370,7 +384,7 @@ internal fun HeartRateTrendCard(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    HrActivityLane(workoutsToday, visTimestamps)
+                    HrActivityLane(workoutsToday, napsToday, visTimestamps)
                     OverviewHRChart(
                         buckets = visBuckets,
                         bpm = visBpm,
@@ -421,44 +435,42 @@ internal fun HeartRateTrendCard(
                     .height(Metrics.divider)
                     .background(Palette.hairline),
             )
-            Row(modifier = Modifier.fillMaxWidth()) {
+            // The extra 6 dp makes the gap under the hairline match the card's padding below the figures.
+            Row(modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
                 listOf(
                     uiString(R.string.today_hr_min) to min,
                     uiString(R.string.today_hr_avg) to avg,
                     uiString(R.string.today_hr_max) to max,
                 ).forEach { (label, value) ->
-                    Column(modifier = Modifier.weight(1f)) {
-                        Overline(label, color = Palette.textTertiary)
-                        Text(uiString(R.string.l10n_today_screen_value_bpm_8f3a90c3, value), style = NoopType.bodyNumber, color = Palette.textPrimary)
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        RidgeEyebrow(label)
+                        BpmValue("$value", 24.sp, Ridge.ink)
                     }
                 }
             }
-            // #829 - the pinch/drag affordance + Reset, mirroring the iOS hrZoomHint row: teaches the
-            // gesture, and once zoomed shows a Reset link that mirrors the chart's own double-tap reset.
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+            // #829 - Reset, once zoomed; it mirrors the chart's own double-tap reset.
+            if (hrZoom != null) {
                 Text(
-                    if (hrZoom == null) uiString(R.string.timeline_pinch_to_zoom)
-                    else uiString(R.string.today_hr_zoomed_hint),
+                    uiString(R.string.l10n_today_screen_reset_44c57abd),
                     style = NoopType.footnote,
-                    color = Palette.textTertiary,
-                    modifier = Modifier.weight(1f),
+                    color = Palette.accent,
+                    modifier = Modifier
+                        .align(Alignment.End)
+                        .clip(RoundedCornerShape(50))
+                        .clickable(onClickLabel = uiString(R.string.today_action_reset_hr_zoom)) { hrZoom = null }
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
                 )
-                if (hrZoom != null) {
-                    Text(
-                        uiString(R.string.l10n_today_screen_reset_44c57abd),
-                        style = NoopType.footnote,
-                        color = Palette.accent,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .clickable(onClickLabel = uiString(R.string.today_action_reset_hr_zoom)) { hrZoom = null }
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                    )
-                }
             }
         }
+    }
+}
+
+/** A heart-rate figure in the serif, its unit small beside it on the same baseline. */
+@Composable
+private fun BpmValue(value: String, size: TextUnit, color: Color, modifier: Modifier = Modifier) {
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        Text(value, style = RidgeType.numeralMd.copy(fontSize = size), color = color, modifier = Modifier.alignByBaseline())
+        Text(stringResource(R.string.today_unit_bpm), style = RidgeType.bodySm, color = Ridge.inkMuted, modifier = Modifier.alignByBaseline())
     }
 }
 
@@ -881,36 +893,41 @@ private fun hrHoursMinutes(seconds: Int): String {
  * the line. [timestamps] are the plotted buckets, the same ones the chart's x axis uses, so the icons line up with the curve.
  */
 @Composable
-private fun HrActivityLane(workouts: List<WorkoutRow>, timestamps: List<Long>) {
-    if (workouts.isEmpty() || timestamps.size < 2) return
+private fun HrActivityLane(workouts: List<WorkoutRow>, naps: List<SleepSession>, timestamps: List<Long>) {
+    if (workouts.isEmpty() && naps.isEmpty() || timestamps.size < 2) return
     val first = timestamps.first()
     val last = timestamps.last()
-    val spans = workouts.mapNotNull { w ->
-        if (w.endTs < first || w.startTs > last) return@mapNotNull null
-        val x0 = timestampFraction(timestamps, maxOf(w.startTs, first)) ?: return@mapNotNull null
-        val x1 = timestampFraction(timestamps, minOf(w.endTs, last)) ?: return@mapNotNull null
-        Triple(w, x0, x1)
+    // A nap wears the moon and colour its Activities row does.
+    val marks = workouts.map { HrLaneMark(it.startTs, it.endTs, sportIcon(it.sport), Ridge.effort) } +
+        naps.map { HrLaneMark(it.effectiveStartTs, it.endTs, RidgeIcons.moon, Ridge.dataHrv) }
+    val spans = marks.mapNotNull { m ->
+        if (m.end < first || m.start > last) return@mapNotNull null
+        val x0 = timestampFraction(timestamps, maxOf(m.start, first)) ?: return@mapNotNull null
+        val x1 = timestampFraction(timestamps, minOf(m.end, last)) ?: return@mapNotNull null
+        Triple(m, x0, x1)
     }
     if (spans.isEmpty()) return
     androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth().height(26.dp)) {
         val widthDp = maxWidth
-        spans.forEach { (w, x0, x1) ->
+        spans.forEach { (m, x0, x1) ->
             val centre = widthDp * ((x0 + x1) / 2f)
-            val tint = Ridge.effort
             Box(
                 modifier = Modifier
                     .offset(x = (centre - 12.dp).coerceIn(0.dp, (widthDp - 24.dp).coerceAtLeast(0.dp)))
                     .size(24.dp)
                     .clip(RoundedCornerShape(7.dp))
-                    .background(tint.copy(alpha = 0.16f))
-                    .border(1.dp, tint.copy(alpha = 0.4f), RoundedCornerShape(7.dp)),
+                    .background(m.tint.copy(alpha = 0.16f))
+                    .border(1.dp, m.tint.copy(alpha = 0.4f), RoundedCornerShape(7.dp)),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(sportIcon(w.sport), contentDescription = null, tint = tint, modifier = Modifier.size(15.dp))
+                Icon(m.icon, contentDescription = null, tint = m.tint, modifier = Modifier.size(15.dp))
             }
         }
     }
 }
+
+/** One icon in the lane above the heart-rate chart: the span it marks, and how it is drawn. */
+private class HrLaneMark(val start: Long, val end: Long, val icon: ImageVector, val tint: androidx.compose.ui.graphics.Color)
 
 /**
  * #316 / @63, map a step-sample activity class (0=still, 1=walk, 2=run) to the still/walk/run icon + an
@@ -935,6 +952,8 @@ internal data class DayActivity(
     val workouts: List<WorkoutRow>,
     /** SQ5 (4): the day's naps, the blocks outside its main night ([dayNaps]), oldest first. */
     val naps: List<SleepSession> = emptyList(),
+    /** Breathing and other mind sessions that start inside the day window, oldest first. */
+    val mind: List<com.noop.data.MindSessionRow> = emptyList(),
 )
 
 /**
@@ -947,12 +966,12 @@ internal fun daySleepBlocks(
     computed: List<SleepSession>,
     start: Long,
     end: Long,
+    sourceClock: com.noop.analytics.LocalClock? = null,
+    deviceZone: ZoneId = ZoneId.systemDefault(),
 ): List<SleepSession> {
-    fun localEndDay(ts: Long): String {
-        val offsetSec = (java.util.TimeZone.getDefault().getOffset(ts * 1000) / 1000).toLong()
-        return com.noop.analytics.AnalyticsEngine.dayString(ts, offsetSec)
+    return com.noop.data.WhoopRepository.mergeSleepRichness(imported, computed) {
+        localDayString(it.endTs, resolveSleepZone(it, sourceClock, deviceZone))
     }
-    return com.noop.data.WhoopRepository.mergeSleepRichness(imported, computed) { localEndDay(it.endTs) }
         .filter { it.startTs <= end && it.endTs >= start }
         .sortedBy { it.effectiveStartTs }
 }
@@ -987,6 +1006,7 @@ internal suspend fun loadDayActivity(
     selectedDay: LocalDate,
     today: LocalDate,
     dayCycleMode: DayCycleMode,
+    sourceClock: com.noop.analytics.LocalClock? = null,
 ): DayActivity {
     val zone = ZoneId.systemDefault()
     val calendarStart = selectedDay.atStartOfDay(zone).toEpochSecond()
@@ -1018,11 +1038,15 @@ internal suspend fun loadDayActivity(
         val from = start - 18 * 3600L
         val imported = viewModel.repo.sleepSessionsUnion(viewModel.activeStrapId, from, end)
         val computed = viewModel.repo.computedSleepSessionsUnion(viewModel.activeStrapId, from, end)
-        val overlapping = daySleepBlocks(imported = imported, computed = computed, start = start, end = end)
+        val overlapping = daySleepBlocks(imported = imported, computed = computed, start = start, end = end, sourceClock = sourceClock, deviceZone = zone)
         val habitualMidsleepSec = viewModel.repo.habitualMidsleepSec(viewModel.activeStrapId)
-        val night = mainSleepSpan(overlapping, habitualMidsleepSec)?.let { (spanStart, spanEnd) ->
-            SleepSession(deviceId = "my-whoop", startTs = spanStart, endTs = spanEnd)
-        }
+        val nightGroup = mainSleepGroup(overlapping, habitualMidsleepSec, sourceClock, zone)
+        val night = if (nightGroup.isNotEmpty()) {
+            val spanStart = nightGroup.first().effectiveStartTs
+            val spanEnd = nightGroup.last().endTs
+            val nightZoneId = nightGroup.last().let { resolveSleepZone(it, sourceClock, zone).id }
+            SleepSession(deviceId = "my-whoop", startTs = spanStart, endTs = spanEnd, zoneId = nightZoneId)
+        } else null
         night to dayNaps(napSourceBlocks(overlapping, imported + computed, start, end), habitualMidsleepSec, start, end)
     }.getOrNull()
     // Workouts overlapping the window: the HR chart draws each as a span with a lane glyph (C-05).
@@ -1034,5 +1058,10 @@ internal suspend fun loadDayActivity(
         viewModel.repo.workoutsAllSources(viewModel.deviceId, start - 6 * 3600L, end)
             .filter { it.startTs <= end && it.endTs >= start }
     }.getOrDefault(emptyList())
-    return DayActivity(start, end, sleep?.first, workouts, naps = sleep?.second.orEmpty())
+    val mind = runCatching {
+        viewModel.repo.mindSessionsInRange(selectedDay.minusDays(1).toString(), selectedDay.plusDays(1).toString())
+            .filter { it.startedAt in start..end }
+            .sortedBy { it.startedAt }
+    }.getOrDefault(emptyList())
+    return DayActivity(start, end, sleep?.first, workouts, naps = sleep?.second.orEmpty(), mind = mind)
 }

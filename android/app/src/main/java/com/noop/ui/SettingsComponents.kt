@@ -30,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
@@ -66,6 +67,15 @@ internal fun SettingsDisclosureGroup(
     )
     val headerInteraction = remember { MutableInteractionSource() }
     if (ridgeShell) {
+        if (LocalSettingsInGroupCard.current) {
+            SettingsGroupAccordionRow(
+                icon = Icons.Filled.Tune,
+                iconTint = Ridge.inkMuted,
+                title = title,
+                summary = stringResource(R.string.set_ridge_s_advanced),
+            ) { content() }
+            return
+        }
         // B2 Hub5a: Advanced is one of the board's accordion cards (the content below is unchanged).
         com.noop.ui.ridge.RidgeAccordionCard(
             eyebrow = stringResource(R.string.set_ridge_e_advanced), title = title,
@@ -165,9 +175,23 @@ internal fun SettingsCard(
     initiallyExpanded: Boolean = false,
     ridgeEyebrow: String? = null,
     summary: String? = null,
+    iconTint: Color = Ridge.brand,
     content: @Composable () -> Unit,
 ) {
     if (ridgeShell) {
+        if (LocalSettingsInGroupCard.current) {
+            SettingsGroupAccordionRow(
+                icon = icon,
+                iconTint = iconTint,
+                title = title,
+                summary = summary.orEmpty(),
+                initiallyExpanded = initiallyExpanded,
+            ) {
+                if (blurb.isNotEmpty()) Text(blurb, style = RidgeType.bodySm, color = Ridge.inkMuted)
+                content()
+            }
+            return
+        }
         // SQ9 S2: under the Ridge shell each settings card is a Ridge accordion (closed until tapped); the blurb and the
         // controls are its body. Everything v10 offered is still here, one tap down.
         com.noop.ui.ridge.RidgeAccordionCard(
@@ -213,6 +237,33 @@ internal fun SettingsToggleRow(
     onCheckedChange: (Boolean) -> Unit,
     enabled: Boolean = true,
 ) {
+    if (ridgeShell) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    title,
+                    style = androidx.compose.ui.text.TextStyle(fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
+                    color = Ridge.ink,
+                )
+                Text(
+                    detail,
+                    style = androidx.compose.ui.text.TextStyle(fontSize = 12.sp, lineHeight = 16.sp),
+                    color = Ridge.inkSubtle,
+                )
+            }
+            com.noop.ui.ridge.RidgeToggle(
+                checked = checked,
+                onCheckedChange = onCheckedChange,
+                enabled = enabled,
+                contentDescription = title,
+            )
+        }
+        return
+    }
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -251,7 +302,26 @@ internal fun SettingsToggleRow(
  * fine.
  */
 @Composable
-internal fun SettingsFormRow(label: String, control: @Composable () -> Unit) {
+internal fun SettingsFormRow(
+    label: String,
+    /** Settings board (`isSeg`): the label above a full-width segmented control. */
+    stacked: Boolean = false,
+    control: @Composable () -> Unit,
+) {
+    if (stacked) {
+        Column(
+            Modifier.fillMaxWidth().padding(vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                label,
+                style = RidgeType.body.copy(fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
+                color = Ridge.ink,
+            )
+            control()
+        }
+        return
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()

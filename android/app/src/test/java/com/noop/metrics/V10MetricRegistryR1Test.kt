@@ -67,8 +67,8 @@ class V10MetricRegistryR1Test {
         val row = days.first { it.day == key(44) }
         assertEquals(hoursVsNeededPct(row.totalSleepMin, sleepTabNeedMin(days))!!, v(MetricId.HOURS_VS_NEEDED, 44)!!, 0.0)
         val debt = SleepDebt.debtSeries(
-            series = days.map { it.day to SleepDebt.creditedSleepMin(it.totalSleepMin, naps[it.day] ?: 0.0) },
-            needHours = sleepDebtNeedMin(days) / 60.0,
+            series = days.map { it.day to it.totalSleepMin },
+            napMinByDay = naps,
             importedDebtMin = importedDebt,
         ).toMap()
         for (i in listOf(40, 44, 46, 49)) assertEquals(debt[key(i)]!!, v(MetricId.SLEEP_DEBT, i)!!, 0.0)

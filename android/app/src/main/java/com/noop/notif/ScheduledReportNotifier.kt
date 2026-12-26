@@ -161,6 +161,7 @@ object ScheduledReportNotifier {
             if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
             ensureChannel(context)
             post(context, MORNING_NOTIF_ID, copy.first, copy.second)
+            StrapBuzz.fire(context, StrapBuzz.Alert.CHARGE)
             // Mark fired only after a successful post, so a notifications-disabled night still notifies
             // once they're re-enabled while the same night's row is showing.
             NoopPrefs.setReportMorningDay(context, reportDay)
@@ -189,6 +190,7 @@ object ScheduledReportNotifier {
             if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
             ensureChannel(context)
             post(context, WORKOUT_NOTIF_ID, title, body)
+            StrapBuzz.fire(context, StrapBuzz.Alert.WORKOUT)
             newestWorkoutTs?.let { NoopPrefs.setReportLastWorkoutTs(context, it) }
         }
     }

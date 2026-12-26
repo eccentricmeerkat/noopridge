@@ -630,6 +630,32 @@ object TrendsReportRenderer {
 object TrendsReportShare {
 
     /**
+     * RS-12g: render the Trends PDF for [range] (Celsius-only under Ridge) and return its raw PDF bytes
+     * so Take data out can save it directly into `Documents/NOOP` before offering Share.
+     */
+    fun renderPdfBytes(
+        context: Context,
+        days: List<DailyMetric>,
+        range: ReportRange,
+        stressByDay: Map<String, Double> = emptyMap(),
+    ): ByteArray? = runCatching {
+        val today = LocalDate.now().toString()
+        val scale = UnitPrefs.effortScale(context)
+        val units = ReportDisplayUnits(
+            fahrenheit = false,
+            effortFactor = if (scale == EffortScale.WHOOP) UnitFormatter.EFFORT_SCALE_FACTOR else 1.0,
+        )
+        val report = TrendsReportData.report(range, days, today, stressByDay, units)
+        val series = ReportMetric.allCases.associateWith {
+            TrendsReportData.series(it, days, report.start, report.end, stressByDay)
+        }
+        val generatedOn = LocalDate.now().format(DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US))
+        val file = TrendsReportRenderer.renderPdf(context, report, range, series, generatedOn, units)
+            ?: return@runCatching null
+        file.readBytes()
+    }.getOrNull()
+
+    /**
      * Build the report for [range] from [days], render the PDF, and fire a share intent via
      * the existing FileProvider. An empty range still produces a valid PDF — the renderer draws
      * an honest "not enough data in this range yet" page rather than a blank or fabricated sheet.

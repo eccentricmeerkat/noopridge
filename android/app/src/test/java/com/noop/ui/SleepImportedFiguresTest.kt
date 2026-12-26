@@ -137,13 +137,10 @@ class SleepImportedFiguresTest {
         // Hours vs needed reads ASLEEP 410, not the 600-min in-bed window. Since R9a V2-1 (approved) it measures
         // against the one need: two nights are under the 7-night minimum, so the 8 h population target, 480.
         assertEquals(410.0 / 480.0 * 100.0, m.hoursVsNeeded.latest!!, 1e-9)
-        // Debt tile reads ASLEEP too, but against the NORMATIVE need now (#242): only 2 nights < the
-        // 7-night minimum, so personalizedNeedHours cold-starts to the 8 h population target = 480, and
-        // The carried target is 0.55 × (480 + 33 − 410) = 56.65, surfaced at the shared
-        // one-decimal ledger precision as 56.7, never 0 from in-bed time.
-        assertEquals(56.7, m.sleepDebt.latest!!, 1e-9)
+        // Debt reads ASLEEP too: with under 7 nights the base is 8 h, so 60 min, then 60% of that plus 70 more.
+        assertEquals(106.0, m.sleepDebt.latest!!, 1e-9)
         // The debt TILE and the LEDGER use the same recurrence.
-        assertEquals(56.7, -m.sleepDebtLedger.balanceMin, 1e-9)
+        assertEquals(106.0, -m.sleepDebtLedger.balanceMin, 1e-9)
     }
 
     /** A passed session must give the SAME tiles/ledger as no session — there is no display-time
@@ -166,7 +163,7 @@ class SleepImportedFiguresTest {
     /** A detected nap repays debt on every local fallback surface without changing the canonical
      *  main-night total used by Hours vs Needed. Mirrors StrandTests/SleepNapDebtTests.swift. */
     @Test
-    fun napSleepRepaysDebtWithoutChangingMainNightMetrics() {
+    fun aNapLowersTheNextDaysNeedWithoutChangingMainNightMetrics() {
         val zone = ZoneId.systemDefault()
         val nightStart = LocalDate.of(2026, 6, 2).atStartOfDay(zone).toEpochSecond()
         val napStart = LocalDate.of(2026, 6, 2).atTime(14, 0).atZone(zone).toEpochSecond()
@@ -181,19 +178,19 @@ class SleepImportedFiguresTest {
         val napCredit = napSleepMinutesByDay(listOf(night, nap))
         assertEquals(48.0, napCredit["2026-06-02"]!!, 1e-9)
 
-        // Mean main-night sleep is exactly 480 min, so personal need is 480. The latest day is
-        // 392 main + 48 nap = 440 credited: 22 min carried debt rather than the old 88 min.
-        val m = buildSleepModel(
-            days = listOf(day("2026-06-01", 568.0), day("2026-06-02", 392.0)),
-            session = night,
-            napSleepMinByDay = napCredit,
-            todayKey = pinnedToday,
-        )!!
-        assertEquals(22.0, m.sleepDebt.latest!!, 1e-9)
-        assertEquals(22.0 / 60.0, m.trendDebtHours.last(), 1e-9)
-        assertEquals(440.0, m.sleepDebtLedger.nights.last().sleptMin, 1e-9)
-        assertEquals(-40.0, m.sleepDebtLedger.nights.last().deltaMin, 1e-9)
+        // RS-10b: a nap never changes the debt of its own day; the day before's nap lowers that day's need.
+        val days = listOf(day("2026-06-01", 568.0), day("2026-06-02", 392.0))
+        val m = buildSleepModel(days = days, session = night, napSleepMinByDay = napCredit, todayKey = pinnedToday)!!
+        assertEquals(88.0, m.sleepDebt.latest!!, 1e-9)
+        assertEquals(88.0 / 60.0, m.trendDebtHours.last(), 1e-9)
+        assertEquals(392.0, m.sleepDebtLedger.nights.last().sleptMin, 1e-9)
+        assertEquals(-88.0, m.sleepDebtLedger.nights.last().deltaMin, 1e-9)
         assertEquals(392.0 / 480.0 * 100.0, m.hoursVsNeeded.latest!!, 1e-9)
+
+        val after = buildSleepModel(
+            days = days, session = night, napSleepMinByDay = mapOf("2026-06-01" to 48.0), todayKey = pinnedToday,
+        )!!
+        assertEquals(40.0, after.sleepDebt.latest!!, 1e-9)
     }
 
     @Test

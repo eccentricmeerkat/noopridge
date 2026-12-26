@@ -9,6 +9,8 @@
     <string name="widget_stress_description">Today\'s stress as an hour-by-hour curve.</string>
     <string name="widget_compact_name">NOOP Compact</string>
     <string name="widget_compact_description">Compact Rest, Charge and Effort widget, with live heart rate and strap battery.</string>
+    <string name="widget_goals_name">NOOP Goals</string>
+    <string name="widget_goals_description">Weekly and monthly goal progress at a glance.</string>
     <string name="widget_error">NOOP widget couldn\'t draw — it will recover on the next update.</string>
 
     <!-- Navigation: bottom-bar tabs, the More page rows, and the top-bar screen titles. These are the
@@ -246,31 +248,42 @@
     <string name="explore_ridge_deep_sub" translatable="false">Every second of your day, zoomable.</string>
     <string name="explore_ridge_no_data" translatable="false">No data</string>
     <string name="explore_ridge_pick_title" translatable="false">Choose a metric</string>
-    <string name="explore_ridge_delta_eyebrow" translatable="false">Over the visible window</string>
-    <string name="explore_ridge_delta_title" translatable="false">Δ vs previous %1$s</string>
-    <string name="explore_ridge_band" translatable="false">Shaded band is your normal: %1$s–%2$s</string>
+    <string name="explore_ridge_band" translatable="false">Shaded band is your rolling 60-day normal, now %1$s–%2$s</string>
     <string name="explore_ridge_inside" translatable="false">Inside your normal range</string>
     <string name="explore_ridge_outside" translatable="false">Outside your normal range</string>
     <string name="explore_ridge_what" translatable="false">What it means</string>
     <string name="explore_ridge_spo2_note" translatable="false">Strap estimate (unverified). Not a medical device reading.</string>
-    <string name="explore_ridge_about_recovery" translatable="false">How ready your body is this morning, scored from your overnight HRV against your own baseline, then adjusted for resting heart rate, rest quality, breathing and skin temperature.</string>
-    <string name="explore_ridge_about_strain" translatable="false">Cardiovascular load for the day on the 0–100 scale. It climbs as you move and train, and feeds tomorrow\'s forecast.</string>
-    <string name="explore_ridge_about_hrv" translatable="false">The variation between heartbeats while you sleep. Higher than your normal usually means you have recovered; a run of lower nights is a sign to ease off.</string>
-    <string name="explore_ridge_about_rhr" translatable="false">Your lowest steady heart rate overnight. A rise of a few beats above your normal often comes with stress, illness, alcohol or heavy training.</string>
-    <string name="explore_ridge_about_sleep" translatable="false">Time actually asleep each night. Rest compares this with what you needed; Sleep shows the stages.</string>
-    <string name="explore_ridge_about_sleep_score" translatable="false">How well each night went, from 0 to 100: hours against what you needed, steady bed and wake times, and time in bed spent asleep. Rest is a separate score.</string>
-    <string name="explore_ridge_about_efficiency" translatable="false">The share of time in bed you spent asleep. Above 85% is typical for good sleepers.</string>
-    <string name="explore_ridge_about_spo2" translatable="false">Estimated oxygen saturation from the strap\'s optical sensor during sleep. It is not a medical device reading.</string>
-    <string name="explore_ridge_about_resp" translatable="false">Breaths per minute while asleep. It is very stable for most people, so a jump of a breath or more is worth noticing.</string>
-    <string name="explore_ridge_about_calories" translatable="false">Total calories burned in a day: resting energy plus activity. NOOP estimates it from your heart rate across the whole day, so it is an estimate, not a lab measure. The strap\'s estimate is used first; a day it has none takes the total from Health Connect or Apple Health when they give both parts.</string>
-    <string name="explore_ridge_about_workout_kcal" translatable="false">Calories burned during the workouts saved in NOOP, added up per day. A day with no saved workout has no value. This is part of Calories, not on top of it.</string>
-    <string name="explore_ridge_about_hc_active" translatable="false">Calories burned by general activity, as reported by Health Connect (movement above resting, written by apps on your phone or a watch). It only ever comes from Health Connect, and it will differ from Calories, which is the whole day.</string>
-    <string name="explore_ridge_about_acwr">Compares your last 7 days of training with your last 28 days. About 0.8 to 1.3 is a steady build; above 1.5 means you ramped up fast, which goes with a higher risk of injury; below 0.8 means you eased off. It is an estimate from your own data, not a medical measure.</string>
-    <string name="explore_ridge_about_load">How much training you have taken on. Fitness is your daily training load averaged over about six weeks; fatigue is the same over the last week. Use it to see how hard this week was against your usual. It is an estimate, not a medical measure.</string>
-    <string name="explore_ridge_about_form">Your fitness minus your fatigue. Above zero means you are fresher than your recent training has been; below zero means you are carrying fatigue. It is an estimate from heart rate and time in zones, not a medical measure.</string>
-    <string name="explore_ridge_about_sdnn">How much the time between heartbeats varies over the period measured. Higher than your own normal usually goes with good recovery. It is a different measure from the overnight HRV above (RMSSD), so do not compare the two numbers. An estimate from the strap, not a medical measure.</string>
-    <string name="explore_ridge_about_skin">How far your skin temperature sat from your own baseline overnight. Small swings are normal; a rise that lasts can go with illness, hard training or a late meal. It is not a fever reading and not a medical measure.</string>
+    <string name="explore_ridge_about_recovery" translatable="false">How ready your body is this morning, scored from your overnight HRV against your own baseline, then adjusted for resting heart rate, rest quality, breathing and skin temperature. Higher is better.</string>
+    <string name="explore_ridge_about_strain" translatable="false">Cardiovascular load for the day on the 0–100 scale. It climbs as you move and train, and feeds tomorrow\'s forecast. Neither higher nor lower is better. Match it to the day: higher on a training day, lower on a rest day.</string>
+    <string name="explore_ridge_about_hrv" translatable="false">The variation between heartbeats while you sleep. Higher than your normal usually means you have recovered; a run of lower nights is a sign to ease off. Higher is better, judged against your own baseline.</string>
+    <string name="explore_ridge_about_rhr" translatable="false">Your lowest steady heart rate overnight. A rise of a few beats above your normal often comes with stress, illness, alcohol or heavy training. Lower is better, judged against your own baseline.</string>
+    <string name="explore_ridge_about_sleep" translatable="false">Time actually asleep each night. Rest compares this with what you needed; Sleep shows the stages. Higher is better up to what you need; sleeping more than you need adds little.</string>
+    <string name="explore_ridge_about_sleep_score" translatable="false">How well each night went, from 0 to 100: hours against what you needed, steady bed and wake times, and time in bed spent asleep. Rest is a separate score. Higher is better.</string>
+    <string name="explore_ridge_about_efficiency" translatable="false">The share of time in bed you spent asleep. Above 85% is typical for good sleepers. Higher is better.</string>
+    <string name="explore_ridge_about_spo2" translatable="false">Estimated oxygen saturation from the strap\'s optical sensor during sleep. It is not a medical device reading. Higher is better; the mid-90s or above is typical.</string>
+    <string name="explore_ridge_about_resp" translatable="false">Breaths per minute while asleep. It is very stable for most people, so a jump of a breath or more is worth noticing. Steadier is better. A lower or unchanged rate is usual; a rise is the thing to watch.</string>
+    <string name="explore_ridge_about_calories" translatable="false">Total calories burned in a day: resting energy plus activity. NOOP estimates it from your heart rate across the whole day, so it is an estimate, not a lab measure. The strap\'s estimate is used first; a day it has none takes the total from Health Connect or Apple Health when they give both parts. Neither higher nor lower is better. It follows how active you were.</string>
+    <string name="explore_ridge_about_workout_kcal" translatable="false">Calories burned during the workouts saved in NOOP, added up per day. A day with no saved workout has no value. This is part of Calories, not on top of it. Neither higher nor lower is better. It follows how much you trained.</string>
+    <string name="explore_ridge_about_hc_active" translatable="false">Calories burned by general activity, as reported by Health Connect (movement above resting, written by apps on your phone or a watch). It only ever comes from Health Connect, and it will differ from Calories, which is the whole day. Neither higher nor lower is better. It follows how active you were.</string>
+    <string name="explore_ridge_about_acwr">Compares your last 7 days of training with your last 28 days. About 0.8 to 1.3 is a steady build; above 1.5 means you ramped up fast, which goes with a higher risk of injury; below 0.8 means you eased off. It is an estimate from your own data, not a medical measure. Neither higher nor lower is better: staying in the steady band is the aim.</string>
+    <string name="explore_ridge_about_load">How much training you have taken on. Fitness is your daily training load averaged over about six weeks; fatigue is the same over the last week. Use it to see how hard this week was against your usual. It is an estimate, not a medical measure. Neither higher nor lower is better. It shows how much training you have taken on.</string>
+    <string name="explore_ridge_about_form">Your fitness minus your fatigue. Above zero means you are fresher than your recent training has been; below zero means you are carrying fatigue. It is an estimate from heart rate and time in zones, not a medical measure. Higher means fresher, but a little below zero is normal during a training block.</string>
+    <string name="explore_ridge_about_sdnn">How much the time between heartbeats varies over the period measured. Higher than your own normal usually goes with good recovery. It is a different measure from the overnight HRV above (RMSSD), so do not compare the two numbers. An estimate from the strap, not a medical measure. Higher is better, judged against your own baseline.</string>
+    <string name="explore_ridge_about_skin">How far your skin temperature sat from your own baseline overnight. Small swings are normal; a rise that lasts can go with illness, hard training or a late meal. It is not a fever reading and not a medical measure. Closer to your own baseline is better.</string>
+    <string name="explore_ridge_about_calories_in" translatable="false">Food energy you logged, from the meals your apps write to Health Connect. Neither higher nor lower is better. It depends on your goal.</string>
+    <string name="explore_ridge_about_protein" translatable="false">Protein from the meals you logged. Higher is better up to your target; more than you need adds little.</string>
+    <string name="explore_ridge_about_carbs" translatable="false">Carbohydrate from the meals you logged. Neither higher nor lower is better. It depends on your training and goal.</string>
+    <string name="explore_ridge_about_fat" translatable="false">Fat from the meals you logged. Neither higher nor lower is better. Steady is more useful than extreme.</string>
+    <string name="explore_ridge_about_fibre" translatable="false">Fibre from the meals you logged. Higher is better, up to about 30 to 40 g a day.</string>
+    <string name="explore_ridge_about_sugar" translatable="false">Sugars from the meals you logged. Lower is better for added sugar.</string>
+    <string name="explore_ridge_about_sodium" translatable="false">Sodium from the meals you logged. Lower is better if you run above about 2,300 mg a day.</string>
+    <string name="explore_ridge_about_caffeine" translatable="false">Caffeine from the drinks you logged. Lower is better late in the day; it can cut into deep sleep.</string>
+    <string name="explore_ridge_about_mindful_min" translatable="false">Minutes of meditation, breathing and mindful sessions, from Ridge and Health Connect. Higher is better, as far as it suits you.</string>
+    <string name="explore_ridge_about_mindful_days" translatable="false">Days with at least one mindful session. Higher is better.</string>
     <string name="explore_ridge_none" translatable="false">No readings in this window yet.</string>
+    <string name="explore_ridge_hvn_need_label" translatable="false">Need</string>
+    <string name="explore_ridge_hvn_need_caption" translatable="false">100% = your sleep need</string>
+    <string name="explore_ridge_hvn_a11y" translatable="false">%1$s over the %2$s, latest %3$s, dotted 100%% sleep need reference line</string>
     <string name="compare_ridge_eyebrow" translatable="false">Overlay 2–4 signals</string>
     <string name="compare_ridge_add" translatable="false">+ Add metric</string>
     <string name="compare_ridge_max" translatable="false">Max 4</string>
@@ -280,6 +293,18 @@
     <string name="compare_ridge_needs_two" translatable="false">Pick at least two metrics to overlay them and read how they move together.</string>
     <string name="compare_ridge_needs_history" translatable="false">Compare needs at least two metrics with history.</string>
     <string name="compare_ridge_reading" translatable="false">Reading your history…</string>
+    <string name="compare_ridge_intro" translatable="false">Two signals over the same days, each on its own scale. The shift control compares readings on the same day and up to two days apart.</string>
+    <string name="compare_ridge_shift_same" translatable="false">Same day</string>
+    <string name="compare_ridge_shift_plus1" translatable="false">+1 day</string>
+    <string name="compare_ridge_shift_plus2" translatable="false">+2 days</string>
+    <string name="compare_ridge_left_scale" translatable="false">left scale</string>
+    <string name="compare_ridge_right_scale" translatable="false">right scale</string>
+    <string name="compare_ridge_chart_footnote" translatable="false">Lines are 7-day averages; dots are single days. Press and drag to read any day.</string>
+    <string name="compare_ridge_recorded_days" translatable="false">recorded days in %1$s</string>
+    <string name="compare_ridge_days_with_both" translatable="false">%1$d days with both</string>
+    <string name="compare_ridge_fit_clear" translatable="false">A clear link</string>
+    <string name="compare_ridge_fit_loose" translatable="false">A loose link</string>
+    <string name="compare_ridge_fit_none" translatable="false">No fit drawn</string>
     <string name="intel_ridge_evening" translatable="false">Evening forecast</string>
     <string name="intel_ridge_tomorrow" translatable="false">Tomorrow\'s Charge</string>
     <string name="intel_ridge_estimate" translatable="false">Estimate</string>
@@ -301,8 +326,14 @@
     <string name="wmy_ridge_curve" translatable="false">Personal curve · prior-shrunk</string>
     <string name="wmy_ridge_dose" translatable="false">Dose-response</string>
     <string name="wmy_ridge_none_title" translatable="false">Not yet</string>
-    <string name="wmy_ridge_how" translatable="false">How to read this</string>
-    <string name="wmy_ridge_how_body" translatable="false">Everything here is a pattern in your own logged days: an association with an outcome, not proof of cause. Each behaviour needs days both with and without it before NOOP reads its effect.</string>
+    <string name="wmy_ridge_none_body" translatable="false">Not enough overlap between your journal and %1$s yet. Keep logging — each behaviour needs at least %2$d days with and %2$d days without it before NOOP can compare.</string>
+    <string name="wmy_ridge_progress_eyebrow" translatable="false">Building your comparisons</string>
+    <string name="wmy_ridge_progress_title" translatable="false">More days needed for %1$s</string>
+    <string name="wmy_ridge_progress_counts" translatable="false">%1$d/%2$d Yes · %3$d/%2$d No</string>
+    <string name="wmy_ridge_how" translatable="false">How this works</string>
+    <string name="wmy_ridge_how_body" translatable="false">NOOP compares nights after you log ‘Yes’ against nights after you explicitly log ‘No’ — unlogged days are skipped. Each behaviour needs at least 5 days with and 5 days without before it appears (across same-day, next-day and 2-day lags). Patterns show association in your data, not proof of cause.</string>
+    <string name="vital_ridge_vitality_how" translatable="false">How Vitality works</string>
+    <string name="vital_ridge_sleep_need_why_higher" translatable="false">Why is my need higher? %1$s</string>
     <string name="wmy_ridge_open_journal" translatable="false">Open journal</string>
     <string name="wmy_ridge_open_intel" translatable="false">Intelligence in Insights</string>
     <string name="wmy_ridge_pearson" translatable="false">Pearson r · your data</string>
@@ -403,13 +434,19 @@
     <string name="data_ridge_tab_sources" translatable="false">Sources</string>
     <string name="data_ridge_tab_fused" translatable="false">Fused</string>
     <string name="data_ridge_tab_imported" translatable="false">Imported</string>
-    <string name="data_ridge_backup" translatable="false">Backup</string>
     <string name="profile_ridge_empty_tile" translatable="false">Add your name</string>
     <string name="profile_ridge_auto_max" translatable="false">Auto · %1$d bpm (Tanaka)</string>
     <string name="profile_ridge_steps_cd" translatable="false">Steps estimate calibration, %1$s</string>
     <string name="profile_ridge_auto_conf" translatable="false">Auto · %1$s confidence</string>
     <string name="profile_ridge_name" translatable="false">Name</string>
     <string name="profile_ridge_manual_hint" translatable="false">Manual · tap − until it reads Auto</string>
+    <string name="profile_weight_info_cd">About weight</string>
+    <string name="profile_weight_info_title">Weight</string>
+    <string name="profile_weight_info_body">The weight you type here is used only when no imported weight is available. If Health Connect or a connected scale has recorded your weight, the imported value is used for calculations instead.</string>
+    <string name="profile_weight_info_using_imported">Right now Noop is using your imported weight of %1$s, from %2$s.</string>
+    <string name="profile_weight_info_using_entered">Right now Noop is using the weight you entered.</string>
+    <string name="profile_weight_info_got_it">Got it</string>
+    <string name="profile_weight_info_source_other">a connected source</string>
     <string name="data_ridge_intro" translatable="false">Bring your history in once, then it\'s yours.</string>
     <string name="data_ridge_hc" translatable="false">Health Connect</string>
     <string name="data_ridge_hc_show" translatable="false">Show Health Connect settings</string>
@@ -447,12 +484,33 @@
     <string name="data_ridge_nut_d" translatable="false">Calories and macros from any tracker that exports CSV.</string>
     <string name="data_ridge_nut_b" translatable="false">Import nutrition CSV…</string>
     <string name="data_ridge_wear" translatable="false">Other wearables</string>
-    <string name="data_ridge_wear_d" translatable="false">Oura, Fitbit, Garmin, Mi Band, lifting logs and GPX/TCX/FIT files.</string>
-    <string name="data_ridge_wear_b" translatable="false">Import a file…</string>
-    <string name="data_ridge_w_oura" translatable="false">Oura, Fitbit or Garmin export</string>
-    <string name="data_ridge_w_mi" translatable="false">Mi Band export</string>
-    <string name="data_ridge_w_lift" translatable="false">Lifting log (Hevy, Liftosaur)</string>
-    <string name="data_ridge_w_file" translatable="false">Workout file (GPX, TCX, FIT)</string>
+    <string name="data_ridge_wear_d" translatable="false">Oura, Fitbit, Garmin, Mi Band, Amazfit, lifting logs and GPS files.</string>
+    <string name="data_ridge_importing" translatable="false">Importing…</string>
+    <string name="data_ridge_wear_n" translatable="false">%1$d imported</string>
+    <string name="data_ridge_wear_note" translatable="false">Files are read on this phone and nothing is uploaded.</string>
+    <string name="data_ridge_w_import" translatable="false">Import</string>
+    <string name="data_ridge_w_working" translatable="false">Working…</string>
+    <string name="data_ridge_w_soon" translatable="false">Soon</string>
+    <string name="data_ridge_w_import_a11y" translatable="false">Import %1$s</string>
+    <string name="data_ridge_w_imported_a11y" translatable="false">%1$s, imported</string>
+    <string name="data_ridge_w_oura_t" translatable="false">Oura</string>
+    <string name="data_ridge_w_oura_d" translatable="false">Your Oura export file.</string>
+    <string name="data_ridge_w_fitbit_t" translatable="false">Fitbit</string>
+    <string name="data_ridge_w_fitbit_d" translatable="false">Your Fitbit export file.</string>
+    <string name="data_ridge_w_garmin_t" translatable="false">Garmin</string>
+    <string name="data_ridge_w_garmin_d" translatable="false">Your Garmin export file.</string>
+    <string name="data_ridge_w_mi_t" translatable="false">Mi Band</string>
+    <string name="data_ridge_w_mi_d" translatable="false">Your Mi Band export file.</string>
+    <string name="data_ridge_w_amazfit_t" translatable="false">Amazfit</string>
+    <string name="data_ridge_w_amazfit_d" translatable="false">Your Amazfit export file.</string>
+    <string name="data_ridge_w_hevy_t" translatable="false">Hevy</string>
+    <string name="data_ridge_w_hevy_d" translatable="false">Lifting logs from Hevy.</string>
+    <string name="data_ridge_w_liftosaur_t" translatable="false">Liftosaur</string>
+    <string name="data_ridge_w_liftosaur_d" translatable="false">Lifting logs from Liftosaur.</string>
+    <string name="data_ridge_w_gps_t" translatable="false">GPX, TCX or FIT files</string>
+    <string name="data_ridge_w_gps_d" translatable="false">Runs, rides and walks from a GPS watch or app.</string>
+    <string name="data_ridge_backup_link" translatable="false">Backup and Restore</string>
+    <string name="data_ridge_backup_link_d" translatable="false">Back up now · Restore from a backup</string>
     <string name="data_ridge_bc" translatable="false">Broadcast HR from this phone</string>
     <string name="data_ridge_bc_d" translatable="false">Let a gym bike or watch read your heart rate.</string>
     <string name="data_ridge_bc_row" translatable="false">Broadcast heart rate as a Bluetooth sensor</string>
@@ -556,7 +614,7 @@
     <string name="workout_src_chip_hc">HR: Health Connect</string>
     <string name="workout_src_chip_apple">HR: Apple Health</string>
     <string name="workout_src_chip_strap">HR: your strap</string>
-    <string name="workout_src_chip_manual">Logged by hand</string>
+    <string name="workout_src_chip_manual">Added Manually</string>
     <string name="workout_src_chip_lifting">Strength log import</string>
     <string name="workout_src_chip_file">Activity file</string>
     <string name="about_ridge_built_on" translatable="false">Built on</string>
@@ -884,6 +942,8 @@
     <string name="health_connect_category_activity_detail">Steps, calories, workouts, distance, and VO₂ max</string>
     <string name="health_connect_category_body_composition">Body composition</string>
     <string name="health_connect_category_body_composition_detail">Weight, body fat, and lean mass</string>
+    <string name="health_connect_category_nutrition">Food &amp; nutrition</string>
+    <string name="health_connect_category_nutrition_detail">Meals, energy, macros, and nutrients</string>
     <string name="l10n_data_sources_screen_import_apple_health_export_533fca27">Import Apple Health export…</string>
     <string name="l10n_data_sources_screen_import_from_health_connect_35d55e21">Import from Health Connect</string>
     <string name="l10n_data_sources_screen_import_lifting_log_8fac7b68">Import lifting log…</string>
@@ -1918,7 +1978,6 @@
     <string name="l10n_today_screen_edit_key_metrics_f95e61a4">Edit Key Metrics</string>
     <string name="l10n_today_screen_heart_rate_variability_a137586d">Heart-rate variability</string>
     <string name="l10n_today_screen_how_domain_label_is_calculated_8897768c">How %1$s is calculated</string>
-    <string name="l10n_today_screen_latest_bpm_e7bec767">%1$s bpm</string>
     <string name="l10n_today_screen_live_now_your_scores_are_building_cb05a4e8">Live now. Your scores are building.</string>
     <string name="l10n_today_screen_move_item_metric_title_down_890afe60">Move %1$s down</string>
     <string name="l10n_today_screen_move_item_metric_title_up_52d2104c">Move %1$s up</string>
@@ -2007,6 +2066,12 @@
     <string name="explore_metric_protein">Protein</string>
     <string name="explore_metric_carbs">Carbs</string>
     <string name="explore_metric_fat">Fat</string>
+    <string name="explore_metric_fibre">Fibre</string>
+    <string name="explore_metric_mindful_min">Mindful minutes</string>
+    <string name="explore_metric_mindful_days">Mindful days</string>
+    <string name="explore_metric_sugar">Sugar</string>
+    <string name="explore_metric_sodium">Sodium</string>
+    <string name="explore_metric_caffeine">Caffeine</string>
     <string name="explore_metric_mood">Mood</string>
     <string name="explore_description_charge">How recovered you are, led by HRV versus your personal baseline.</string>
     <string name="explore_description_effort">Cardiovascular load for the day, on a 0-100 scale (was 0-21).</string>
@@ -2171,6 +2236,7 @@
     <string name="onboarding_metric">Metric</string>
     <string name="onboarding_imperial">Imperial</string>
     <string name="onboarding_importing">Importing…</string>
+    <string name="import_already_running">An import is already running. It will finish on its own.</string>
     <string name="onboarding_import_label">Import</string>
     <string name="onboarding_failed">failed</string>
     <string name="onboarding_health_connect_denied">Health Connect access not granted.</string>
@@ -2454,8 +2520,7 @@
     <string name="today_hr_empty_window">No heart rate in the last %1$s. Try a wider window or Today.</string>
     <string name="today_hr_calibrating">Calibrating, no heart rate banked yet today. Your curve fills in as the strap offloads.</string>
     <string name="today_hr_empty_today">No heart rate yet today. Your curve fills in as the strap syncs.</string>
-    <string name="today_hr_average_last_window">5-minute average | last %1$s</string>
-    <string name="today_hr_zoomed_hint">Zoomed in · drag to pan</string>
+    <string name="today_hr_average_last_window">5-minute average · last %1$s</string>
     <string name="today_not_connected">Not connected</string>
     <string name="today_should_you_push">Should you push today?</string>
     <string name="today_training_read_explanation">A training read, separate from your Charge score.</string>
@@ -2494,6 +2559,7 @@
     <string name="today_metric_effort">Effort</string>
     <string name="today_metric_rest">Rest</string>
     <string name="today_metric_hrv">HRV</string>
+    <string name="today_metric_avg_hr">Avg HR</string>
     <string name="today_metric_resting_hr">Resting HR</string>
     <string name="today_metric_blood_oxygen">Blood oxygen</string>
     <string name="today_metric_respiratory">Respiratory</string>
@@ -2615,8 +2681,8 @@
     <string name="today_confidence_solid">SOLID</string>
     <string name="today_confidence_building">BUILDING</string>
     <string name="today_confidence_calibrating">CALIBRATING</string>
-    <string name="today_hr_average_selected_day">5-minute average | selected day</string>
-    <string name="today_hr_average_since_midnight">5-minute average | since midnight</string>
+    <string name="today_hr_average_selected_day">5-minute average · selected day</string>
+    <string name="today_hr_average_since_midnight">5-minute average · since midnight</string>
     <string name="today_hr_a11y_24_hour">24-hour heart rate</string>
     <string name="today_hr_a11y_sleep_band">sleep band %1$s</string>
     <string name="today_hr_a11y_charge_at_wake">%1$d percent Charge at wake</string>
@@ -2919,8 +2985,8 @@
     <string name="today_plan_title">Today\'s plan</string>
     <string name="today_plan_effort_under">Keep Effort under %1$s today.</string>
     <string name="today_plan_push_under">Effort can push up to %1$s today.</string>
-    <string name="today_plan_effort_and_sleep">Keep Effort under %1$s and aim for %2$s of sleep tonight.</string>
-    <string name="today_plan_push_and_sleep">Effort can push up to %1$s and aim for %2$s of sleep tonight.</string>
+    <string name="today_plan_effort_and_sleep">Keep Effort under %1$s and aim for at least %2$s of sleep tonight.</string>
+    <string name="today_plan_push_and_sleep">Effort can push up to %1$s and aim for at least %2$s of sleep tonight.</string>
     <string name="today_plan_ask_coach">Ask Sage</string>
     <string name="sage_name">Sage</string>
     <string name="sage_custom_intro">Point Sage at any OpenAI-compatible server: a local model (Ollama, LM Studio, llama.cpp) keeps everything on your device; an API key is optional.</string>
@@ -2951,10 +3017,6 @@
     <string name="trends_ridge_range_a11y">Range for the daily charts</string>
     <string name="trends_ridge_charge_eyebrow">Charge · daily</string>
     <string name="trends_ridge_averaging">Averaging %1$s</string>
-    <string name="trends_ridge_week_up">This week %1$s · up %2$s on last week</string>
-    <string name="trends_ridge_week_down">This week %1$s · down %2$s on last week</string>
-    <string name="trends_ridge_week_same">This week %1$s · same as last week</string>
-    <string name="trends_ridge_this_week">This week %1$s</string>
     <string name="trends_ridge_legend_daily">Daily</string>
     <string name="trends_ridge_legend_mean">7-day mean</string>
     <string name="trends_ridge_legend_normal">Your normal</string>
@@ -2966,24 +3028,24 @@
     <string name="trends_ridge_needs_days">Needs 2 tracked days · %1$d so far</string>
     <string name="trends_ridge_charge_a11y">Daily Charge over the last %1$d days with a seven-day mean. Averaging %2$s; latest %3$s.</string>
     <string name="trends_ridge_effort_eyebrow">Effort · daily</string>
-    <string name="trends_ridge_ringed">today ringed</string>
     <string name="trends_ridge_stat_average">Average</string>
     <string name="trends_ridge_stat_hard_days">Hard days</string>
     <string name="trends_ridge_effort_a11y">Daily Effort over the last %1$d days with a seven-day mean. Averaging %2$s; today %3$s.</string>
     <string name="trends_ridge_cal_eyebrow">Calories · daily</string>
     <string name="trends_ridge_cal_title">Averaging %1$s kcal a day</string>
-    <string name="trends_ridge_cal_sub">Active is %1$d%% of your burn · today in progress</string>
-    <string name="trends_ridge_cal_no_split">Active calories show once a workout is logged, or from an Apple or Health import</string>
+    <string name="trends_ridge_cal_no_split">Workout calories show once a workout with calories is saved</string>
     <string name="trends_ridge_cal_legend_base">Base · resting and everyday</string>
     <string name="trends_ridge_cal_legend_active">Active · workouts</string>
     <string name="trends_ridge_cal_stat_avg_day">Avg / day</string>
-    <string name="trends_ridge_cal_stat_active_avg">Active avg</string>
+    <string name="trends_ridge_cal_stat_active_avg">Workout avg</string>
     <string name="trends_ridge_cal_today">Today so far</string>
-    <string name="trends_ridge_cal_a11y">Calories burned per day over the last %1$d days, split into base and active. Averaging %2$s kcal, of which %3$s active.</string>
-    <string name="trends_ridge_cal_tip">%1$s kcal · %2$s base + %3$s active</string>
+    <string name="trends_ridge_cal_a11y">Calories burned per day over the last %1$d days, split into workouts and everything else. Averaging %2$s kcal, of which %3$s from workouts.</string>
+    <string name="trends_ridge_cal_tip_total">kcal total</string>
+    <string name="trends_ridge_cal_tip_base">Base</string>
+    <string name="trends_ridge_cal_tip_active">Active</string>
     <string name="trends_ridge_syn_eyebrow">Synthesis · calendar</string>
     <string name="trends_ridge_syn_title">Daily Synthesis</string>
-    <string name="trends_ridge_syn_sub">Last %1$d weeks</string>
+    <string name="trends_ridge_syn_sub">Last %1$d days</string>
     <string name="trends_ridge_syn_days">%1$d days</string>
     <string name="trends_ridge_syn_strong">Strong or Peak</string>
     <string name="trends_ridge_syn_low">Low or Depleted</string>
@@ -3034,7 +3096,7 @@
     <string name="trends_ridge_ms">%1$s ms</string>
     <string name="trends_ridge_change_up">↑ +%1$d%%</string>
     <string name="trends_ridge_change_down">↓ −%1$d%%</string>
-    <string name="trends_ridge_change_flat">0%%</string>
+    <string name="trends_ridge_change_flat">%1$d%%</string>
     <string name="trends_ridge_hours">%1$dh</string>
     <string name="trends_ridge_date_need">%1$s · need %2$s</string>
     <string name="trends_ridge_need_legend">Sleep need</string>
@@ -3064,7 +3126,7 @@
     <string name="trends_ridge_load_usual">In line with your usual load</string>
     <string name="trends_ridge_load_building">Building faster than usual</string>
     <string name="trends_ridge_load_spiking">Well above your usual load</string>
-    <string name="trends_ridge_load_sub">Last 45 days · 7-day load %1$s vs 28-day %2$s</string>
+    <string name="trends_ridge_load_sub">7-day load %1$s, vs %2$s</string>
     <string name="trends_ridge_load_needs">Training load needs 14 days of Effort · %1$d so far</string>
     <string name="trends_ridge_load_acute">7-day load (%1$s)</string>
     <string name="trends_ridge_load_chronic">28-day load (%1$s)</string>
@@ -3073,7 +3135,7 @@
     <string name="trends_ridge_load_note">Shaded days are building fast: a change in load. Whether it matters depends on how your Charge responds.</string>
     <string name="trends_ridge_effort_value">Effort %1$s</string>
     <string name="trends_ridge_load_tip">%1$s · 7-day %2$s · 28-day %3$s</string>
-    <string name="trends_ridge_load_a11y">Training load over the last 45 days: daily Effort bars with 7-day and 28-day lines. 7-day %1$s, 28-day %2$s.</string>
+    <string name="trends_ridge_load_a11y">Training load: daily Effort bars with 7-day and 28-day lines. 7-day %1$s, 28-day %2$s.</string>
     <string name="trends_ridge_int_eyebrow">Intensity · last 4 weeks</string>
     <string name="trends_ridge_int_title">%1$s minutes in 4 weeks</string>
     <string name="trends_ridge_int_none">No heart-rate zone data in these 4 weeks</string>
@@ -3201,7 +3263,6 @@
     <string name="sleep_ridge_debt_caption">last night</string>
     <string name="sleep_ridge_debt_tracked">%1$d of %2$d tracked</string>
     <string name="sleep_ridge_hvn_title">Hours vs Needed</string>
-    <string name="sleep_ridge_hvn_link">How Rest works</string>
     <string name="sleep_ridge_hvn_hours">%1$sh</string>
     <string name="sleep_ridge_hvn_needed">of %1$s needed</string>
     <string name="sleep_ridge_hvn_slept">You slept %1$d%% of what your body asked for.</string>
@@ -3221,7 +3282,6 @@
     <string name="sleep_ridge_tonight_window">%1$s–%2$s</string>
     <string name="sleep_ridge_stage_percent">%1$d%%</string>
     <string name="sleep_ridge_stagebreak_title">Stage breakdown</string>
-    <string name="sleep_ridge_stagebreak_lead">You spent %1$s in bed, with a sleep efficiency of %2$s.</string>
     <string name="sleep_ridge_stagebreak_total_awake">Total awake</string>
     <string name="sleep_ridge_stagebreak_row">%1$s • %2$d%% • %3$s</string>
     <string name="sleep_ridge_stagebreak_typical">Typical</string>
@@ -3267,7 +3327,7 @@
     <string name="hub_breathe_sub">Breathing, resonance, intervals, guardian</string>
     <string name="hub_stress_sub">Through the day</string>
     <string name="hub_body_more_title">More</string>
-    <string name="hub_body_more_sub">Lab book, hydration, rhythm</string>
+    <string name="hub_body_more_sub">Lab book, hydration, cycle, rhythm, timer</string>
     <!-- BodyMore.dc.html: the Body › More page's one group and its three row subtitles. -->
     <string name="hub_body_tools">Body tools</string>
     <string name="hub_lab_book_sub">Blood pressure, weight and other readings</string>
@@ -3290,9 +3350,9 @@
     <string name="hub_whats_new">What\'s new</string>
     <string name="hub_advanced">Advanced</string>
     <!-- R7b-1 G-02: the Ridge Insights page modes. -->
-    <string name="insights_ridge_sub_explore">One signal, every day you have it</string>
-    <string name="insights_ridge_sub_compare">Overlay two to four signals</string>
-    <string name="insights_ridge_sub_intelligence">The model, the forecast, by day</string>
+    <string name="insights_ridge_sub_explore">Every signal, one tap deep.</string>
+    <string name="insights_ridge_sub_compare">Two signals, side by side, on their own scales.</string>
+    <string name="insights_ridge_sub_intelligence">The on-device models behind your scores.</string>
     <!-- R7b-2 G-03: the Ridge workout page and the sheet's Full details. -->
     <string name="workout_full_details">Full details</string>
     <string name="workout_page_eyebrow">Workout</string>
@@ -3329,7 +3389,6 @@
     <string name="onb_ridge_scale_0_100">0–100</string>
     <string name="onb_ridge_label_plan">Your plan</string>
     <string name="onb_ridge_plan_title">From numbers to a plan</string>
-    <string name="onb_ridge_plan_sub">Readiness blends your Charge and Rest into one of five stages. Today\'s plan turns your Charge into an Effort target.</string>
     <string name="onb_ridge_plan_synth_eyebrow">Readiness · five stages</string>
     <string name="onb_ridge_band_range">%1$d–%2$d</string>
     <string name="onb_ridge_plan_example">Today\'s plan, for example</string>
@@ -3359,13 +3418,8 @@
     <string name="onb_ridge_label_coach">Sage</string>
     <string name="onb_ridge_coach_title">Meet Sage</string>
     <string name="onb_ridge_coach_sub">Ask about your recovery, sleep, training and HRV. Answers are grounded in your own numbers.</string>
-    <string name="onb_ridge_coach_key_t">Your own key</string>
-    <string name="onb_ridge_coach_key_d">Bring a key from a provider you choose. It is stored encrypted on this phone.</string>
     <string name="onb_ridge_coach_sent_t">What leaves the phone</string>
     <string name="onb_ridge_coach_sent_d">Only your question and a short summary of your metrics, and only once you set a key.</string>
-    <string name="onb_ridge_coach_off_t">Off until you connect</string>
-    <string name="onb_ridge_coach_off_d">Nothing is sent until you connect a provider in Hub › Sage.</string>
-    <string name="onb_ridge_coach_foot">Sage is not medical advice.</string>
     <string name="onb_ridge_label_cal">The first two weeks</string>
     <string name="onb_ridge_cal_title">Your first 14 nights</string>
     <string name="onb_ridge_cal_sub">Noop Ridge learns your normal as you wear it. Scores can swing at first, then settle.</string>
@@ -3437,8 +3491,8 @@
         <item quantity="other">%1$d naps marked</item>
     </plurals>
     <!-- SQ5 (V2-11): tonight's target less today's nap; %1$s Effort, %2$s target, %3$s the night's need, %4$s the nap. -->
-    <string name="today_plan_effort_and_sleep_nap">Keep Effort under %1$s and aim for %2$s of sleep tonight (%3$s, less today\'s %4$s nap).</string>
-    <string name="today_plan_push_and_sleep_nap">Effort can push up to %1$s and aim for %2$s of sleep tonight (%3$s, less today\'s %4$s nap).</string>
+    <string name="today_plan_effort_and_sleep_nap">Keep Effort under %1$s and aim for at least %2$s of sleep tonight (%3$s, less today\'s %4$s nap).</string>
+    <string name="today_plan_push_and_sleep_nap">Effort can push up to %1$s and aim for at least %2$s of sleep tonight (%3$s, less today\'s %4$s nap).</string>
     <!-- Sage setup tiles (owner, 15 Nov 2026): whether a provider's API key works on a free tier or needs paid credits. -->
     <string name="sage_provider_free_tier">Free tier</string>
     <string name="sage_provider_paid">Paid</string>
@@ -3456,7 +3510,6 @@
     <string name="settings_crash_reports_title">Send crash reports</string>
     <string name="settings_crash_reports_detail">Coming later: it will open a bug report on GitHub for you to review and send. NOOP sends nothing itself.</string>
     <string name="devices_what_it_provides">What it provides</string>
-    <string name="header_action_timer">Timer</string>
     <string name="header_chip_experimental">Experimental</string>
     <string name="insights_page_title">What moves you</string>
     <string name="insights_effect_label">Effect</string>
@@ -3515,7 +3568,6 @@
     <string name="vital_ridge_not_connected_note" translatable="false">Connect your strap to see live heart rate</string>
     <string name="updates_open_about_msg">You\'re on %1$s. Open Hub, then About NOOP, and use Check for updates to see what\'s new and download %2$s.</string>
     <!-- RS-1-2: Sleep, Hours vs Needed and Hours asleep -->
-    <string name="sleep_ridge_rest_chip">Rest %1$d</string>
     <string name="sleep_ridge_hos_title">Hours of sleep</string>
     <string name="sleep_ridge_hos_a11y">Slept %1$s, %2$d%% of the %3$s needed</string>
     <string name="sleep_ridge_need_title">Sleep needed</string>
@@ -3533,7 +3585,7 @@
     <string name="sleep_ridge_ha_empty">Needs %1$d nights of sleep</string>
     <string name="sleep_ridge_ha_bar_a11y">%1$s: %2$s asleep</string>
     <string name="sleep_ridge_ha_bar_none">%1$s: no sleep recorded</string>
-    <string name="sleep_ridge_need_note">Base sleep is what your own nights say you need. Recent Effort adds up to an hour after a harder day than usual (an estimate). Sleep debt adds a quarter of what you owe, up to an hour.</string>
+    <string name="sleep_ridge_need_note">Base sleep is the typical length of your nights over the last 90 days. Sleep debt adds a quarter of what you owe, and a nap today comes off.</string>
     <!-- RS-1-3: Baseline, Pace of aging and Trend View -->
     <string name="pace_title">Pace of aging</string>
     <string name="pace_slower">Slower vs last month</string>
@@ -3631,7 +3683,7 @@
     <string name="readiness_detail_no_rest">Readiness needs Rest. No sleep was tracked.</string>
     <string name="readiness_cal_eyebrow">Readiness · calendar</string>
     <string name="readiness_cal_title">Daily Readiness</string>
-    <string name="readiness_cal_sub">Last %1$d weeks · morning readiness</string>
+    <string name="readiness_cal_sub">Morning readiness, last %1$d days</string>
     <string name="readiness_charge_sleep_ok">Sleep was 7 hours or more.</string>
     <string name="readiness_charge_sleep_short">Sleep ran under 7 hours.</string>
     <!-- RS-3c: the Sleep score. -->
@@ -3653,4 +3705,1085 @@
     <string name="nap_ridge_open" translatable="false">Edit nap</string>
     <!-- RS-5b: under a vital tile whose value was carried from an earlier day. %1$s is a short date, e.g. 6 Jun. -->
     <string name="tile_ridge_carried_from" translatable="false">From %1$s</string>
+
+    <!-- RS-6-01: Low strap battery warning below 15%. -->
+    <string name="strap_battery_low_title">Strap battery low</string>
+    <string name="strap_battery_low_body">Your strap is at %1$d%%. Charge it soon so tonight\'s sleep is recorded.</string>
+    <string name="strap_battery_channel_name">Strap battery</string>
+    <string name="strap_battery_channel_desc">Warnings when your strap battery drops below 15%.</string>
+    <string name="strap_battery_low_label">Low</string>
+    <string name="notif_strap_battery_section">Strap battery</string>
+    <string name="notif_strap_battery_blurb">Phone alerts when your strap battery is running low.</string>
+    <string name="notif_low_battery_warning_title">Low battery warning</string>
+    <string name="notif_low_battery_warning_desc">Notify when your strap drops below 15% and isn\'t charging.</string>
+    <string name="debug_battery_inject_title">Debug: strap battery inject (RS-6-01)</string>
+    <string name="debug_battery_inject_chg_10">Chg 10%</string>
+    <string name="debug_battery_inject_unknown">Unknown</string>
+
+    <!-- RS-6-04: Test buzz button and alarm permission prompts. -->
+    <string name="alarm_test_buzz_button">Test buzz</string>
+    <string name="alarm_test_buzz_sending">Sending…</string>
+    <string name="alarm_test_buzz_help">Sends the alarm vibration command to your strap right now.</string>
+    <string name="alarm_test_buzz_sent">Buzz sent</string>
+    <string name="alarm_test_buzz_not_connected">Strap not connected</string>
+    <string name="alarm_test_buzz_no_response">Strap did not respond</string>
+    <string name="alarm_perms_eyebrow">Alarm readiness</string>
+    <string name="alarm_perms_title">Missing permissions</string>
+    <string name="alarm_perm_exact_title">Exact alarms off</string>
+    <string name="alarm_perm_exact_desc">Required so NOOP can fire your wake alarm at the exact scheduled minute. Tap to allow in settings.</string>
+    <string name="alarm_perm_notif_title">Notifications disabled</string>
+    <string name="alarm_perm_notif_desc">Required to show and sound the phone wake alarm. Tap to allow notifications.</string>
+    <string name="alarm_perm_battery_title">Battery optimisation active</string>
+    <string name="alarm_perm_battery_desc">Android may pause the background strap connection overnight, preventing light-sleep detection and companion buzzes. Tap to exempt NOOP.</string>
+    <!-- RS-8-04: editable Sleep need setting in Profile and base-need label on Sleep. -->
+    <string name="profile_ridge_sleep_need" translatable="false">Sleep need</string>
+    <string name="profile_ridge_sleep_need_dec" translatable="false">Decrease sleep need</string>
+    <string name="profile_ridge_sleep_need_inc" translatable="false">Increase sleep need</string>
+    <string name="profile_ridge_sleep_need_auto_hint" translatable="false">Automatic (8h adult floor; adapts up to 9h 30m over your last 21 nights)</string>
+    <string name="profile_ridge_sleep_need_manual_hint" translatable="false">Manual base need · Tap to use automatic</string>
+    <string name="vital_ridge_sleep_need_base_auto" translatable="false">Base sleep (auto)</string>
+    <string name="vital_ridge_sleep_need_base_manual" translatable="false">Base sleep (manual)</string>
+    <!-- RS-8-02: Sleep 'Why last night' breakdown card and Sleeping heart rate row. -->
+    <string name="vital_ridge_sleep_why_title" translatable="false">Why last night</string>
+    <string name="vital_ridge_sleep_why_hours" translatable="false">Hours vs needed</string>
+    <string name="vital_ridge_sleep_why_consistency" translatable="false">Consistency</string>
+    <string name="vital_ridge_sleep_why_efficiency" translatable="false">Efficiency</string>
+    <string name="vital_ridge_sleep_why_rhr" translatable="false">Sleeping heart rate</string>
+    <string name="vital_ridge_sleep_why_rhr_value" translatable="false">%1$d bpm</string>
+    <string name="vital_ridge_sleep_why_rhr_dash" translatable="false">—</string>
+    <string name="vital_ridge_sleep_why_rhr_baseline" translatable="false">Baseline %1$d bpm</string>
+    <string name="vital_ridge_sleep_why_rhr_learning" translatable="false">%1$d of %2$d nights</string>
+    <string name="vital_ridge_sleep_why_rhr_no_baseline" translatable="false">No baseline yet</string>
+    <string name="vital_ridge_sleep_why_rhr_status_normal" translatable="false">Normal</string>
+    <string name="vital_ridge_sleep_why_rhr_status_above" translatable="false">Above</string>
+    <string name="vital_ridge_sleep_why_rhr_status_below" translatable="false">Below</string>
+    <string name="vital_ridge_sleep_why_rhr_status_learning" translatable="false">Learning your range</string>
+    <string name="vital_ridge_sleep_why_rhr_status_not_on_strap" translatable="false">Not on this strap</string>
+    <string name="vital_ridge_sleep_why_rhr_status_needs_hc" translatable="false">Needs Health Connect</string>
+    <string name="vital_ridge_sleep_why_rhr_status_missing" translatable="false">No HR data</string>
+
+    <!-- Ridge-S3: Hub 2.0, routing, About Noop Ridge, NextPass, Cycle -->
+    <string name="hub_tile_goals" translatable="false">Goals</string>
+    <string name="hub_tile_goals_empty" translatable="false">Set up</string>
+    <string name="hub_peers_title" translatable="false">Where you stand</string>
+    <string name="hub_peers_sub" translatable="false">Compare with your age and sex</string>
+    <string name="hub_food_title" translatable="false">Nutrition</string>
+    <string name="hub_food_sub" translatable="false">Calories in vs out, protein, meals</string>
+    <string name="hub_mind_title" translatable="false">Mind</string>
+    <string name="hub_mind_sub" translatable="false">Mindful days, minutes, sessions</string>
+    <string name="hub_muscle_map_title" translatable="false">Muscle map</string>
+    <string name="hub_muscle_map_sub" translatable="false">What you worked in the last 72 h</string>
+    <string name="hub_profile_sub" translatable="false">Body details, units</string>
+    <string name="hub_profile_sub_named" translatable="false">%1$s · body details, units</string>
+    <string name="hub_about_ridge_title" translatable="false">About Noop Ridge</string>
+    <string name="hub_about_ridge_sub" translatable="false">Open source · GitHub and Discord</string>
+    <string name="hub_badge_new" translatable="false">New</string>
+    <string name="hub_cycle_title" translatable="false">Cycle awareness</string>
+    <string name="hub_cycle_off" translatable="false">Off · private, on-device</string>
+    <string name="hub_cycle_on" translatable="false">On · private, on-device</string>
+    <string name="nav_week_review" translatable="false">Week in review</string>
+    <string name="nav_goal_setup" translatable="false">Goal setup</string>
+    <string name="nav_goal_new" translatable="false">New goal</string>
+    <string name="nav_goal_add" translatable="false">Add goal</string>
+    <string name="nav_goal_edit" translatable="false">Edit goal</string>
+    <string name="nav_goal_detail">Goal</string>
+    <string name="nav_achievements" translatable="false">Achievements</string>
+    <string name="next_pass_title" translatable="false">Not built yet</string>
+    <string name="next_pass_body" translatable="false">This screen keeps its v10 behaviour and gets the Ridge treatment in the next pass. Everything on the Today, Trends, Baseline, Sleep and Hub tabs works.</string>
+    <string name="next_pass_back_hub" translatable="false">Back to Hub</string>
+    <string name="next_pass_go_today" translatable="false">Go to Today</string>
+    <string name="about_ridge_page_sub" translatable="false">Built in the open</string>
+    <string name="about_ridge_page_blurb" translatable="false">A calmer, clearer way to read your strap. Your data stays on your phone.</string>
+    <string name="about_ridge_open_source_pill" translatable="false">Open source</string>
+    <string name="about_ridge_open_source_heading" translatable="false">This is an open source project</string>
+    <string name="about_ridge_open_source_body" translatable="false">Noop Ridge is free and its code is public. Anyone can read how it works, use it, and help make it better.</string>
+    <string name="about_ridge_join_in" translatable="false">Join in</string>
+    <string name="about_ridge_github_title" translatable="false">GitHub</string>
+    <string name="about_ridge_github_sub" translatable="false">Read the code, report an issue and star the project</string>
+    <string name="about_ridge_discord_title" translatable="false">Discord</string>
+    <string name="about_ridge_discord_sub" translatable="false">Chat with other users and the people building it</string>
+    <string name="about_ridge_page_footer" translatable="false">Built on open-source Android, Bluetooth and charting libraries. Noop Ridge is not a medical device and is not affiliated with WHOOP.</string>
+    <string name="about_ridge_terms_onboarding" translatable="false">Terms and onboarding</string>
+    <string name="about_ridge_terms_onboarding_sub" translatable="false">Review terms and setup walkthrough</string>
+    <string name="cycle_ridge_sub" translatable="false">Private, on-device tracking</string>
+    <string name="cycle_ridge_off_heading" translatable="false">Cycle awareness</string>
+    <string name="cycle_ridge_off_body" translatable="false">NOOP reads your nightly skin-temperature pattern to estimate your phase. Logging a period start sharpens it. Everything stays on this phone.</string>
+    <string name="cycle_ridge_turn_on" translatable="false">Turn on cycle awareness</string>
+    <string name="cycle_ridge_turn_off" translatable="false">Turn off</string>
+    <string name="cycle_ridge_log_date" translatable="false">Log %1$s</string>
+    <string name="cycle_ridge_pick_earlier" translatable="false">Pick an earlier date</string>
+    <string name="cycle_ridge_privacy_short" translatable="false">This never leaves your device. It is an estimate, not contraception or a medical prediction.</string>
+    <string name="stress_ridge_of_scale">%1$s of 3 on the autonomic-load scale</string>
+    <string name="stress_ridge_at_baseline">At your 30-day baseline</string>
+    <string name="stress_ridge_vs_baseline">%1$s vs 30-day baseline</string>
+    <string name="stress_ridge_intraday">Intraday</string>
+    <string name="stress_ridge_timeline">Today\'s timeline</string>
+    <string name="stress_ridge_settled">Settled</string>
+    <string name="stress_ridge_raised">Raised</string>
+    <string name="stress_ridge_high">High</string>
+    <string name="stress_ridge_scored_through">Scored through %1$s. Later hours need more heart-rate samples.</string>
+    <string name="stress_ridge_sustained_title">Your recent hours have stayed in the high band.</string>
+    <string name="stress_ridge_sustained_body">A few minutes of slow breathing often brings it down.</string>
+    <string name="stress_ridge_baevsky">Baevsky index</string>
+    <string name="stress_ridge_on_demand">On demand · today\'s R-R</string>
+    <string name="stress_ridge_advanced">Advanced</string>
+    <string name="stress_ridge_read_now">Read now</string>
+    <string name="stress_ridge_advanced_note">These are extra HRV lenses. They do not change the stress score above.</string>
+    <string name="stress_ridge_history">History · %1$d days</string>
+    <string name="stress_ridge_trend">Stress trend</string>
+    <string name="stress_ridge_avg_peak">avg %1$s · peak %2$s %3$s</string>
+    <string name="stress_ridge_how_eyebrow">How it\'s figured</string>
+    <string name="stress_ridge_how_derived">We compare today\'s resting heart rate and HRV with your own 30-day baseline. It reflects physical and mental load together and is not a diagnosis.</string>
+    <string name="stress_ridge_how_stored">Today\'s value is your recorded daily stress score on the 0–3 scale. It is not a diagnosis.</string>
+    <string name="stress_ridge_subtitle">Autonomic load from HRV and resting heart rate</string>
+    <string name="tonight_plan_title">Tonight\'s plan</string>
+    <string name="tonight_plan_be_in_bed_by">Be in bed by</string>
+    <string name="tonight_plan_summary">%1$s asleep · %2$s in bed · up %3$s</string>
+    <string name="tonight_plan_options">Bedtime options</string>
+    <string name="tonight_plan_options_lead">Later bedtimes cover less of your need</string>
+    <string name="tonight_plan_percent">%1$d%% of need</string>
+    <string name="tonight_plan_full_need">Full need</string>
+    <string name="tonight_plan_enough">Enough to perform well</string>
+    <string name="tonight_plan_asleep">%1$s asleep</string>
+    <string name="tonight_plan_need_title">Tonight\'s sleep need</string>
+    <string name="tonight_plan_need_short">Sleep need %1$s</string>
+    <string name="tonight_plan_base">Base sleep</string>
+    <string name="tonight_plan_effort">Effort</string>
+    <string name="tonight_plan_debt">Sleep debt</string>
+    <string name="tonight_plan_nap">Nap</string>
+    <string name="tonight_plan_how_need_works">How sleep need works</string>
+    <string name="tonight_plan_before_bed">Before bed</string>
+    <string name="tonight_plan_reminder_title">Bedtime reminder</string>
+    <string name="tonight_plan_reminder_body">A wind-down nudge at %1$s, with a Remind me button.</string>
+    <string name="tonight_plan_reminder_at">Wind-down reminder at %1$s.</string>
+    <string name="tonight_plan_counts_effort">Counts %1$d min for Effort.</string>
+    <string name="tonight_plan_counts_debt">Counts %1$d min for sleep debt.</string>
+    <string name="tonight_plan_open">Open tonight\'s plan</string>
+    <string name="tonight_plan_lights_down">Lights down. Phone down. In bed by %1$s.</string>
+    <string name="wind_down_title">Time to wind down</string>
+    <string name="wind_down_body_generic">A calm hour now helps you wake up rested.</string>
+    <string name="wind_down_remind_me">Remind me in %1$d min</string>
+    <string name="sleep_overview_title">Last night overview</string>
+    <string name="sleep_overview_intro">Your Sleep score blends these inputs, each compared with your own usual.</string>
+    <string name="sleep_naps_add">Add a nap</string>
+    <string name="sleep_naps_none_today">No naps today</string>
+    <string name="sleep_naps_today">Today</string>
+    <string name="sleep_naps_started">Nap started</string>
+    <string name="sleep_naps_ended">Nap ended</string>
+    <string name="sleep_why_rem_short">REM ran short.</string>
+    <string name="sleep_why_rem_long">More REM than usual.</string>
+    <string name="sleep_why_rem_same">REM held up.</string>
+    <string name="sleep_why_bed_late">Bedtime drifted later.</string>
+    <string name="sleep_why_bed_early">Earlier to bed.</string>
+    <string name="sleep_why_bed_same">Bedtime on time.</string>
+    <string name="sleep_why_deep_short">Deep sleep ran short.</string>
+    <string name="sleep_why_deep_long">More deep sleep than usual.</string>
+    <string name="sleep_why_deep_same">Deep sleep held up.</string>
+    <string name="sleep_why_bed_body">Lights out at %1$s; you are usually asleep by %2$s.</string>
+    <string name="sleep_why_stage_body">%1$s against your %2$s average.</string>
+    <string name="notif_v2_manage">Manage notifications</string>
+    <string name="notif_v2_sub_list">What may interrupt you</string>
+    <string name="notif_v2_sub_wrist">Buzz the strap</string>
+    <string name="notif_v2_sub_power">Protect your strap\'s battery</string>
+    <string name="notif_v2_on">On</string>
+    <string name="notif_v2_off">Off</string>
+    <string name="notif_v2_health">Health exceptions</string>
+    <string name="notif_v2_health_sub">One a day at most, and only when something moved away from your usual</string>
+    <string name="notif_v2_strap">Strap alerts</string>
+    <string name="notif_v2_strap_sub">Low battery and fully charged</string>
+    <string name="notif_v2_charge">Charge ready</string>
+    <string name="notif_v2_charge_sub">One note when your morning Charge lands</string>
+    <string name="notif_v2_workout">Post-workout summary</string>
+    <string name="notif_v2_workout_sub">A short note when a workout ends, with its Effort</string>
+    <string name="notif_v2_target">Optimal strain reached</string>
+    <string name="notif_v2_target_sub">Once a day, when your Effort reaches the target range</string>
+    <string name="notif_v2_move">Movement nudge</string>
+    <string name="notif_v2_move_sub">A nudge after a long sit</string>
+    <string name="notif_v2_wrist">Wrist alerts</string>
+    <string name="notif_v2_wrist_sub">Buzz the strap when apps notify, calls and timers</string>
+    <string name="notif_v2_power_sub">Syncs the strap less often when its battery runs low</string>
+    <string name="notif_v2_quiet">Quiet hours</string>
+    <string name="notif_v2_quiet_sub">Wrist alerts stay silent inside this window</string>
+    <string name="notif_v2_starts">Starts</string>
+    <string name="notif_v2_ends">Ends</string>
+    <string name="notif_v2_earlier">%1$s: earlier</string>
+    <string name="notif_v2_later">%1$s: later</string>
+    <string name="notif_v2_lower">%1$s: lower</string>
+    <string name="notif_v2_higher">%1$s: higher</string>
+    <string name="tonight_card_banks">Banks %1$sh.</string>
+    <string name="tonight_card_banks_debt">Banks %1$sh and clears your sleep debt.</string>
+    <string name="tonight_card_plan_row">Tonight\'s plan</string>
+    <string name="notif_v2_buzz_note">Use the switch to turn a notification on or off. The strap icon sets whether it also buzzes the strap: green means it does, grey means phone only.</string>
+    <string name="notif_v2_buzz_label">Also buzz the strap for %1$s</string>
+    <string name="jr_v2_sub">Log your day. NOOP finds what affects what.</string>
+    <string name="jr_v2_yesterdays">Yesterday\'s habits</string>
+    <string name="jr_v2_habits">Habits</string>
+    <string name="jr_v2_day">%1$s · %2$s</string>
+    <string name="jr_v2_edit">Edit</string>
+    <string name="jr_v2_done">Done</string>
+    <string name="jr_v2_restore">Restore</string>
+    <string name="jr_v2_yes">Yes</string>
+    <string name="jr_v2_no">No</string>
+    <string name="jr_v2_add">＋  Add a custom item</string>
+    <string name="jr_q_alcohol">Alcohol</string>
+    <string name="jr_q_caffeine">Late caffeine</string>
+    <string name="jr_q_ate_late">Ate close to bedtime</string>
+    <string name="jr_q_magnesium">Magnesium</string>
+    <string name="jr_q_screen">Screens in bed</string>
+    <string name="jr_q_sauna">Sauna</string>
+    <string name="jr_q_shared_bed">Shared your bed</string>
+    <string name="jr_q_read">Read before bed</string>
+    <string name="jr_q_sick">Sick or ill</string>
+    <string name="jr_q_stressed">Stressed</string>
+    <string name="jr_cost_eyebrow">Activity cost</string>
+    <string name="jr_cost_title">What each activity costs your recovery</string>
+    <string name="jr_cost_solid">Solid</string>
+    <string name="jr_cost_building">Building</string>
+    <string name="jr_cost_charge">%1$s Charge</string>
+    <string name="jr_cost_days">%1$d d</string>
+    <string name="jr_exp_local">LOCAL ONLY</string>
+    <string name="jr_exp_test">Test</string>
+    <string name="jr_exp_against">Against · for</string>
+    <string name="jr_v2_caffeine_blurb">Log a coffee, tea or energy drink and NOOP estimates how much may still be active.</string>
+    <string name="compare_v2_signal">Signal %1$s: %2$s. Change</string>
+    <string name="compare_v2_scale_note">Each signal uses its own scale, so line height compares patterns, not equal units.</string>
+    <string name="trends_v2_charge">Charge</string>
+    <string name="trends_v2_effort">Effort</string>
+    <string name="trends_v2_rest">Rest</string>
+    <string name="trends_v2_sleep">Sleep</string>
+    <string name="trends_v2_rhr">Resting HR</string>
+    <string name="trends_v2_hrv">HRV</string>
+    <string name="trends_v2_recovery">Recovery</string>
+    <string name="trends_v2_avg_was">avg %1$s · was %2$s</string>
+    <string name="trends_v2_effort_group">Workouts, calories, load, intensity</string>
+    <string name="trends_v2_recovery_group">Charge, sleep, heart, mindfulness</string>
+    <string name="trends_v2_expanded">Expanded</string>
+    <string name="trends_v2_collapsed">Collapsed</string>
+    <string name="trends_v2_workouts_eyebrow">Workouts · minutes per day</string>
+    <string name="trends_v2_minutes">%1$d minutes</string>
+    <string name="trends_v2_workouts_sub">%1$d workouts, %2$s a day</string>
+    <string name="trends_v2_min">%1$d min</string>
+    <string name="trends_v2_all_workouts">See all workouts ›</string>
+    <string name="trends_v2_mind_eyebrow">Mindfulness · daily minutes</string>
+    <string name="trends_v2_mind_title">Days this week: %1$d · %2$d min</string>
+    <string name="trends_v2_mind_sub">%1$d sessions, %2$s a day</string>
+    <string name="trends_v2_stat_minutes">Minutes</string>
+    <string name="trends_v2_stat_sessions">Sessions</string>
+    <string name="trends_v2_stat_days">Days</string>
+    <string name="trends_v2_days_of">%1$d of %2$d</string>
+    <string name="trends_v2_hard_days">Hard days</string>
+    <string name="trends_v2_week_title">Today and Your Week</string>
+    <string name="trends_v2_flag">Worth a look: %1$s against last week.</string>
+    <string name="wkt_v2_edit_a11y">Edit workout</string>
+    <string name="wkt_v2_chip_route">Route: phone GPS</string>
+    <string name="wkt_v2_effort">Workout effort</string>
+    <string name="wkt_v2_line_hard">Most of it was hard work.</string>
+    <string name="wkt_v2_line_easy">Mostly easy going.</string>
+    <string name="wkt_v2_line_moderate">A steady, moderate session.</string>
+    <string name="wkt_v2_time">Time</string>
+    <string name="wkt_v2_distance">Distance</string>
+    <string name="wkt_v2_avg_bpm">Avg bpm</string>
+    <string name="wkt_v2_peak_bpm">Peak bpm</string>
+    <string name="wkt_v2_kcal">kcal</string>
+    <string name="wkt_v2_pace">Avg pace /%1$s</string>
+    <string name="wkt_v2_steps">Steps</string>
+    <string name="wkt_v2_zones">Time in zones</string>
+    <string name="wkt_v2_zones_title">Most time in Zone %1$d</string>
+    <string name="wkt_v2_zones_total">%1$s total</string>
+    <string name="wkt_v2_zone">Zone %1$d</string>
+    <string name="wkt_v2_range">%1$d–%2$d bpm</string>
+    <string name="wkt_v2_zones_import">Zone split imported from WHOOP.</string>
+    <string name="wkt_v2_zones_estimated">Zones from estimated max HR %1$d bpm.</string>
+    <string name="wkt_v2_zones_set">Zones from your max HR %1$d bpm.</string>
+    <string name="wkt_v2_set_max">Set a measured max</string>
+    <string name="wkt_v2_hrr">Heart-rate recovery · 60 s</string>
+    <string name="wkt_v2_hrr_typical">Your typical: %1$s bpm over %2$d sessions</string>
+    <string name="wkt_v2_hrr_later">%1$d min %2$s</string>
+    <string name="wkt_v2_hrr_short">HRR 60 s</string>
+    <string name="wkt_v2_cost">What it costs</string>
+    <string name="wkt_v2_cost_lower">Expect Charge about %1$d lower tomorrow</string>
+    <string name="wkt_v2_cost_higher">Your Charge tends to be about %1$d higher the next morning</string>
+    <string name="wkt_v2_cost_flat">Little effect on next-morning Charge</string>
+    <string name="wkt_v2_next_charge">Next-morning Charge</string>
+    <string name="wkt_v2_back_to_normal">Back to normal</string>
+    <string name="wkt_v2_days">~%1$d d</string>
+    <string name="wkt_v2_effort_added">Effort added</string>
+    <string name="wkt_v2_cost_note">An average from your own history (%1$d sessions of this sport).</string>
+    <string name="wkt_v2_plan_tonight">Plan tonight</string>
+    <string name="wkt_v2_vs_last">Vs your last session</string>
+    <string name="wkt_v2_last">Last</string>
+    <string name="wkt_v2_this">This</string>
+    <string name="wkt_v2_feel">How hard did it feel?</string>
+    <string name="wkt_v2_rpe_unset">Rate it 1 to 10</string>
+    <string name="wkt_v2_rpe_value">RPE %1$d · %2$s</string>
+    <string name="wkt_v2_rpe_easy">Easy</string>
+    <string name="wkt_v2_rpe_moderate">Moderate</string>
+    <string name="wkt_v2_rpe_hard">Hard</string>
+    <string name="wkt_v2_rpe_max">All out</string>
+    <string name="wkt_v2_note_hint">Notes: how it went, conditions, anything odd</string>
+    <string name="wkt_v2_edit">Edit</string>
+    <string name="wkt_v2_merge">Merge</string>
+    <string name="wkt_v2_merge_title">Merge these sessions?</string>
+    <string name="wkt_v2_merge_body">This session will be joined with %1$s, %2$s. This cannot be undone.</string>
+    <string name="wkt_v2_cancel">Cancel</string>
+    <string name="wkt_v2_ask_sage">Ask Sage</string>
+    <string name="sleep_ridge_stagebreak_inbed">In bed</string>
+    <string name="sleep_ridge_stagebreak_efficiency">Efficiency</string>
+    <string name="nap_ridge_add_title">Add nap</string>
+    <string name="nap_ridge_activity">Activity type</string>
+    <string name="nap_ridge_save_new">Save nap</string>
+    <string name="nap_ridge_add_note">Heart rate for this window comes from the strap. The nap is added to that day\'s sleep.</string>
+    <string name="wkt_v2_bpm_pair">%1$d → %2$d bpm</string>
+    <string name="wkt_v2_bpm_delta">%1$s bpm</string>
+    <plurals name="nap_ridge_count">
+        <item quantity="one">%1$d nap</item>
+        <item quantity="other">%1$d naps</item>
+    </plurals>
+    <string name="onb_hist_main">Your main sources</string>
+    <string name="onb_hist_other">Other apps and files</string>
+    <string name="onb_hist_sub">Import what you already have so your baselines start on day one. All of it is optional.</string>
+    <string name="onb_hist_noop_forks">Ridge supports backups from %1$s and %2$s.</string>
+    <string name="goal_pace_about_weeks">about %1$d weeks</string>
+    <string name="goal_pace_summary_weeks">%1$s pace · about %2$d weeks</string>
+    <string name="onb_hist_openstrap_d">OpenStrap Edge backups are supported.</string>
+    <string name="data_ridge_openstrap" translatable="false">OpenStrap</string>
+    <string name="data_ridge_openstrap_d">Days, sleeps and workouts from an OpenStrap Edge backup. Nothing already here is replaced.</string>
+    <string name="data_ridge_openstrap_b">Import backup</string>
+    <string name="data_ridge_openstrap_count">%1$d days</string>
+    <string name="onb_hist_foot">Files are read on this phone and nothing is uploaded. Anything you skip now can be added later in Hub › Your data.</string>
+    <string name="onb_hist_whoop_d">Your official WHOOP data export.</string>
+    <string name="onb_hist_noop_d">Restore a Noop backup file.</string>
+    <string name="onb_hist_hc_d">Steps, sleep, weight and more from your other apps.</string>
+    <string name="onb_hist_hc_missing">Install Health Connect to sync from your other apps.</string>
+    <string name="onb_hist_apple_t">Apple Health export</string>
+    <string name="onb_hist_apple_d">An export file from an iPhone.</string>
+    <string name="onb_hist_nutri_t">Nutrition CSV</string>
+    <string name="onb_hist_nutri_d">Calories and macros from any tracker that exports CSV.</string>
+    <string name="onb_hist_oura_d">Your Oura export file.</string>
+    <string name="onb_hist_fitbit_d">Your Fitbit export file.</string>
+    <string name="onb_hist_garmin_d">Your Garmin export file.</string>
+    <string name="onb_hist_mi_d">Your Mi Band export file.</string>
+    <string name="onb_hist_hevy_d">Lifting logs from Hevy.</string>
+    <string name="onb_hist_lift_d">Lifting logs from Liftosaur.</string>
+    <string name="onb_hist_gpx_t">GPX, TCX or FIT files</string>
+    <string name="onb_hist_gpx_d">Runs, rides and walks from a GPS watch or app.</string>
+    <string name="onb_hist_import">Import</string>
+    <string name="onb_hist_restore">Restore</string>
+    <string name="onb_hist_connect">Connect</string>
+    <string name="onb_hist_working">Working…</string>
+    <string name="onb_hist_imported">Imported</string>
+    <string name="onb_you_title">A little about you</string>
+    <string name="onb_you_sub">The maths needs these. Each one says why it is asked.</string>
+    <string name="onb_you_age_t">Age</string>
+    <string name="onb_you_age_d">For VO₂ max, fitness age and max HR</string>
+    <string name="onb_you_younger">Younger</string>
+    <string name="onb_you_older">Older</string>
+    <string name="onb_you_sex_d">Age norms differ, so body and fitness age use it</string>
+    <string name="onb_you_hr_t">Max heart rate · %1$d bpm</string>
+    <string name="onb_you_hr_d">Sets your HR zones, which drive Effort</string>
+    <string name="onb_you_hr_age">Estimate from age</string>
+    <string name="onb_you_hr_known">I know mine</string>
+    <string name="onb_you_body">Body and units</string>
+    <string name="onb_you_foot">Stored on this phone only. Change any of it later in Settings.</string>
+    <string name="onb_sage_what_t">What Sage does</string>
+    <string name="onb_sage_what_d">Answers questions about your days and writes a short morning brief, using your own scores, sleep and workouts.</string>
+    <string name="onb_sage_key_t">Bring your own key</string>
+    <string name="onb_sage_key_d">Connect Claude, Gemini or OpenAI with your own API key, or run a local model on your network. No Noop account.</string>
+    <string name="onb_sage_foot">Sage is not medical advice. You can connect or disconnect it any time from Hub.</string>
+    <string name="onb_plan_sub_v2">Readiness blends your Charge and Rest into one of five stages. Today’s plan turns your Charge into an Effort target and a sleep goal.</string>
+    <string name="onb_plan_example_v2">Keep Effort under %1$s and aim for at least %2$s of sleep tonight.</string>
+    <string name="onb_cal_vo2_t">VO₂ max and ages</string>
+    <string name="onb_cal_vo2_when">Few weeks</string>
+    <string name="onb_cal_vo2_d">Baseline fills these in as your data builds.</string>
+    <string name="trends_v2_legend_normal">your normal</string>
+    <string name="trends_v2_your_range">Your range %1$s–%2$s</string>
+    <string name="trends_v2_explore_insights">Explore Insights</string>
+    <string name="trends_v2_explore_sub">Dive deeper · Compare · Intelligence</string>
+    <string name="trends_v2_active_share">Active is %1$s of your burn</string>
+    <string name="trends_v2_sub_week">Avg %1$s %2$s this week</string>
+    <string name="trends_v2_sub_week_up">Avg %1$s %2$s this week, up %3$s</string>
+    <string name="trends_v2_sub_week_down">Avg %1$s %2$s this week, down %3$s</string>
+    <string name="trends_v2_sub_week_same">Avg %1$s %2$s this week, same as last</string>
+    <string name="explore_ridge_band_usual" translatable="false">Shaded band is your usual range: %1$s–%2$s</string>
+    <string name="explore_avg_label">Avg</string>
+    <string name="explore_avg_title">Monthly Average</string>
+    <string name="explore_avg_body">Each point on the line is the average of one calendar month. Your daily readings stay as faded dots.</string>
+    <string name="explore_avg_longer">Available from 3M and longer.</string>
+    <string name="explore_avg_show">Show monthly average</string>
+    <string name="explore_avg_needs">Monthly average needs 3M or longer</string>
+    <string name="explore_avg_what">What is Avg?</string>
+    <string name="explore_avg_note_one">%1$d month · faded dots are daily readings</string>
+    <string name="explore_avg_note_many">%1$d months · faded dots are daily readings</string>
+    <string name="today_driver_debt_hm">%1$dh %2$dm</string>
+    <string name="today_driver_debt_m">%1$dm</string>
+    <string name="today_driver_sleep_debt">%1$d%% need · %2$s debt</string>
+    <string name="sleep_overview_shaped">What shaped your score</string>
+    <string name="sleep_overview_hours_detail">%1$s asleep against your need of %2$s.</string>
+    <string name="sleep_overview_consistency_detail">Bedtime and wake time against your usual.</string>
+    <string name="sleep_overview_efficiency_detail">Share of your time in bed that you were asleep.</string>
+    <string name="explore_sum_daily_avg">Daily average</string>
+    <string name="explore_sum_monthly_avg">Monthly average</string>
+    <string name="explore_sum_lowest">Lowest</string>
+    <string name="explore_sum_highest">Highest</string>
+    <string name="explore_sum_span">Last %1$d days</string>
+    <string name="explore_sum_all">All time</string>
+    <string name="intervals_total_left">%1$d min %2$d s total · %3$s left</string>
+    <string name="hub_interval_sub">Silent haptic HIIT on your strap</string>
+    <string name="profile_weight_info_trend">Calculations such as VO₂ max and calories use your trend weight, %1$s, so one reading does not swing them.</string>
+    <string name="charge_tile_sleep_quality">Sleep quality</string>
+    <string name="charge_tile_asleep">%1$s asleep</string>
+    <string name="charge_tile_no_sleep">No sleep recorded</string>
+    <string name="charge_tile_sleep_debt">Sleep debt</string>
+    <string name="charge_tile_of_need">Slept %1$d%% of need</string>
+    <string name="charge_tile_not_scored">Not scored for this night</string>
+    <string name="today_activity_breathing">Breathing</string>
+    <string name="today_activity_body_scan">Body scan</string>
+    <string name="today_activity_meditation">Meditation</string>
+    <string name="achievement_widget_view">View achievement</string>
+    <string name="backup_ridge_subtitle">Your history, in a folder you choose.</string>
+    <string name="backup_ridge_note">Backups are unencrypted. If this folder syncs to Drive or Dropbox, your health data goes with it.</string>
+    <string name="backup_ridge_working">Working…</string>
+    <string name="backup_ridge_now">Back up now</string>
+    <string name="backup_ridge_no_folder">No folder chosen yet</string>
+    <string name="backup_ridge_choose">Choose</string>
+    <string name="backup_ridge_change">Change</string>
+    <string name="backup_ridge_time_sub">Roughly when it runs (best effort)</string>
+    <string name="backup_ridge_restore_one">Restore</string>
+    <string name="explore_sum_span_months">Last %1$d months</string>
+    <string name="widgets_jiggle_hint">Drag to rearrange, tap × to remove, or tap a widget you can change.</string>
+    <string name="widgets_library_hint">Tap + to add. Press and hold on Today to move or remove.</string>
+    <string name="widgets_remove_from_today">Remove %1$s from Today</string>
+    <string name="widgets_add_to_today">Add %1$s to Today</string>
+    <string name="food_meal_breakfast">Breakfast</string>
+    <string name="food_meal_lunch">Lunch</string>
+    <string name="food_meal_dinner">Dinner</string>
+    <string name="food_meal_not_logged">Not logged</string>
+    <string name="food_nothing_from_health_connect">Nothing from Health Connect yet today.</string>
+    <string name="mind_white_noise">Noise</string>
+    <string name="mind_stress_nudge">Stress is running high. Take %1$d minutes on the ridge?</string>
+    <string name="mind_session_length">%1$d min</string>
+    <string name="goal_lt_eyebrow_age">Age · Long-term</string>
+    <string name="goal_lt_younger">Get younger</string>
+    <string name="goal_lt_off">Off</string>
+    <string name="goal_lt_off_line">Bring your body age down. Not started yet.</string>
+    <string name="goal_lt_off_body">A short guided set-up picks your body-age target and the habits that move it, then tracks them from your data.</string>
+    <string name="goal_lt_setup_younger">Set up Get younger</string>
+    <string name="goal_lt_add_choose">Choose a different long-term goal</string>
+    <string name="goal_lt_add_choose_sub">Weight, VO₂ max, resting HR, a race…</string>
+    <string name="goal_lt_checkin">Weekly check-in each %1$s.</string>
+    <string name="goal_lt_open">%1$s. Open goal</string>
+    <string name="goal_lt_off_a11y">Get younger. Not set up. Start the guided set-up</string>
+    <string name="goal_lt_drivers">What’s moving your body age (years)</string>
+    <string name="goal_detail_eyebrow">Primary · Long-term</string>
+    <string name="goal_detail_eyebrow_ended">Ended · Long-term</string>
+    <string name="goal_detail_ended">Goal ended on %1$s. Your progress and history are kept.</string>
+    <string name="goal_detail_the_goal">The goal</string>
+    <string name="goal_detail_from_to">From %1$s to %2$s in %3$d weeks.</string>
+    <string name="goal_detail_calendar_age">Calendar age %1$d.</string>
+    <string name="goal_detail_start">Start</string>
+    <string name="goal_detail_end">End</string>
+    <string name="goal_day_of_week">Day %1$d/7</string>
+    <string name="goal_detail_week_of">Week %1$d of %2$d</string>
+    <plurals name="goal_detail_weeks_left"><item quantity="one">%1$d week left</item><item quantity="other">%1$d weeks left</item></plurals>
+    <string name="goal_detail_progress">Progress so far</string>
+    <string name="goal_detail_now">%1$s now · %2$s so far</string>
+    <string name="goal_detail_now_bare">now · %1$s so far</string>
+    <string name="goal_detail_waiting">Waiting for enough data to measure this goal.</string>
+    <string name="goal_detail_reached_on">Reached %1$s</string>
+    <string name="goal_detail_due">Due %1$s</string>
+    <string name="goal_detail_summit">Summit · %1$s</string>
+    <string name="goal_detail_early">early %1$s</string>
+    <string name="goal_detail_mid">mid %1$s</string>
+    <string name="goal_detail_late">late %1$s</string>
+    <string name="goal_detail_activities">Activities &amp; tracking</string>
+    <string name="goal_detail_this_week">This week</string>
+    <string name="goal_detail_of">of %1$s</string>
+    <string name="goal_detail_no_habits">No weekly habits under this goal.</string>
+    <string name="goal_detail_tracked">Tracked from your strap</string>
+    <string name="goal_detail_edit">Edit goal</string>
+    <string name="goal_detail_end_goal">End goal</string>
+    <string name="goal_detail_end_title">End this goal?</string>
+    <string name="goal_detail_end_body">You’re in week %1$d of %2$d. Ending it stops tracking and reminders. Your progress and history stay in Goals.</string>
+    <string name="goal_detail_keep">Keep going</string>
+    <string name="goal_detail_back">Back to Goals</string>
+    <string name="goal_detail_unit_body_age">body age</string>
+    <string name="goal_detail_unit_rhr">resting HR</string>
+    <string name="goal_detail_unit_vo2">VO₂ max</string>
+    <string name="goal_detail_unit_regularity">sleep regularity</string>
+    <string name="goal_detail_unit_stress">stress</string>
+    <string name="goal_status_on_pace">On pace</string>
+    <string name="goal_status_close">Close</string>
+    <string name="goal_status_behind">Behind</string>
+    <string name="goal_status_reached">Reached</string>
+    <string name="goal_status_no_data">No data yet</string>
+    <string name="goal_status_paused">Paused</string>
+    <string name="backup_ridge_restore_h">Restore</string>
+    <string name="backup_ridge_restore_sub">Bring history back from a backup or an export. Days you already have are kept.</string>
+    <string name="backup_ridge_restore_note">Restoring a Noop backup replaces this device\'s data. Files are read on this phone and nothing is uploaded.</string>
+    <string name="backup_ridge_whoop_d">Your official WHOOP data export.</string>
+    <string name="backup_ridge_noop_d">Restore a Noop backup file.</string>
+    <string name="backup_ridge_noop_kinds">Ridge supports backups from %1$s and %2$s.</string>
+    <string name="backup_ridge_openstrap_d">OpenStrap Edge backups are supported.</string>
+    <string name="backup_ridge_import">Import</string>
+    <string name="backup_ridge_imported">Imported</string>
+    <string name="backup_ridge_restore_b">Restore</string>
+    <string name="backup_ridge_restored">Restored</string>
+    <string name="backup_ridge_row_a11y">%1$s from %2$s</string>
+    <string name="backup_ridge_row_done_a11y">%1$s, %2$s</string>
+    <string name="gy_step2_intro">Pick how hard to push and how long to take. Ridge then picks the changes worth the most to you, at a pace people really keep up.</string>
+    <string name="gy_plan_outcome">PLAN OUTCOME</string>
+    <string name="gy_weeks">WEEKS</string>
+    <string name="gy_target">TARGET</string>
+    <string name="gy_outcome">OUTCOME</string>
+    <string name="gy_at_pace">at a %1$s pace</string>
+    <string name="gy_tick_a_change">tick a change</string>
+    <string name="gy_body_age_from">body age, from %1$.1f</string>
+    <string name="gy_to_see_outcome">to see the outcome</string>
+    <string name="gy_younger_than_now">younger than now</string>
+    <string name="gy_younger_under_age">younger, %1$.1f under age %2$d</string>
+    <string name="gy_years_unit">yrs</string>
+    <string name="gy_step3_intro">Ridge has picked the changes worth the most at your pace. Tick or untick any of them and the target above updates.</string>
+    <string name="gy_step3_footnote">Changes overlap, so the plan’s total is less than the rows added up. Paces are typical of people who made the same changes; people differ. Ridge re-checks every week.</string>
+    <string name="gy_target_body_age">TARGET BODY AGE</string>
+    <string name="gy_target_sub">In %1$d weeks · %2$.1f years younger than now</string>
+    <string name="gy_tick_for_target">Tick a change to set a target</string>
+    <string name="gy_driver_years">−%1$.1f yr</string>
+    <string name="gy_review_pace">%1$s pace · likely in about %2$d weeks</string>
+    <string name="mind_sound_off">Sound</string>
+    <string name="mind_deep_tone">Deep tone</string>
+    <string name="health_connect_category_mindfulness">Mindfulness</string>
+    <string name="health_connect_category_mindfulness_detail">Meditation and mindfulness sessions from Headspace and other apps.</string>
+    <string name="goal_calorie_figure">Your goal is about %1$s kcal a day. Eating %2$s to %3$s kcal counts as a hit.</string>
+    <string name="jr_ridge_total_today">Total today: %1$d mg</string>
+    <string name="jr_ridge_total_unknown">(%1$d logged without an amount, not counted)</string>
+    <!-- RS-12b: Today widgets -->
+    <string name="widgets_section_small">Small</string>
+    <string name="widgets_section_tall">Tall</string>
+    <string name="widgets_section_wide">Wide</string>
+    <string name="widgets_section_large">Large</string>
+    <string name="widget_water">Hydration</string>
+    <string name="widget_energy">Energy balance</string>
+    <string name="widget_caffeine">Caffeine</string>
+    <string name="widget_caffeine_active">Caffeine active</string>
+    <string name="widget_steps">Steps</string>
+    <string name="widget_mindful">Mindful minutes</string>
+    <string name="widget_supplements">Supplements</string>
+    <string name="widget_bedtime">Bedtime</string>
+    <string name="widget_body_age">Body age</string>
+    <string name="widget_weight">Weight</string>
+    <string name="widget_battery">Strap battery</string>
+    <string name="widget_calories">Calories eaten</string>
+    <string name="widget_energy_rings">Energy rings</string>
+    <string name="widget_effort">Effort</string>
+    <string name="widget_zone2">Zone 2 minutes</string>
+    <string name="widget_zone45">Zone 4 &amp; 5 minutes</string>
+    <string name="widget_last_night">Last night</string>
+    <string name="widget_goals">Goals today</string>
+    <string name="widget_weekly_goals">Weekly goals</string>
+    <string name="widget_monthly_goals">Monthly goals</string>
+    <string name="widget_get_younger">Get younger</string>
+    <string name="widget_achievement">Achievement</string>
+    <string name="widget_achievement_ring">Achievement · ring</string>
+    <string name="widget_achievement_bar">Achievement · bar</string>
+    <string name="widget_achievement_detail">Achievement · detail</string>
+    <string name="widget_targets">Targets</string>
+    <string name="widget_heat_day">Heat day</string>
+    <string name="widget_burned">Calories burned</string>
+    <string name="widget_kg_lifted">Weight lifted</string>
+    <string name="widget_bedtime_countdown">Bedtime countdown</string>
+    <string name="widget_any_metric">Any metric</string>
+    <string name="widget_water_glass">Water glass</string>
+    <string name="widget_week">7 days · any</string>
+    <string name="widget_muscle_load">Muscle load</string>
+    <string name="widget_caffeine_curve">Caffeine curve</string>
+    <string name="widget_energy_bars">Eaten and burned</string>
+    <string name="widget_burn_up">Burn-up · any target</string>
+    <string name="widget_burned_target">Burned target</string>
+    <string name="widget_steps_target">Steps target</string>
+    <string name="widget_limit">Limit · any</string>
+    <string name="widget_detox">Detox countdown</string>
+    <string name="wm_rhr">Resting heart rate</string>
+    <string name="wm_rhr_short">RHR</string>
+    <string name="wm_hrv">HRV</string>
+    <string name="wm_charge">Charge</string>
+    <string name="wm_effort">Effort</string>
+    <string name="wm_stress">Stress</string>
+    <string name="wm_resp">Breathing rate</string>
+    <string name="wm_resp_short">Breathing</string>
+    <string name="wm_spo2">Blood oxygen</string>
+    <string name="wm_spo2_short">SpO₂</string>
+    <string name="wm_sleep">Sleep</string>
+    <string name="wm_efficiency">Sleep efficiency</string>
+    <string name="wm_efficiency_short">Efficiency</string>
+    <string name="wm_steps">Steps</string>
+    <string name="wm_active">Active energy</string>
+    <string name="wm_active_short">Active</string>
+    <string name="wm_avg_hr">Average heart rate</string>
+    <string name="wm_avg_hr_short">Avg HR</string>
+    <string name="wm_skin">Skin temperature change</string>
+    <string name="wm_skin_short">Skin temp</string>
+    <string name="wm_mood">Mood</string>
+    <string name="wm_vo2">VO₂ max</string>
+    <string name="wm_weight">Weight</string>
+    <string name="wm_kg_weeks">Weight lifted, last 4 weeks</string>
+    <string name="wm_kg_short">this week</string>
+    <string name="wm_protein">Protein</string>
+    <string name="wt_active">Active minutes · week</string>
+    <string name="wl_kcal">Calories eaten</string>
+    <string name="wl_sugar">Sugar</string>
+    <string name="wl_sodium">Sodium</string>
+    <string name="wl_satfat">Saturated fat</string>
+    <string name="wl_title">%1$s limit</string>
+    <string name="wd_caffeine">No caffeine</string>
+    <string name="wd_alcohol">No alcohol</string>
+    <string name="wd_sugar">No added sugar</string>
+    <string name="wd_nicotine">No nicotine</string>
+    <string name="wd_social">No social media</string>
+    <string name="wd_takeaway">No takeaways</string>
+    <string name="wd_days_left">days left</string>
+    <string name="wd_day_left">day left</string>
+    <string name="wd_done">done</string>
+    <string name="wd_ends">Ends %1$s</string>
+    <string name="wd_length_done">%1$d days done</string>
+    <string name="wd_day_of">Day %1$d of %2$d</string>
+    <string name="wd_starts_today">Starts today</string>
+    <string name="wd_restart">Start again from today</string>
+    <string name="wd_pick">Pick a detox</string>
+    <string name="wd_pick_sub">Days count on their own. A logged coffee or drink starts a caffeine or alcohol run again.</string>
+    <string name="wd_length">Length in days</string>
+    <string name="wp_pick_metric">Pick a metric</string>
+    <string name="wp_pick_metric_sub">The latest reading, with the change from the one before.</string>
+    <string name="wp_pick_week_sub">Bars for daily totals, a line for readings.</string>
+    <string name="wp_pick_target">Pick a target</string>
+    <string name="wp_pick_target_sub">Progress against an even pace to your daily target.</string>
+    <string name="wp_target_value">Target %1$s</string>
+    <string name="wp_no_target">No target yet</string>
+    <string name="wp_pick_limit">Pick a limit</string>
+    <string name="wp_pick_limit_sub">The bar turns orange near the limit and red over it.</string>
+    <string name="wp_max_value">Max %1$s</string>
+    <string name="wp_your_limit">Your limit</string>
+    <string name="wp_choose_targets">Choose your targets</string>
+    <string name="wp_choose_targets_sub">Each one shows as a bar against your goal or limit.</string>
+    <string name="wp_done">Done</string>
+    <string name="wp_change">Change what this widget shows</string>
+    <string name="ws_litres">litres</string>
+    <string name="ws_kcal">kcal</string>
+    <string name="ws_kcal_net">kcal net</string>
+    <string name="ws_steps">steps</string>
+    <string name="ws_min">min</string>
+    <string name="ws_mg">mg</string>
+    <string name="ws_mg_active">mg active</string>
+    <string name="ws_per_week">%1$s / week</string>
+    <string name="ws_to_bed">to bed</string>
+    <string name="ws_bedtime">bedtime</string>
+    <string name="ws_now">Now</string>
+    <string name="ws_supplements">supplements</string>
+    <string name="ws_body_age">body age</string>
+    <string name="ws_strap">strap</string>
+    <string name="ws_heat_day">heat day</string>
+    <string name="ws_eaten">Eaten</string>
+    <string name="ws_burned">Burned</string>
+    <string name="ws_avg_steps">avg steps</string>
+    <string name="ws_avg_sleep">avg sleep</string>
+    <string name="ws_avg_active">avg active kcal</string>
+    <string name="ws_no_load">No load yet</string>
+    <string name="ws_on_pace">On pace</string>
+    <string name="ws_limit_suffix">%1$s limit</string>
+    <string name="ws_add_water">Add 250 ml of water</string>
+    <string name="ws_add_coffee">Add a coffee, 95 mg</string>
+    <string name="ws_weeks_left">%1$d weeks left</string>
+    <string name="ws_no_body_age_goal">No Get younger goal yet</string>
+    <string name="ws_burn_a11y">%1$s, %2$s of %3$s</string>
+    <string name="ws_curve_a11y">About %1$d mg of caffeine active now, about %2$d mg by bedtime</string>
+    <string name="widgets_library_title">Edit widgets</string>
+
+    <!-- RS-12c -->
+    <string name="rs12c_range_7d">7 days</string>
+    <string name="rs12c_range_30d">30 days</string>
+    <string name="rs12c_range_60d">60 days</string>
+    <string name="rs12c_band_light">Light</string>
+    <string name="rs12c_band_moderate">Moderate</string>
+    <string name="rs12c_band_high">High</string>
+    <string name="rs12c_band_all_out">All out</string>
+    <string name="rs12c_band_none">No workouts</string>
+    <string name="rs12c_hero_lead_one">Average Effort across 1 workout. %1$s took the most time.</string>
+    <string name="rs12c_hero_lead_many">Average Effort across %1$d workouts. %2$s took the most time.</string>
+    <string name="rs12c_hero_empty">Nothing recorded in this range yet.</string>
+    <string name="rs12c_stat_workouts">Workouts</string>
+    <string name="rs12c_stat_time">Time</string>
+    <string name="rs12c_stat_calories">Calories</string>
+    <string name="rs12c_stat_zones45">Zones 4–5</string>
+    <string name="rs12c_stat_this_week">this week</string>
+    <string name="rs12c_stat_per_week">%1$s a week</string>
+    <string name="rs12c_stat_min_each">%1$dm each</string>
+    <string name="rs12c_stat_kcal_each">%1$s each</string>
+    <string name="rs12c_stat_cardio_only">Cardio only</string>
+    <string name="rs12c_top_workouts">Top workouts</string>
+    <string name="rs12c_by_time">by time</string>
+    <string name="rs12c_no_workouts_range">No workouts in this range.</string>
+    <string name="rs12c_cal_burned">Calories burned</string>
+    <string name="rs12c_cal_less">Less</string>
+    <string name="rs12c_cal_more">More</string>
+    <string name="rs12c_end_confirm_title">End and save this workout?</string>
+    <string name="rs12c_keep_going">Keep going</string>
+    <string name="rs12c_end_and_save">End &amp; save</string>
+    <string name="rs12c_end_workout">End workout</string>
+    <string name="rs12c_page_range">%1$d–%2$d of %3$d</string>
+    <string name="rs12c_no_sessions">No sessions</string>
+    <string name="rs12c_prev_sessions">Previous sessions</string>
+    <string name="rs12c_next_sessions">Next sessions</string>
+    <string name="rs12c_start_hint">Your strap records heart rate for the whole session. Effort is added when you end it.</string>
+    <string name="rs12c_volume_drag_hint">Volume is sets × reps × weight. Drag across bars to inspect.</string>
+    <string name="rs12c_times_count">× %1$d</string>
+    <string name="rs12c_merge_count">Merge (%1$d)</string>
+    <string name="rs12c_delete_count">Delete (%1$d)</string>
+    <string name="rs12c_sessions_total">%1$d total</string>
+    <string name="rs12c_select">Select</string>
+    <!-- RS-12f -->
+    <string name="rs12f_backup_title">Backup &amp; restore</string>
+    <string name="rs12f_backup_subtitle">Keep a copy on a schedule, or restore from one.</string>
+    <string name="rs12f_backup_stale">Auto-backup hasn\'t run in a few days. Check the backup folder is still available.</string>
+    <string name="rs12f_backup_backing_up">Backing up…</string>
+    <string name="rs12f_backup_schedule_eyebrow">SCHEDULE</string>
+    <string name="rs12f_backup_daily_title">Daily backup</string>
+    <string name="rs12f_backup_daily_sub">A fresh dated copy, once a day</string>
+    <string name="rs12f_backup_time_title">Time</string>
+    <string name="rs12f_backup_time_sub">Roughly when it runs, while charging</string>
+    <string name="rs12f_backup_folder_title">Folder</string>
+    <string name="rs12f_backup_keep_title">Keep</string>
+    <string name="rs12f_backup_keep_sub">Older copies are removed, oldest first</string>
+    <string name="rs12f_backup_keep_copies">%1$d copies</string>
+    <string name="rs12f_backup_keep_a11y">Copies to keep</string>
+    <string name="rs12f_backup_unencrypted_note">Backups are unencrypted. If this folder syncs to Drive or Dropbox, your health data goes with it. Your Sage API key is never included.</string>
+    <string name="rs12f_backup_restore_eyebrow">RESTORE</string>
+    <string name="rs12f_backup_restore_banner">Restoring replaces all data on this phone with the backup. Your current data is kept in a side file, just in case.</string>
+    <string name="rs12f_backup_noop_lead">A Noop backup file.</string>
+    <string name="rs12f_backup_noop_supports">Supports %1$s and %2$s backups.</string>
+    <string name="rs12f_restore_sheet_title">Restore from %1$s</string>
+    <string name="rs12f_restore_sheet_sub_folder">Newest first, from your backup folder.</string>
+    <string name="rs12f_restore_sheet_sub_pick">Pick the file to restore.</string>
+    <string name="rs12f_restore_choose_other">Choose another file…</string>
+    <string name="rs12f_restore_choose_other_sub">From any folder on this phone</string>
+    <string name="rs12f_restore_browse">Browse</string>
+    <string name="rs12f_restore_add_confirm_title">Import from %1$s?</string>
+    <string name="rs12f_restore_add_confirm_body">Days you already have are kept; rows for new days are added.</string>
+    <string name="rs12f_restore_notif_channel">Backup restore</string>
+    <string name="rs12f_restore_notif_title">Restoring backup</string>
+    <string name="rs12f_restore_notif_body">NOOP is restoring your data. You can leave the app while it finishes.</string>
+    <string name="rs12f_restore_interrupted_rolled_back">Your previous restore stopped part-way. Your earlier data was restored from the safety copy.</string>
+    <string name="rs12f_restore_interrupted_failed">Your previous restore stopped part-way and could not be rolled back. Restore from an earlier backup.</string>
+    <string name="rs12f_folder_perm_lost">Backup folder permission is no longer granted. Choose the folder again to resume backups.</string>
+    <string name="rs12f_action_choose_folder">Choose folder</string>
+    <string name="rs12f_action_choose_file">Choose another file</string>
+    <string name="rs12f_action_try_again">Try again</string>
+    <string name="rs12f_action_free_space">Choose another folder</string>
+    <string name="rs12f_backup_busy">A backup or restore is already running. Wait for it to finish, then try again.</string>
+    <string name="rs12f_backup_written">Backup written · %1$s</string>
+
+    <!-- RS-12e -->
+    <string name="rs12e_haptics_section">Haptics</string>
+    <string name="rs12e_smart_haptics">Smart Haptics</string>
+    <string name="rs12e_smart_haptics_sub">Feel calls, people and apps on your strap</string>
+    <string name="rs12e_smart_haptics_header_sub">Calls, people and apps</string>
+    <string name="rs12e_smart_haptics_enable">Enable Smart Haptics</string>
+    <string name="rs12e_smart_haptics_enable_desc">Buzz the strap for the calls, people and apps you choose. Only the sender and app are read, never the message.</string>
+    <string name="rs12e_notif_access_smart">Smart Haptics needs Notification Access so NOOP can see which calls, people and apps notify.</string>
+    <string name="rs12e_notif_access_wrist">Wrist delivery needs Notification Access so NOOP can see which apps notify.</string>
+    <string name="rs12e_open_notif_access">Open Notification Access</string>
+    <string name="rs12e_calls_and_messages">Calls and messages</string>
+    <string name="rs12e_incoming_calls">Incoming calls</string>
+    <string name="rs12e_incoming_calls_desc">Phone and supported WhatsApp, Signal and Telegram calls</string>
+    <string name="rs12e_messages">Messages</string>
+    <string name="rs12e_messages_desc">Mirror message notifications from your messaging apps</string>
+    <string name="rs12e_people">People</string>
+    <string name="rs12e_people_sub">Chosen contact · overrides app pattern</string>
+    <string name="rs12e_add_person">Add a person</string>
+    <string name="rs12e_add_person_hint">Contact name (as shown in notifications)</string>
+    <string name="rs12e_add">Add</string>
+    <string name="rs12e_cancel">Cancel</string>
+    <string name="rs12e_remove">Remove</string>
+    <string name="rs12e_edit">Edit</string>
+    <string name="rs12e_done">Done</string>
+    <string name="rs12e_taps">Taps</string>
+    <string name="rs12e_tap_singular">%1$d tap</string>
+    <string name="rs12e_tap_plural">%1$d taps</string>
+    <string name="rs12e_fewer_taps">Fewer taps</string>
+    <string name="rs12e_more_taps">More taps</string>
+    <string name="rs12e_call_pattern">Call pattern</string>
+    <string name="rs12e_message_pattern">Message pattern</string>
+    <string name="rs12e_wrist_pattern">Wrist pattern</string>
+    <string name="rs12e_test_pattern">Test %1$s pattern</string>
+    <string name="rs12e_apps_header_one">Apps · %1$d app on</string>
+    <string name="rs12e_apps_header_many">Apps · %1$d apps on</string>
+    <string name="rs12e_important_only">Important notifications only</string>
+    <string name="rs12e_important_only_desc">Use Android\'s high-importance channels. Chosen people still get through.</string>
+    <string name="rs12e_privacy_footer">NOOP reads the app, importance and chosen sender on this phone. Message text and notification history are never stored or shared.</string>
+    <string name="rs12e_quiet_health_exceptions">Health exceptions break through</string>
+    <string name="rs12e_quiet_health_exceptions_desc">Illness and heart-rate alerts still alert you inside quiet hours</string>
+    <string name="rs12e_wrist_enable">Enable wrist alerts</string>
+    <string name="rs12e_wrist_enable_desc">Buzz the strap when apps notify. Only the app\'s name is read, never the content.</string>
+    <string name="rs12e_wrist_only_worn">Only buzz when worn</string>
+    <string name="rs12e_wrist_only_worn_desc">Skip alerts when the strap is off your wrist</string>
+    <string name="rs12e_wrist_calls">Buzz on incoming calls</string>
+    <string name="rs12e_wrist_calls_desc">Includes VoIP calls, same quiet-hours rules</string>
+    <string name="rs12e_wrist_apps">Apps</string>
+    <string name="rs12e_power_strap_at">Ease the load on your strap when its battery runs low. Your strap is at %1$d%%.</string>
+    <string name="rs12e_power_strap_unknown">Ease the load on your strap when its battery runs low.</string>
+    <!-- RS-12h -->
+    <string name="ridge_metrics_title">Ridge Metrics</string>
+    <string name="ridge_metrics_sub">Every number in Ridge, explained.</string>
+    <string name="ridge_metrics_search_placeholder">Search %1$d metrics</string>
+    <string name="ridge_metrics_search_clear">Clear search</string>
+    <string name="ridge_metrics_eyebrow_metrics">Metrics</string>
+    <string name="ridge_metrics_eyebrow_results">Results</string>
+    <string name="ridge_metrics_eyebrow_labels">Labels</string>
+    <string name="ridge_metrics_match_one">1 match</string>
+    <string name="ridge_metrics_match_many">%1$d matches</string>
+    <string name="ridge_metrics_empty_title">No metric called “%1$s”</string>
+    <string name="ridge_metrics_empty_hint">Try a shorter word, like sleep or heart.</string>
+    <string name="ridge_metrics_kinds_title">What the labels mean</string>
+    <string name="ridge_metrics_kinds_sub">Strap, Imported, Derived, Ridge Formula</string>
+    <string name="ridge_metrics_label_strap">Strap</string>
+    <string name="ridge_metrics_label_strap_desc">Read straight from the sensors on your wrist.</string>
+    <string name="ridge_metrics_label_imported">Imported</string>
+    <string name="ridge_metrics_label_imported_desc">From another app or a file, or typed in by you.</string>
+    <string name="ridge_metrics_label_derived">Derived</string>
+    <string name="ridge_metrics_label_derived_desc">Calculated from those readings using published research and the standards today\'s wearables follow. Where a leading brand makes its formula public, Ridge uses the same one.</string>
+    <string name="ridge_metrics_label_ridge">Ridge Formula</string>
+    <string name="ridge_metrics_label_ridge_desc">Ridge\'s own. Other brands keep the full formulas for scores like these private, so Ridge builds its own from published science, the details brands do share, and working back from real results. Expect similar numbers to other apps, not identical ones.</string>
+    <string name="ridge_metrics_group_core">Core Metrics</string>
+    <string name="ridge_metrics_group_sleep">Sleep</string>
+    <string name="ridge_metrics_group_vitals">Recovery and vitals</string>
+    <string name="ridge_metrics_group_effort">Effort and training</string>
+    <string name="ridge_metrics_group_body">Fitness and age</string>
+    <string name="ridge_metrics_group_fuel">Food, drink and mind</string>
+    <!-- RS-14 -->
+    <string name="rs14_caffeine_info_cd">About caffeine sensitivity</string>
+    <string name="rs14_caffeine_info_title">Caffeine sensitivity</string>
+    <string name="rs14_caffeine_info_body">For most people, anything under ~50 mg is below the threshold for noticeable alertness. However, if you are sensitive to caffeine, even 25-35 mg can slightly trim deep sleep quality or bump resting heart rate overnight.</string>
+    <string name="rs14_caffeine_info_got_it">Got it</string>
+    <!-- RS-12g -->
+    <string name="rs12g_bring_data_in">Bring data in</string>
+    <string name="rs12g_take_data_out">Take data out</string>
+    <string name="rs12g_whoop_subtitle_idle">Your official WHOOP export (.zip) · adds new days</string>
+    <string name="rs12g_whoop_subtitle_done">%1$d days · %2$d workouts · adds new days</string>
+    <string name="rs12g_hc_subtitle_off">Workouts, sleep and body data from other apps</string>
+    <string name="rs12g_hc_subtitle_on">Synced %1$s · every %2$d hours</string>
+    <string name="rs12g_hc_on">On</string>
+    <string name="rs12g_hc_off">Off</string>
+    <string name="rs12g_hc_sync_now">Sync now</string>
+    <string name="rs12g_hc_connect">Connect</string>
+    <string name="rs12g_another_app_title">Another app or file</string>
+    <string name="rs12g_another_app_sub">Apple Health, Garmin, Hevy, nutrition and more</string>
+    <string name="rs12g_phone_steps_title">Count steps with this phone</string>
+    <string name="rs12g_phone_steps_sub">Fills the hours the strap isn\'t worn</string>
+    <string name="rs12g_phone_steps_note">The strap stays the source while it is worn. The phone only fills the gaps, and the two are never added together.</string>
+    <string name="rs12g_out_csv_title">Spreadsheet</string>
+    <string name="rs12g_out_csv_sub">CSV files of your days, sleeps, workouts and journal</string>
+    <string name="rs12g_out_csv_body">A zip of CSV files with every day, sleep, workout and journal entry. Opens in Excel or Google Sheets, and can be imported back in.</string>
+    <string name="rs12g_out_pdf_title">PDF report</string>
+    <string name="rs12g_out_pdf_sub">Your trends for the last 30 days</string>
+    <string name="rs12g_out_pdf_body">A shareable summary of your Charge, Effort and Rest for the last 30 days.</string>
+    <string name="rs12g_out_ai_title">For your AI assistant</string>
+    <string name="rs12g_out_ai_sub">One file to share with ChatGPT, Claude or another app</string>
+    <string name="rs12g_out_ai_body">A JSON file with your scores, sleep, workouts and journal. You choose the days and where it goes.</string>
+    <string name="rs12g_out_days_opt">%1$d days</string>
+    <string name="rs12g_out_warn_unencrypted">This file is not encrypted. Anyone who has it can open it.</string>
+    <string name="rs12g_out_warn_ai">This is health data. Once you share it, the other app\'s privacy rules apply.</string>
+    <string name="rs12g_out_saved_to">Saved to %1$s</string>
+    <string name="rs12g_out_create_file">Create file</string>
+    <string name="rs12g_out_creating">Creating file…</string>
+    <string name="rs12g_out_share">Share</string>
+    <string name="rs12g_out_failed">Could not create the file.</string>
+    <string name="rs12g_from_title">Where your numbers come from</string>
+    <string name="rs12g_from_subtitle">Every source, and the one Ridge is using.</string>
+    <string name="rs12g_from_diff_one">1 source differs today</string>
+    <string name="rs12g_from_diff_many">%1$d sources differ today</string>
+    <string name="rs12g_from_latest_imports">Latest imports</string>
+    <string name="rs12g_from_chart_insights">Chart these in Insights</string>
+    <string name="rs12g_from_labels_link">What the labels mean ›</string>
+    <string name="rs12g_from_models_link">What Ridge can read from a 4.0 vs 5.0/MG ›</string>
+    <string name="rs12g_from_trust_line">Trust: %1$s</string>
+    <string name="rs12g_imp_step_line">Step %1$d of %2$d · %3$s</string>
+    <string name="rs12g_imp_all_done">All %1$d steps complete</string>
+    <string name="rs12g_imp_complete_title">Import complete</string>
+    <string name="rs12g_imp_note_busy">Days you already have are kept; rows for new days are added. You can leave NOOP; it keeps going and notifies you when it\'s done.</string>
+    <string name="rs12g_imp_note_done">Scores and baselines are updated.</string>
+    <string name="rs12g_imp_hide">Hide</string>
+    <string name="rs12g_imp_cancel">Cancel</string>
+    <string name="rs12g_imp_done">Done</string>
+    <string name="rs12g_settings_group_general">General</string>
+    <string name="rs12g_settings_group_device_health">Device and health</string>
+    <string name="rs12g_settings_group_data">Data</string>
+    <string name="rs12g_settings_group_tools">Tools</string>
+    <string name="rs12g_settings_nav_title">Navigation</string>
+    <string name="rs12g_settings_nav_overlay_on">Overlay bar</string>
+    <string name="rs12g_settings_nav_overlay_off">Standard bar</string>
+    <string name="rs12g_settings_nav_overlay_title">Bottom bar overlay</string>
+    <string name="rs12g_settings_nav_overlay_sub">Float the bar over content instead of reserving space</string>
+    <string name="rs12g_settings_nav_autohide_title">Hide bar while scrolling</string>
+    <string name="rs12g_settings_nav_autohide_sub">Hide the overlay bar on scroll down and bring it back on scroll up</string>
+    <string name="rs12g_settings_backup_summary">Back up now or restore from a backup</string>
+    <string name="rs12g_settings_auto_summary">Daily · %1$s · %2$d copies</string>
+    <string name="rs12g_settings_storage_title">Storage</string>
+    <string name="rs12g_settings_storage_calculating">Calculating…</string>
+    <string name="rs12g_settings_storage_summary">%1$s used on this phone</string>
+    <string name="rs12g_settings_storage_db">Database</string>
+    <string name="rs12g_settings_storage_streams">Sensor streams (estimated)</string>
+    <string name="rs12g_settings_storage_raw">Raw captures</string>
+    <string name="rs12g_settings_storage_empty">No local storage measured yet.</string>
+    <string name="rs12g_settings_recal_title">Recalibrate baseline?</string>
+    <string name="rs12g_settings_about_title">About</string>
+    <string name="rs12g_settings_about_summary">Version %1$s</string>
+    <!-- RS-13 #1 -->
+    <string name="rs13_food_from_csv">from Nutrition CSV</string>
+    <!-- RS-12d -->
+    <string name="rs12d_workout_effort">Workout Effort</string>
+    <string name="rs12d_sets">Sets</string>
+    <string name="rs12d_kg_lifted">kg lifted</string>
+    <string name="rs12d_heaviest">Heaviest</string>
+    <string name="rs12d_heaviest_kg">Heaviest kg</string>
+    <string name="rs12d_avg_rpe">Avg RPE</string>
+    <string name="rs12d_start">Start</string>
+    <string name="rs12d_end">End</string>
+    <string name="rs12d_from_source">from %1$s</string>
+    <string name="rs12d_from_strap">from your strap</string>
+    <string name="rs12d_what_you_lifted">What you lifted</string>
+    <string name="rs12d_warmup_folded">1 warm-up folded</string>
+    <string name="rs12d_warmups_folded">%1$d warm-ups folded</string>
+    <string name="rs12d_warmup_folded_away">1 warm-up folded away</string>
+    <string name="rs12d_warmups_folded_away">%1$d warm-ups folded away</string>
+    <string name="rs12d_warmup_label">warm-up</string>
+    <string name="rs12d_working_set_one">1 working set</string>
+    <string name="rs12d_working_sets_many">%1$d working sets</string>
+    <string name="rs12d_superset_badge">Superset %1$s</string>
+    <string name="rs12d_type_failure">FAILURE</string>
+    <string name="rs12d_type_amrap">AMRAP</string>
+    <string name="rs12d_type_drop">DROP SET</string>
+    <string name="rs12d_rpe_prefix">RPE %1$s</string>
+    <string name="rs12d_plan_every_hit">every target hit</string>
+    <string name="rs12d_plan_over_one">+1 rep over target</string>
+    <string name="rs12d_plan_over_many">+%1$d reps over target</string>
+    <string name="rs12d_plan_short_one">1 rep short of target</string>
+    <string name="rs12d_plan_short_many">%1$d reps short of target</string>
+    <string name="rs12d_compared_last_time">Compared with last time</string>
+    <string name="rs12d_against_date">Against %1$s</string>
+    <string name="rs12d_best_set">Best set</string>
+    <string name="rs12d_last">Last</string>
+    <string name="rs12d_this">This</string>
+    <string name="rs12d_change">Change</string>
+    <string name="rs12d_same">Same</string>
+    <string name="rs12d_muscles_worked">Muscles worked</string>
+    <string name="rs12d_muscle_groups_one">1 muscle group</string>
+    <string name="rs12d_muscle_groups_many">%1$d muscle groups</string>
+    <string name="rs12d_muscle_map_btn">Muscle map ›</string>
+    <string name="rs12d_muscles_from_liftosaur">Muscle groups come from Liftosaur. Lighter bars are assisting muscles.</string>
+    <string name="rs12d_muscles_estimated">Muscle groups are estimated from the exercise. Lighter bars are assisting muscles.</string>
+    <string name="rs12d_from_this_session">From this session</string>
+    <string name="rs12d_muscle_map_title">Muscle map</string>
+    <string name="rs12d_muscle_map_front">Front</string>
+    <string name="rs12d_muscle_map_back">Back</string>
+    <string name="rs12d_muscle_map_main">Main work</string>
+    <string name="rs12d_muscle_map_assisting">Assisting</string>
+    <string name="rs12d_muscle_map_not_worked">Not worked</string>
+    <string name="rs12d_muscle_map_footnote">Assisting muscles count at half. This shows what was worked, not soreness.</string>
+    <string name="rs12d_full_muscle_map">Full muscle map</string>
+    <string name="rs12d_done">Done</string>
+    <string name="rs12d_today">Today</string>
+    <string name="rs12d_hr_zones">Heart-rate zones</string>
+    <string name="rs12d_hr_trace_link">Heart rate trace</string>
+    <string name="rs12d_avg_hr">Avg HR</string>
+    <string name="rs12d_peak_hr">Peak HR</string>
+    <string name="rs12d_calories">Calories</string>
+    <string name="rs12d_how_hard">How hard did it feel?</string>
+    <string name="rs12d_rpe_of_10">RPE %1$d of 10</string>
+    <string name="rs12d_avg_rpe_title">Average RPE %1$s</string>
+    <string name="rs12d_not_rated">Not rated yet</string>
+    <string name="rs12d_rpe_sub_sets">Average of the sets you logged: %1$s. Tap to change it for the whole session.</string>
+    <string name="rs12d_rpe_sub_none">No RPE came with this import. Rate the whole session.</string>
+    <string name="rs12d_notes_placeholder">Notes: how it went, conditions, anything odd</string>
+    <string name="rs12d_note_imported_from">Session note imported from %1$s.</string>
+    <string name="rs12d_imported_from">Imported from %1$s</string>
+    <string name="rs12d_imported_omitted_note">Anything %1$s doesn\'t send is left out of the page rather than shown empty.</string>
+    <string name="rs12d_action_edit">Edit</string>
+    <string name="rs12d_action_merge">Merge</string>
+    <string name="rs12d_action_ask_sage">Ask Sage</string>
+    <string name="rs12d_merge_none">No nearby strap session to merge with.</string>
+    <string name="rs12d_save_note">Save note</string>
+    <string name="rs12d_saved">Saved</string>
+    <string name="rs12d_zone_n">Zone %1$d</string>
+    <string name="rs12d_mins_short">%1$dm</string>
+    <string name="rs12d_warmup_one">1 warm-up</string>
+    <string name="rs12d_warmups_many">%1$d warm-ups</string>
+
+    <!-- RS-12 C1 -->
+    <string name="food_day_next">Next day</string>
+    <string name="food_day_prev">Previous day</string>
+    <string name="food_energy_that_day">Energy that day</string>
+    <string name="food_burned_that_day">Burned that day</string>
+    <string name="food_macros_explainer">Balancing carbs, protein and fat keeps energy and recovery steady. Targets split the energy you burn about 55% carbs, 28% fat and 17% protein, the same split Google uses, with a 10% band either side.</string>
+    <string name="goal_edit_set_by">Set by %1$s</string>
+    <string name="goal_edit_locked_body">This target is part of what your long-term goal needs, so it can\'t be changed here. Detach it to edit it yourself; the long-term goal will then no longer count on it.</string>
+    <string name="goal_edit_detach">Detach from long-term goal</string>
+    <string name="goal_edit_sample_hint">Example, until a period completes</string>
+    <string name="goals_weekly_review_date_cd">Weekly review, %1$d %2$s</string>
+    <string name="goals_weekly_ring_cd">%1$d of %2$d weekly goals complete</string>
+    <string name="goals_weekly_ring_fraction">%1$d/%2$d</string>
+    <string name="goals_weekly_ring_complete">%1$d/%2$d complete</string>
+    <string name="goals_weekly_ring_sub">Each segment is one weekly goal</string>
+    <string name="mind_bar_breakdown_cd">%1$s: %2$d minutes, %3$d in Ridge, %4$d imported</string>
+    <string name="past_bedtime_title">You are past your bedtime</string>
+    <string name="past_bedtime_body">Planned %1$s, %2$s ago. Winding down now protects tonight\'s Rest.</string>
+    <string name="past_bedtime_dismiss">Dismiss</string>
+    <string name="ws_kg_lifted_label">kg · %1$s</string>
+    <string name="widget_energy_needs_hc">Needs Health Connect</string>
+    <string name="widget_energy_log_meal">Log a meal to compare</string>
+    <string name="widget_energy_under_burn">%1$,d kcal under burn</string>
+    <string name="widget_energy_over_burn">%1$,d kcal over burn</string>
+    <string name="widget_energy_level">Level with your burn</string>
+    <string name="rs12c_col_date">Date</string>
+    <string name="rs12c_col_sport">Sport</string>
+    <string name="rs12c_col_dur">Dur</string>
+    <string name="rs12c_col_hr">HR</string>
+    <string name="rs12c_col_kcal">Kcal</string>
+    <string name="rs12e_pattern_chevron">%1$s ›</string>
+    <string name="rs12g_sources_differ">SOURCES DIFFER</string>
+    <!-- RS-12p1 -->
+    <string name="rs12p1_hub_eyebrow">Everything else · 2.0</string>
+    <string name="rs12p1_settings_longest_label">longest</string>
+    <string name="rs12p1_settings_disclaimer">NOOP is not a medical device. Scores are estimates for wellness, not diagnosis.</string>
+    <string name="rs12p1_settings_storage_db_desc">Scores, sleeps, workouts, journal</string>
+    <string name="rs12p1_settings_storage_streams_desc">Decoded sensor history</string>
+    <string name="rs12p1_settings_storage_raw_desc">BLE diagnostic captures</string>
+    <string name="rs12p1_settings_storage_on_phone">%1$s on this phone</string>
+    <string name="rs12p1_auto_subtitle">Tap to act, walk away to lock, train by feel.</string>
+    <string name="rs12p1_auto_test_sent">Sent to strap</string>
+    <string name="rs12p1_auto_review_naps">Review detected naps</string>
+    <string name="rs12p1_auto_active_hours">Active hours</string>
+    <string name="rs12p1_auto_accept_nap">Accept nap</string>
+    <string name="rs12p1_auto_dismiss_nap">Dismiss nap</string>
+    <string name="rs12p1_auto_less">Less</string>
+    <string name="rs12p1_auto_more">More</string>
+    <!-- RS-12p2 -->
+    <string name="rs12p2_compare_intro">Pick two signals to see what tends to follow what.</string>
+    <string name="rs12p2_wmy_dose_tab">Dose-response</string>
+    <string name="rs12p2_wmy_days">%1$d days</string>
+    <string name="rs12p2_wmy_day_one">1 day</string>
+    <string name="rs12p2_wmy_exploratory_suffix">%1$s · exploratory</string>
+    <string name="rs12p2_wmy_prior_banner">Mostly typical patterns so far. Your own curve takes over as you log more.</string>
+    <string name="rs12p2_wmy_late_caffeine">Late caffeine</string>
+    <string name="rs12p2_wmy_conf_calibrating">Calibrating</string>
+    <string name="rs12p2_wmy_conf_building">Building</string>
+    <string name="rs12p2_wmy_conf_solid">Solid</string>
+    <string name="rs12p2_wmy_dose_lo_alc">0 drinks</string>
+    <string name="rs12p2_wmy_dose_hi_alc">4+ drinks</string>
+    <string name="rs12p2_wmy_dose_lo_caf">AM</string>
+    <string name="rs12p2_wmy_dose_hi_caf">Eve</string>
+    <string name="rs12p2_wmy_typical">typical</string>
+    <string name="rs12p2_wmy_your_data">your data</string>
+    <string name="rs12p2_wmy_projected">projected · %1$s</string>
+    <string name="rs12p2_wmy_needs_day">needs a recent day</string>
+    <!-- RS-12p3 -->
+    <string name="rs12p3_notif_achieved_count">%1$d achieved</string>
+    <string name="restore_ridge_d">A backup made by Ridge: your whole history and settings.</string>
 </resources>

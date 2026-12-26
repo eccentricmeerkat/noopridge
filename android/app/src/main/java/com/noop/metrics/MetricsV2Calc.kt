@@ -24,7 +24,15 @@ internal const val ONE_NEED_WINDOW_DAYS = 21
  * the same window (`IntelligenceEngine.routineRestNeedHours`); this reads the daily rows so any past day's need can
  * be rebuilt (DIFFERENCES #19). [asleepMinByDay] maps `yyyy-MM-dd` to asleep minutes.
  */
-internal fun oneSleepNeedHours(asleepMinByDay: Map<String, Double?>, day: LocalDate, age: Int?): Double {
+internal fun oneSleepNeedHours(
+    asleepMinByDay: Map<String, Double?>,
+    day: LocalDate,
+    age: Int?,
+    manualSleepNeedMin: Int? = null,
+): Double {
+    if (manualSleepNeedMin != null && manualSleepNeedMin > 0) {
+        return (manualSleepNeedMin / 60.0).coerceIn(5.0, 12.0)
+    }
     val nightly = (ONE_NEED_WINDOW_DAYS - 1 downTo 0).mapNotNull { back ->
         asleepMinByDay[day.minusDays(back.toLong()).toString()]?.takeIf { it > 0.0 }?.let { it / 60.0 }
     }

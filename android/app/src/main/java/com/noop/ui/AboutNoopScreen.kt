@@ -41,7 +41,11 @@ private enum class AboutTab { HOW, NEW, LIMITS }
  * "never makes up a number" line, a door to Test Centre ("Lab tools") and the open-source footer.
  */
 @Composable
-fun AboutNoopScreen(onOpenTestCentre: () -> Unit, onOpenScoringGuide: () -> Unit) {
+fun AboutNoopScreen(
+    onOpenTestCentre: () -> Unit,
+    onOpenScoringGuide: () -> Unit,
+    onOpenOnboarding: () -> Unit = {},
+) {
     var tab by rememberSaveable { mutableStateOf(AboutTab.HOW) }
     val labels = mapOf(
         AboutTab.HOW to stringResource(R.string.about_ridge_tab_how),
@@ -77,11 +81,18 @@ fun AboutNoopScreen(onOpenTestCentre: () -> Unit, onOpenScoringGuide: () -> Unit
             GlassCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 18.dp, vertical = 4.dp)) {
                 Column {
                     // RS-1-1 item 3: the board's "How scores work" row, on the How tab only, opens the scoring guide.
+                    // R2-S3-06: "Terms and onboarding" opens onboarding at step 1 (fixing the board's hardcoded #s=5).
                     if (tab == AboutTab.HOW) {
                         AboutLinkRow(
                             stringResource(R.string.about_ridge_scores),
                             stringResource(R.string.about_ridge_scores_sub),
                             onOpenScoringGuide,
+                        )
+                        RidgeRowDivider()
+                        AboutLinkRow(
+                            stringResource(R.string.about_ridge_terms_onboarding),
+                            stringResource(R.string.about_ridge_terms_onboarding_sub),
+                            onOpenOnboarding,
                         )
                         RidgeRowDivider()
                     }

@@ -2,12 +2,7 @@ package com.noop.ui
 
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -26,9 +21,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -79,11 +74,174 @@ import com.noop.R
 // The system has a single Night theme, so these tokens do not flip with the light/dark setting. With
 // BuildConfig.RIDGE_SHELL every [Palette] screen also reads them, through [RidgeTokens].
 
+/**
+ * The shades individual screens paint with (page grounds, gradients, badge and chart art), named by their hex value.
+ * [Ridge] holds the colours that mean something; reach for those first.
+ */
+object RidgeShade {
+    val c000000 = Color(0xFF000000)
+    val c000000_a00 = Color(0x00000000)
+    val c06080B_aE6 = Color(0xE606080B)
+    val c060C10 = Color(0xFF060C10)
+    val c08121A_a99 = Color(0x9908121A)
+    val c08121A_aB3 = Color(0xB308121A)
+    val c08121E = Color(0xFF08121E)
+    val c08201A = Color(0xFF08201A)
+    val c08201F = Color(0xFF08201F)
+    val c0A141A_a99 = Color(0x990A141A)
+    val c0A1620_a80 = Color(0x800A1620)
+    val c0A1620_a99 = Color(0x990A1620)
+    val c0A1620_aD1 = Color(0xD10A1620)
+    val c0A1A21 = Color(0xFF0A1A21)
+    val c0B1921_a66 = Color(0x660B1921)
+    val c0C161C = Color(0xFF0C161C)
+    val c0C161C_a73 = Color(0x730C161C)
+    val c0C161C_aF0 = Color(0xF00C161C)
+    val c0C1824 = Color(0xFF0C1824)
+    val c0C1A22 = Color(0xFF0C1A22)
+    val c0D1014 = Color(0xFF0D1014)
+    val c0D232B = Color(0xFF0D232B)
+    val c0E1E26_aB8 = Color(0xB80E1E26)
+    val c0E2236_a9E = Color(0x9E0E2236)
+    val c0E2236_aD1 = Color(0xD10E2236)
+    val c0E2830 = Color(0xFF0E2830)
+    val c0F1D24 = Color(0xFF0F1D24)
+    val c101B22 = Color(0xFF101B22)
+    val c060B0F = Color(0xFF060B0F)
+    val c101E24 = Color(0xFF101E24)
+    val cAACDDC = Color(0xFFAACDDC)
+    val c102026_aBF = Color(0xBF102026)
+    val c102228 = Color(0xFF102228)
+    val c10242A = Color(0xFF10242A)
+    val c10242A_aB3 = Color(0xB310242A)
+    val c10262A = Color(0xFF10262A)
+    val c102840 = Color(0xFF102840)
+    val c102A24 = Color(0xFF102A24)
+    val c10303A = Color(0xFF10303A)
+    val c111C22 = Color(0xFF111C22)
+    val c123942 = Color(0xFF123942)
+    val c123B2F = Color(0xFF123B2F)
+    val c124646_a73 = Color(0x73124646)
+    val c142830_a73 = Color(0x73142830)
+    val c142830_a8C = Color(0x8C142830)
+    val c144646_a80 = Color(0x80144646)
+    val c149A78 = Color(0xFF149A78)
+    val c16284A = Color(0xFF16284A)
+    val c18343C_a8C = Color(0x8C18343C)
+    val c1A2028_aB3 = Color(0xB31A2028)
+    val c1A2C35 = Color(0xFF1A2C35)
+    val c1A4038 = Color(0xFF1A4038)
+    val c1C2730 = Color(0xFF1C2730)
+    val c1C2B34 = Color(0xFF1C2B34)
+    val c1D2F38 = Color(0xFF1D2F38)
+    val c1E4840 = Color(0xFF1E4840)
+    val c1E4840_a80 = Color(0x801E4840)
+    val c1E5042 = Color(0xFF1E5042)
+    val c1E5AAA_a28 = Color(0x281E5AAA)
+    val c22323B = Color(0xFF22323B)
+    val c234F9E = Color(0xFF234F9E)
+    val c286EC8_a38 = Color(0x38286EC8)
+    val c2A6854 = Color(0xFF2A6854)
+    val c2B2210 = Color(0xFF2B2210)
+    val c2B3C46 = Color(0xFF2B3C46)
+    val c2B6FD6 = Color(0xFF2B6FD6)
+    val c2C1B12 = Color(0xFF2C1B12)
+    val c2C649C_a6B = Color(0x6B2C649C)
+    val c2CA878 = Color(0xFF2CA878)
+    val c347670_a4D = Color(0x4D347670)
+    val c3A3017 = Color(0xFF3A3017)
+    val c3A6FC0 = Color(0xFF3A6FC0)
+    val c3B4C55 = Color(0xFF3B4C55)
+    val c3F9BFF = Color(0xFF3F9BFF)
+    val c3FD99A = Color(0xFF3FD99A)
+    val c465A64_a38 = Color(0x38465A64)
+    val c4FDCB9 = Color(0xFF4FDCB9)
+    val c59ECAA = Color(0xFF59ECAA)
+    val c5FE6C3 = Color(0xFF5FE6C3)
+    val c60A0E0 = Color(0xFF60A0E0)
+    val c6B7A82 = Color(0xFF6B7A82)
+    val c6BA1FD_aB3 = Color(0xB36BA1FD)
+    val c6EE6BE = Color(0xFF6EE6BE)
+    val c78B4F0_a66 = Color(0x6678B4F0)
+    val c78DCC8_a29 = Color(0x2978DCC8)
+    val c78DCC8_a38 = Color(0x3878DCC8)
+    val c78DCC8_a47 = Color(0x4778DCC8)
+    val c79C7F5 = Color(0xFF79C7F5)
+    val c7B84F0 = Color(0xFF7B84F0)
+    val c7BF3D3 = Color(0xFF7BF3D3)
+    val c7CC4FF = Color(0xFF7CC4FF)
+    val c7FF5C0 = Color(0xFF7FF5C0)
+    val c8396A6 = Color(0xFF8396A6)
+    val c8CF0D6 = Color(0xFF8CF0D6)
+    val c8DB8FF = Color(0xFF8DB8FF)
+    val c8F9CFF = Color(0xFF8F9CFF)
+    val c8FBEEC = Color(0xFF8FBEEC)
+    val c8FF3C6 = Color(0xFF8FF3C6)
+    val c9C5425 = Color(0xFF9C5425)
+    val c9CC4DE = Color(0xFF9CC4DE)
+    val c9FE8D6_a05 = Color(0x059FE8D6)
+    val c9FE8D6_a42 = Color(0x429FE8D6)
+    val cA9CFF5 = Color(0xFFA9CFF5)
+    val cAACCDC_a0A = Color(0x0AAACCDC)
+    val cAACDDC_a14 = Color(0x14AACDDC)
+    val cB57C1A = Color(0xFFB57C1A)
+    val cB6FCE0 = Color(0xFFB6FCE0)
+    val cB7E86A = Color(0xFFB7E86A)
+    val cB8F27A = Color(0xFFB8F27A)
+    val cBEDCEB = Color(0xFFBEDCEB)
+    val cBEDCEB_a1A = Color(0x1ABEDCEB)
+    val cBEDCEB_a1F = Color(0x1FBEDCEB)
+    val cBEDCEB_a24 = Color(0x24BEDCEB)
+    val cBEDCEB_a29 = Color(0x29BEDCEB)
+    val cBEDCEB_a2E = Color(0x2EBEDCEB)
+    val cBEDCEB_a33 = Color(0x33BEDCEB)
+    val cBEDCEB_a47 = Color(0x47BEDCEB)
+    val cBEDCEB_a4D = Color(0x4DBEDCEB)
+    val cBEDCEB_a66 = Color(0x66BEDCEB)
+    val cF6CF5C = Color(0xFFF6CF5C)
+    val cF0B07A = Color(0xFFF0B07A)
+    val c8CCBFF = Color(0xFF8CCBFF)
+    val cC3CED8 = Color(0xFFC3CED8)
+    val cC8B8FF = Color(0xFFC8B8FF)
+    val cC8CFD8 = Color(0xFFC8CFD8)
+    val cC8F0E6_a14 = Color(0x14C8F0E6)
+    val cC97B45 = Color(0xFFC97B45)
+    val cCDF2E8_a99 = Color(0x99CDF2E8)
+    val cCFE9B0 = Color(0xFFCFE9B0)
+    val cD2DCE6 = Color(0xFFD2DCE6)
+    val cD3202F = Color(0xFFD3202F)
+    val cD5DDE3 = Color(0xFFD5DDE3)
+    val cD6844A = Color(0xFFD6844A)
+    val cD8E86E = Color(0xFFD8E86E)
+    val cD99562 = Color(0xFFD99562)
+    val cDE2E40_aB8 = Color(0xB8DE2E40)
+    val cE3C79A = Color(0xFFE3C79A)
+    val cE53848_a38 = Color(0x38E53848)
+    val cE53848_a73 = Color(0x73E53848)
+    val cE6EDF3 = Color(0xFFE6EDF3)
+    val cEFE9FF = Color(0xFFEFE9FF)
+    val cF0B27A = Color(0xFFF0B27A)
+    val cF2C14E = Color(0xFFF2C14E)
+    val cF3B35B = Color(0xFFF3B35B)
+    val cF3F7FB = Color(0xFFF3F7FB)
+    val cF0A860 = Color(0xFFF0A860)
+    val cF5EFE4 = Color(0xFFF5EFE4)
+    val cFF8A65 = Color(0xFFFF8A65)
+    val cFF9F43 = Color(0xFFFF9F43)
+    val cF5EFE4_a99 = Color(0x99F5EFE4)
+    val cF7B37F = Color(0xFFF7B37F)
+    val cFBF3E4 = Color(0xFFFBF3E4)
+    val cFF9DB0 = Color(0xFFFF9DB0)
+    val cFFE08A = Color(0xFFFFE08A)
+    val cFFF6E6 = Color(0xFFFFF6E6)
+    val cFFFFFF = Color(0xFFFFFFFF)
+}
+
 /** Noop Ridge colour, spacing and radius tokens (Night theme). */
 object Ridge {
     // Ground.
     val bg000 = Color(0xFF0C161C)
-    val bg100 = Color(0xFF131F26)
+    val bg100 = Color(0xFF0B1921)
     val bg200 = Color(0xFF172630)
     val bg300 = Color(0xFF1F313B)
     val bg400 = Color(0xFF283D48)
@@ -115,8 +273,12 @@ object Ridge {
     val batteryDeep = Color(0xFF15512F)
 
     // Synthesis states, Depleted → Ready.
-    val stateDepleted = Color(0xFFF7777D)
+    val stateDepleted = Color(0xFFD03E48)
+    /** Deeper crimson fill for Depleted squares on the dark Trends Daily Readiness calendar (keeps text-safe [stateDepleted] intact). */
+    val stateDepletedCalendar = Color(0xFF9E1F2A)
     val stateLow = Color(0xFFF39A5B)
+    /** The High stress band: a deeper orange, so it is not read as Raised (owner). */
+    val stressHigh = Color(0xFFE0621F)
     val stateModerate = Color(0xFFE8C46A)
     val stateGood = Color(0xFFA6DC7E)
     val stateReady = brand
@@ -131,6 +293,10 @@ object Ridge {
     fun hrZone(zone: Int): Color = hrZoneRamp[(zone - 1).coerceIn(0, 4)]
     val dataEnergy = Color(0xFFFFB45E)
     val dataBreath = Color(0xFF58D7C9)
+    /** Ridge 2.0 Hydration accent (`AGENT_BRIEF.md`, `TodayWidgets.dc.html`: `#79c7f5`). */
+    val dataHydration = Color(0xFF79C7F5)
+    /** Ridge 2.0 Mindfulness accent (`AGENT_BRIEF.md`, `TodayWidgets.dc.html`: `#5fe6c3`). */
+    val dataMindfulness = Color(0xFF5FE6C3)
     /** The Calories card's "resting and everyday" base bar (Trends.dc.html `#9fb4c2`). */
     val dataBase = Color(0xFF9FB4C2)
     /** The Consistency card's "light–moderate" fill (Trends.dc.html `#3f5c9c`). */
@@ -204,6 +370,13 @@ object Ridge {
     val sleepRem = Color(0xFF3FE3A0)
     val sleepAwake = Color(0xFFF39A5B)
 
+    // D2-19 (Settled, 17 Dec 2026): Today 2.0 Sleep widget uses the board's sleep stage palette
+    // (`TodayWidgets.dc.html:83`, `AGENT_BRIEF.md:20`) without altering Sleep/Trends screens.
+    val widgetSleepAwake = Color(0xFFF39A5B)
+    val widgetSleepRem = Color(0xFFB8A3FF)
+    val widgetSleepLight = Color(0xFF58D7C9)
+    val widgetSleepDeep = Color(0xFF3F6FE0)
+
     // Spacing.
     val space1 = 4.dp
     val space2 = 8.dp
@@ -246,6 +419,8 @@ object RidgeChart {
     val scrubLine = Ridge.ink.copy(alpha = 0.55f)
     val tooltipFill = Ridge.bg000.copy(alpha = 0.94f)
     val tooltipStroke = Color(190, 220, 235).copy(alpha = 0.28f)
+    /** The Calories scrub card's hairlines (`Trends.dc.html` `kc.tt`): above the split and between its halves. */
+    val tooltipDivider = Color(190, 220, 235).copy(alpha = 0.16f)
     /** The unstaged-night bar and the untracked outline. */
     val neutral = Ridge.inkSubtle
 }
@@ -267,6 +442,11 @@ object RidgeNightSky {
     val orbGlow = Color(0xFF5AA0FF)
     val liquid = Color(0xFF1748CC)
     val liquidDeep = Color(0xFF061560)
+    /** The Sleep 2.0 board's clear score card, and the sleeping heart rate word when it runs below the baseline. */
+    val clearTop = Color(0x29E1EEF8)
+    val clearBottom = Color(0x14C8DCEB)
+    val clearStroke = Color(0x47EBF5FC)
+    val below = Color(0xFF7FA8FF)
 }
 
 /** One of the three score liquids: the surface colour, the deep colour at the bottom of the gradient
@@ -397,6 +577,12 @@ fun Modifier.ridgeGlass(
  */
 @Composable
 fun RidgeBackdrop(scrollPx: () -> Float, exitPx: () -> Float, modifier: Modifier = Modifier) {
+    // Frosted cards copy this photograph, so they need to know it is here and how far it has gone.
+    DisposableEffect(scrollPx, exitPx) {
+        val exit = { backdropExitProgress(scrollPx(), exitPx()) }
+        RidgeBackdropTracker.exit = exit
+        onDispose { if (RidgeBackdropTracker.exit === exit) RidgeBackdropTracker.exit = null }
+    }
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -442,10 +628,11 @@ fun RidgeBackdrop(scrollPx: () -> Float, exitPx: () -> Float, modifier: Modifier
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(photoHeight)
+                    .height(photoHeight + 1.dp)
                     .background(
                         Brush.verticalGradient(
                             0.62f to Color.Transparent,
+                            0.97f to Ridge.bg100,
                             1f to Ridge.bg100,
                         ),
                     ),
@@ -497,15 +684,11 @@ fun LiquidOrb(
         front = 0f
         back = 0f
     } else {
-        val slosh = rememberInfiniteTransition()
-        val f by slosh.animateFloat(
-            0f, 100f, infiniteRepeatable(tween(3600, easing = LinearEasing), RepeatMode.Restart),
-        )
-        val b by slosh.animateFloat(
-            100f, 0f, infiniteRepeatable(tween(5200, easing = LinearEasing), RepeatMode.Restart),
-        )
-        front = f
-        back = b
+        // RS-5k / PS-1: the same two linear loops (3.6 s up, 5.2 s down), read off the capped ambient clock rather than
+        // an infinite transition, which redrew all three of Today's orbs on every display frame.
+        val t by rememberAmbientSeconds()
+        front = orbSloshPhase(t, 3.6)
+        back = 100f - orbSloshPhase(t, 5.2)
     }
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
@@ -522,6 +705,9 @@ fun LiquidOrb(
         }
     }
 }
+
+/** RS-5k / PS-1: a linear 0..100 ramp that restarts every [periodS] seconds, at [seconds] on the ambient clock. */
+internal fun orbSloshPhase(seconds: Double, periodS: Double): Float = ((seconds % periodS) / periodS * 100.0).toFloat()
 
 /** The Ridge orb as the design system draws it (B-01): the battery orb and any orb without `glass`. */
 private fun DrawScope.drawClassicOrb(

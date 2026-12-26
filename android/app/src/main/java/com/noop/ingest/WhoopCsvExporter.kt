@@ -314,27 +314,13 @@ object WhoopCsvExporter {
     }
 
     /**
-     * UI entry point: serialize the merged WHOOP history (imported wins per day — exactly what the
-     * dashboards show; Apple Health / Health Connect rows are deliberately EXCLUDED so a re-import
-     * can't mis-attribute them as WHOOP data) and write a zip to [uri]. Returns a human summary for
-     * the toast.
-     *
-     * [deviceId] is the registry's ACTIVE strap id (SPINE / #814) and has NO default on purpose
-     * (#458): the old `= "my-whoop"` default meant a live-BLE install — whose engine banks computed
-     * scores under `"<strapId>-noop"` — exported `0 days, 0 sleeps, 0 journal entries` while the app
-     * displayed months of history. It survived the #359 sweep because that grep targeted the
-     * hardcoded `"my-whoop-noop"` string, not default parameters. Every read below goes through the
-     * active∪canonical union resolvers ([WhoopRepository.importedSourceIds] /
-     * [WhoopRepository.computedSourceIds]), so BOTH install shapes export in full: live-BLE rows
-     * under the strap id AND canonical `"my-whoop"` rows from a prior CSV import (a single-canonical
-     * install collapses to one id, byte-identical to before).
+     * Build the WHOOP-format CSV zip bytes (days, sleeps, workouts, journal, plus sidecar metricSeries)
+     * together with a human summary string. Used by both SAF [exportZip] and Take data out -> Spreadsheet.
      */
-    suspend fun exportZip(
-        context: Context,
-        uri: Uri,
+    suspend fun exportZipBytes(
         repo: WhoopRepository,
         deviceId: String,
-    ): String {
+    ): Pair<ByteArray, String> {
         val hi = System.currentTimeMillis() / 1000 + 86_400
         // physiological_cycles keys each row by the LOCAL calendar day (analyze, #277); the sleeps
         // "Cycle start time" must use the SAME local end-day so the two CSVs reconcile by cycle — else a
@@ -418,9 +404,26 @@ object WhoopCsvExporter {
                 "noop_metric_series.json" to metricSeriesJson(sidecarRows).toByteArray(),
             ),
         )
+        val summary = "Exported ${daily.size} days, ${sleeps.size} sleeps, ${workouts.size} workouts, " +
+            "${journal.size} journal entries."
+        return zip to summary
+    }
+
+    /**
+     * UI entry point: serialize the merged WHOOP history (imported wins per day — exactly what the
+     * dashboards show; Apple Health / Health Connect rows are deliberately EXCLUDED so a re-import
+     * can't mis-attribute them as WHOOP data) and write a zip to [uri]. Returns a human summary for
+     * the toast.
+     */
+    suspend fun exportZip(
+        context: Context,
+        uri: Uri,
+        repo: WhoopRepository,
+        deviceId: String,
+    ): String {
+        val (zip, summary) = exportZipBytes(repo, deviceId)
         context.contentResolver.openOutputStream(uri)?.use { it.write(zip); it.flush() }
             ?: throw IOException("Could not open the chosen file for writing.")
-        return "Exported ${daily.size} days, ${sleeps.size} sleeps, ${workouts.size} workouts, " +
-            "${journal.size} journal entries."
+        return summary
     }
 }

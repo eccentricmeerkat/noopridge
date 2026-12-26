@@ -31,4 +31,16 @@ class ExploreWindowTest {
         // One reading in all: nothing to widen to.
         assertEquals(ExploreRange.Week, exploreEffectiveRange(weekly(1), ExploreRange.Week, calendar = true))
     }
+
+    @Test fun monthWindowStartsOnTheFirstOfTheMonthAndComparesWithTheMonthsBefore() {
+        val series = listOf("2025-12-31", "2026-01-01", "2026-06-30", "2026-07-01", "2026-12-19")
+            .mapIndexed { i, day -> SeriesPoint(day, i * 10.0) }
+        assertEquals(listOf("2026-07-01", "2026-12-19"), series.monthWindow(6).map { it.day })
+        assertEquals(listOf("2026-01-01", "2026-06-30"), series.monthWindow(6, back = 1).map { it.day })
+    }
+
+    @Test fun meanOfMonthsWeighsEachMonthTheSame() {
+        val series = listOf(SeriesPoint("2026-06-30", 80.0), SeriesPoint("2026-07-01", 40.0), SeriesPoint("2026-07-02", 60.0))
+        assertEquals(65.0, series.meanOfMonths(), 1e-9)
+    }
 }

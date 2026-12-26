@@ -1,191 +1,64 @@
 package com.noop.analytics
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.LocalDate
 
-/** Kotlin parity for StrandAnalytics/SleepDebtTests.swift — same vectors, same results. */
+/** RS-10b: the debt recurrence (spec QA table), the 90-day base need, and nap rollover. */
 class SleepDebtTest {
 
-    @Test
-    fun onTarget_netsToZero() {
-        val series = listOf(
-            "2026-06-01" to 480.0, "2026-06-02" to 480.0, "2026-06-03" to 480.0,
-        )
-        val l = SleepDebt.ledger(series, needHours = 8.0)
-        assertEquals(0.0, l.balanceMin, 1e-9)
-        assertEquals(3, l.nightCount)
-        assertFalse(l.isDebt)
-        assertEquals(480.0, l.needMin, 1e-9)
+    private fun key(i: Int) = LocalDate.of(2026, 9, 1).plusDays(i.toLong()).toString()
+    private fun nights(vararg mins: Double?) = mins.mapIndexed { i, m -> key(i) to m }
+
+    @Test fun specDebtCases() {
+        assertEquals(0.0, SleepDebt.nextDebt(0.0, 480.0, 446.0), 1e-9)          // clean night
+        assertEquals(30.0, SleepDebt.nextDebt(200.0, 600.0, 446.0), 1e-9)       // repayment capped at 90
+        assertEquals(360.0, SleepDebt.nextDebt(300.0, 200.0, 446.0), 1e-9)      // 6 h cap
+        assertEquals(57.6, SleepDebt.nextDebt(166.0, 308.0, 446.0, 180.0), 1e-9) // the day after a 3 h nap
     }
 
-    @Test
-    fun debtCarriesAtFiftyFivePercentAndSurplusDoesNotBank() {
-        val series = listOf(
-            "2026-06-01" to 360.0,   // −120
-            "2026-06-02" to 540.0,   // +60
-            "2026-06-03" to 420.0,   // −60
-        )
-        val l = SleepDebt.ledger(series, needHours = 8.0)
-        // debt: 66 after night 1; the target-met second night clears it; night 3 leaves 33.
-        assertEquals(-33.0, l.balanceMin, 1e-9)
-        assertTrue(l.isDebt)
-        assertEquals(33.0, l.magnitudeMin, 1e-9)
-        assertEquals(listOf(-120.0, 60.0, -60.0), l.nights.map { it.deltaMin })
+    @Test fun baseNeedIsTheMedianOfNightsFiveToTenHours() {
+        val byDay: Map<String, Double?> = (0 until 9).associate { key(it) to (400.0 + it * 10) } +
+            mapOf(key(9) to 162.0, key(10) to 700.0)
+        assertEquals(440.0, SleepDebt.baseNeedMin(byDay, key(10)), 1e-9)
+        assertEquals(480.0, SleepDebt.baseNeedMin(byDay, key(5)), 1e-9) // fewer than 7 nights
+        assertEquals(500.0, SleepDebt.baseNeedMin(byDay, key(10), manualNeedMin = 500), 1e-9)
     }
 
-    @Test
-    fun skipsNoDataNights() {
-        val series = listOf<Pair<String, Double?>>(
-            "2026-06-01" to 480.0,
-            "2026-06-02" to null,     // skipped
-            "2026-06-03" to 0.0,      // skipped (non-positive)
-            "2026-06-04" to 420.0,    // −60
-        )
-        val l = SleepDebt.ledger(series, needHours = 8.0)
-        assertEquals(2, l.nightCount)
-        assertEquals(-33.0, l.balanceMin, 1e-9)
-        assertEquals(listOf("2026-06-01", "2026-06-04"), l.nights.map { it.day })
+    @Test fun baseNeedLooksBackNinetyDays() {
+        val byDay: Map<String, Double?> = (0 until 7).associate { key(it) to 360.0 }
+        assertEquals(360.0, SleepDebt.baseNeedMin(byDay, key(89)), 1e-9)
+        assertEquals(480.0, SleepDebt.baseNeedMin(byDay, key(96)), 1e-9)
     }
 
-    @Test
-    fun windowCap_keepsMostRecent() {
-        val series = (1..16).map { String.format("2026-06-%02d", it) to (420.0 as Double?) }
-        val l = SleepDebt.ledger(series, needHours = 8.0, window = 14)
-        assertEquals(14, l.nightCount)
-        assertEquals(-73.3, l.balanceMin, 1e-9) // converges instead of stacking 14 × −60
-        assertEquals("2026-06-03", l.nights.first().day)
-        assertEquals("2026-06-16", l.nights.last().day)
+    @Test fun tonightsNeedAddsAQuarterOfTheDebtAndTakesOffTodaysNaps() {
+        assertEquals(487.5, SleepDebt.needMin(446.0, 166.0), 1e-9)
+        assertEquals(307.5, SleepDebt.needMin(446.0, 166.0, 180.0), 1e-9)
+        assertEquals(0.0, SleepDebt.needMin(446.0, 0.0, 600.0), 1e-9)
     }
 
-    @Test
-    fun emptyLedger() {
-        val l = SleepDebt.ledger(emptyList())
-        assertEquals(0.0, l.balanceMin, 1e-9)
-        assertEquals(0, l.nightCount)
-        assertTrue(l.nights.isEmpty())
-
-        val allNull = listOf<Pair<String, Double?>>("2026-06-01" to null)
-        assertEquals(0, SleepDebt.ledger(allNull).nightCount)
+    @Test fun aNapChangesTheNextDaysDebtNotItsOwn() {
+        val series = nights(360.0, 360.0)
+        val plain = SleepDebt.debtSeries(series, manualNeedMin = 480)
+        assertEquals(listOf(120.0, 192.0), plain.map { it.second })
+        val sameDay = SleepDebt.debtSeries(series, mapOf(key(1) to 60.0), manualNeedMin = 480)
+        assertEquals(plain, sameDay)
+        val dayBefore = SleepDebt.debtSeries(series, mapOf(key(0) to 60.0), manualNeedMin = 480)
+        assertEquals(132.0, dayBefore[1].second, 1e-9)
     }
 
-    @Test
-    fun defaultNeed_isEightHours() {
-        val l = SleepDebt.ledger(listOf("2026-06-01" to 420.0))
-        assertEquals(RestScorer.defaultSleepNeedHours * 60.0, l.needMin, 1e-9)
-        assertEquals(-33.0, l.balanceMin, 1e-9)
+    @Test fun anImportedDebtWinsItsDayAndUntrackedNightsAreSkipped() {
+        val series = nights(360.0, null, 360.0)
+        val out = SleepDebt.debtSeries(series, importedDebtMin = mapOf(key(1) to 45.0), manualNeedMin = 480)
+        assertEquals(listOf(key(0) to 120.0, key(1) to 45.0, key(2) to 192.0), out)
     }
 
-    /** Main sleep stays canonical; separately-recorded nap sleep adds debt repayment credit. */
-    @Test
-    fun napMinutes_addDebtRepaymentCredit() {
-        val credited = SleepDebt.creditedSleepMin(mainSleepMin = 392.0, napSleepMin = 48.0)
-        assertEquals(440.0, credited!!, 1e-9)
-        val l = SleepDebt.ledger(listOf("2026-06-01" to credited), needHours = 8.0)
-        assertEquals(-22.0, l.balanceMin, 1e-9)
-    }
-
-    @Test
-    fun calculatedDebtBelowTenMinutesClearsButExactlyTenRemains() {
-        val below = SleepDebt.ledger(listOf("2026-06-01" to (480.0 - 9.9 / 0.55)), needHours = 8.0)
-        val exact = SleepDebt.ledger(listOf("2026-06-01" to (480.0 - 10.0 / 0.55)), needHours = 8.0)
-        assertEquals(0.0, below.balanceMin, 1e-9)
-        assertEquals(-10.0, exact.balanceMin, 1e-9)
-    }
-
-    @Test
-    fun meetingNeedIncludingCurrentDebtClearsItCompletely() {
-        val l = SleepDebt.ledger(
-            listOf("2026-06-01" to 360.0, "2026-06-02" to 546.0),
-            needHours = 8.0,
-        )
-        assertEquals(0.0, l.balanceMin, 1e-9)
-        assertFalse(l.isDebt)
-    }
-
-    @Test
-    fun importedDebtIsVerbatimButDoesNotSeedFollowingFallback() {
-        val values = SleepDebt.debtSeries(
-            series = listOf("2026-06-01" to 420.0, "2026-06-02" to 480.0),
-            needHours = 8.0,
-            importedDebtMin = mapOf("2026-06-01" to 61.25),
-        )
-        assertEquals(61.25, values[0].second, 1e-9)
-        assertEquals(18.2, SleepDebt.round1(values[1].second), 1e-9)
-    }
-
-    @Test
-    fun debtSeriesRoundsLocalOutputsToTheLedgerSurfacePrecision() {
-        val values = SleepDebt.debtSeries(
-            series = listOf("2026-06-01" to 420.0, "2026-06-02" to 410.0),
-            needHours = 8.0,
-        )
-        val ledger = SleepDebt.ledger(
-            series = listOf("2026-06-01" to 420.0, "2026-06-02" to 410.0),
-            needHours = 8.0,
-        )
-        assertEquals(56.7, values.last().second, 1e-9)
-        assertEquals(ledger.magnitudeMin, values.last().second, 1e-9)
-    }
-
-    @Test
-    fun importedOnlyGapDoesNotConsumeOneOfFourteenUsableNights() {
-        val usable = (1..14).map { index ->
-            String.format("2026-06-%02d", index) to (420.0 as Double?)
-        }
-        val series = usable.take(13) +
-            listOf("2026-06-14-imported-only" to null) +
-            usable.drop(13)
-        val values = SleepDebt.debtSeries(
-            series = series,
-            needHours = 8.0,
-            importedDebtMin = mapOf("2026-06-14-imported-only" to 91.25),
-        )
-
-        assertEquals(15, values.size)
-        assertEquals(91.25, values[13].second, 1e-9)
-        assertEquals(
-            SleepDebt.ledger(usable, needHours = 8.0, window = 14).magnitudeMin,
-            values.last().second,
-            1e-9,
-        )
-    }
-
-    @Test
-    fun debtSeriesKeepsFullOutputHistoryAndRecomputesEachDayFromTrailingUsableWindow() {
-        val series = (1..16).map { index ->
-            String.format("2026-06-%02d", index) to ((390.0 + index) as Double?)
-        }
-        val values = SleepDebt.debtSeries(series, needHours = 8.0, window = 14)
-
-        assertEquals(16, values.size)
-        values.forEachIndexed { index, (day, debt) ->
-            val expected = SleepDebt.ledger(
-                series = series.take(index + 1),
-                needHours = 8.0,
-                window = 14,
-            ).magnitudeMin
-            assertEquals(day, series[index].first)
-            assertEquals("per-day parity at $day", expected, debt, 1e-9)
-        }
-    }
-
-    @Test
-    fun napCredit_requiresMainSleepAndIgnoresNegativeNapMinutes() {
-        assertNull(SleepDebt.creditedSleepMin(mainSleepMin = null, napSleepMin = 48.0))
-        assertNull(SleepDebt.creditedSleepMin(mainSleepMin = 0.0, napSleepMin = 48.0))
-        assertEquals(392.0, SleepDebt.creditedSleepMin(mainSleepMin = 392.0, napSleepMin = -10.0)!!, 1e-9)
-    }
-
-    /** round1 pinned directly (both signs + a non-tie + a larger tie), parity with Swift's
-     *  testRound1HalfTiesAwayFromZero. */
-    @Test
-    fun round1_halfTiesAwayFromZero() {
-        assertEquals(-0.1, SleepDebt.round1(-0.05), 1e-9)
-        assertEquals(0.1, SleepDebt.round1(0.05), 1e-9)
-        assertEquals(0.0, SleepDebt.round1(-0.04), 1e-9)
-        assertEquals(-0.3, SleepDebt.round1(-0.25), 1e-9)
+    @Test fun theLedgerListsTheLastNightsAndCarriesTheWholeHistory() {
+        val series = (0 until 20).map { key(it) to 420.0 as Double? }
+        val ledger = SleepDebt.ledger(series, manualNeedMin = 480)
+        assertEquals(14, ledger.nightCount)
+        assertEquals(-150.0, ledger.balanceMin, 0.1)
+        assertEquals(-60.0, ledger.nights.last().deltaMin, 1e-9)
+        assertEquals(480.0, ledger.needMin, 1e-9)
     }
 }

@@ -178,8 +178,13 @@ internal fun SynthesisHeroCard(
         val ceiling = if (isToday && recoveryCalibration == null) planEffortCeiling(recovery, effortScale) else null
         // R9a V2-2: with the one sleep need approved, the plan names tonight's need (S0-3).
         val context = LocalContext.current
+        val profile = ProfileStore.from(context)
+        val manualSleepNeedMin = profile.sleepNeedOverrideMin.takeIf { it > 0 }
         val tonightNeed = if (ceiling != null && MetricsV2.on(V2Change.PLAN_SLEEP_HALF)) {
-            remember(days) { planSleepNeedMin(days, logicalDayNow(), ProfileStore.from(context).knownAge) }
+            val naps = rememberNapMinutesByDay(days)
+            remember(days, manualSleepNeedMin, naps) {
+                planSleepNeedMin(days, logicalDayNow(), profile.knownAge, manualSleepNeedMin, naps)
+            }
         } else {
             null
         }
@@ -241,10 +246,26 @@ internal fun planEffortPushesUp(recovery: Double?): Boolean {
     return band.high * 100.0 / 21.0 > PLAN_PUSH_UP_ABOVE
 }
 
-/** Tonight's sleep need for the plan line (R9a V2-2), in minutes: the registry's one need (V2-1) for today. */
-internal fun planSleepNeedMin(days: List<DailyMetric>, today: LocalDate, age: Int?): Double? =
-    V10MetricRegistry(V10MetricInputs(days = days, today = today, age = age))
-        .value(MetricId.SLEEP_NEED, DayKey(today)).value?.times(60.0)
+/** The least sleep the plan line asks for tonight, in minutes: see [V10MetricRegistry.totalSleepNeedMin]. */
+internal fun planSleepNeedMin(
+    days: List<DailyMetric>,
+    today: LocalDate,
+    age: Int?,
+    manualSleepNeedMin: Int? = null,
+    napMinByDay: Map<String, Double> = emptyMap(),
+): Double? {
+    val reg = V10MetricRegistry(
+        V10MetricInputs(
+            days = days, today = today, age = age, manualSleepNeedMin = manualSleepNeedMin,
+            napSleepMinByDay = napMinByDay,
+        ),
+    )
+    return if (com.noop.metrics.MetricsV2.on(com.noop.metrics.V2Change.ONE_SLEEP_NEED)) {
+        reg.totalSleepNeedMin(today)
+    } else {
+        reg.value(MetricId.SLEEP_NEED, DayKey(today)).value?.times(60.0)
+    }
+}
 
 /** A nap's length as the Activities row writes it: "40m" under an hour, "1h 5m" from an hour. */
 @Composable

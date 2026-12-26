@@ -31,7 +31,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ModalBottomSheet
+import com.noop.ui.haptic.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -551,7 +551,7 @@ private fun SignalPicker(selected: LabSignal?, onSelect: (LabSignal?) -> Unit) {
             Icon(Icons.Filled.Add, contentDescription = null, tint = Palette.accent, modifier = Modifier.size(16.dp))
             Text(selected?.title ?: "Choose a signal", style = NoopType.subhead, color = Palette.accent)
         }
-        androidx.compose.material3.DropdownMenu(
+        com.noop.ui.haptic.DropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
         ) {

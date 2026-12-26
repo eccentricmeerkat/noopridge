@@ -47,6 +47,15 @@ class NoopApplication : Application() {
         // Install before any app-owned startup work so even an early failure is preserved for the
         // recovery screen on the next launch.
         CrashCapture.install(this)
+        // RS-9: the Wrist alerts page (app, call and timer buzzing) is retired; with no switch left it stays off.
+        com.noop.ui.NotifPrefs.setBool(this, com.noop.ui.NotifPrefs.MASTER, false)
+        // RS-5j / PS-4: debug builds log every disk read or write on the main thread (log only, never a crash), so work
+        // that blocks the first frame can be seen and kept out. Release builds are unaffected.
+        if (BuildConfig.DEBUG) {
+            android.os.StrictMode.setThreadPolicy(
+                android.os.StrictMode.ThreadPolicy.Builder().detectDiskReads().detectDiskWrites().penaltyLog().build(),
+            )
+        }
         // #1008: pin the pre-change Overnight-only default for existing installs before anything
         // reads it. Idempotent; a no-op on fresh installs and on every launch after the first.
         com.noop.ui.NoopPrefs.migrateContinuousHrvOvernightDefault(this)

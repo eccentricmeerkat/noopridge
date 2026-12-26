@@ -191,4 +191,14 @@ data class LiftSetEntity(
     /** Rest ACTUALLY taken after this set, measured from the taps rather than planned. */
     val restSec: Int? = null,
     val note: String? = null,
+    /** RS-12d: set type token (`normal`, `warmup`, `drop`, `failure`, `amrap`), nullable for legacy rows. */
+    val setType: String? = null,
+    /** RS-12d: superset group identifier from the source (e.g. Hevy `superset_id`). */
+    val supersetId: String? = null,
+    /** RS-12d: planned/required reps from the source (e.g. Liftosaur `Required Reps`). */
+    val targetReps: Int? = null,
+    /** RS-12d: planned/required weight in kg (e.g. Liftosaur `Required Weight Value`). */
+    val targetWeightKg: Double? = null,
+    /** RS-12d: equipment parsed from source exercise name (e.g. `Machine`, `Barbell`, `Dumbbell`). */
+    val equipment: String? = null,
 )

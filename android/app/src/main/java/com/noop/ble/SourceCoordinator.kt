@@ -524,7 +524,8 @@ class SourceCoordinator(
                     runCatching {
                         val session = com.noop.data.SleepSession(
                             deviceId = deviceId, startTs = s.startTs, endTs = s.endTs,
-                            efficiency = s.efficiency, stagesJSON = s.stagesJson)
+                            efficiency = s.efficiency, stagesJSON = s.stagesJson,
+                            zoneId = java.time.ZoneId.systemDefault().id)
                         // #1284 duplicate-generation diagnostic (LOG-ONLY). The in-source
                         // duplicate-gen(#1284) line compares a PER-CONNECTION memory list, so it is blind to
                         // the common case: an overnight with link drops mints the duplicate across DIFFERENT

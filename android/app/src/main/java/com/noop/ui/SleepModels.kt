@@ -98,6 +98,9 @@ internal data class SleepModel(
     val sleepDebtLedger: SleepDebtLedger,
     /** The per-day sleep debt (minutes) behind [sleepDebt], keyed by day: the Ridge debt chart (F-02) reads it. */
     val debtByDay: Map<String, Double> = emptyMap(),
+    // RS-10b: tonight's need is built from the base need and today's naps.
+    val baseNeedMin: Double? = null,
+    val napMinByDay: Map<String, Double> = emptyMap(),
 )
 
 /** The night the ◀/▶ chevrons selected: its MAIN session, the day-metric key it resolves to, its

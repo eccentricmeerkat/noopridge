@@ -33,7 +33,7 @@ import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material3.AlertDialog
+import com.noop.ui.haptic.AlertDialog
 import androidx.compose.material3.AlertDialogDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -61,7 +61,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -93,8 +95,17 @@ import com.noop.analytics.BreathProtocolMode
 import com.noop.analytics.BreathProtocolPlayer
 import com.noop.analytics.BreathStage
 import com.noop.analytics.Hrv
+import com.noop.analytics.MindAnalytics
 import com.noop.analytics.ResonanceEngine
+import com.noop.data.MindSessionRow
+import com.noop.ingest.MindfulnessHealthConnectBridge
+import com.noop.ui.ridge.RidgeBackButton
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -226,10 +237,12 @@ private fun breatheModeLabel(mode: BreatheMode): String = when (mode) {
  * rolling RMSSD show the autonomic response building. Ports BreathingView.swift.
  */
 @Composable
-fun BreatheScreen(viewModel: AppViewModel) {
+fun BreatheScreen(viewModel: AppViewModel, onBack: (() -> Unit)? = null) {
     val live by viewModel.live.collectAsStateWithLifecycle()
     val bpm by viewModel.bpm.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var sessionStartedAtSec by remember { mutableLongStateOf(0L) }
 
     var mode by remember { mutableStateOf(BreatheMode.Breathe) }
     // The user's locked resonance pace (br/min), or null — read fresh; the sweep writes it.
@@ -248,6 +261,7 @@ fun BreatheScreen(viewModel: AppViewModel) {
         mutableStateOf(NoopPrefs.of(context).getBoolean(KEY_BREATHE_AUDIO_CUES, false))
     }
     val tonePlayer = remember { BreathTonePlayer(context) }
+    val haptic = LocalHapticFeedback.current
     DisposableEffect(Unit) { onDispose { tonePlayer.release() } }
     // Keep the realtime HR stream on while this screen is visible (ref-counted in the ViewModel, so
     // navigating to Live — which also wants it — doesn't stop it). The BPM hero + R-R readouts are
@@ -303,6 +317,34 @@ fun BreatheScreen(viewModel: AppViewModel) {
             lastStoredOutcome = core
             NoopPrefs.of(context).edit().putString(KEY_BREATHE_LAST_OUTCOME, core).apply()
         }
+        // Ridge-S5 (R2-S5-10): persist qualifying Breathe sessions into mindSession so they count
+        // toward Mindfulness rhythm & 14-day chart.
+        if (sessionSeconds >= MindAnalytics.MIN_SESSION_SEC) {
+            val nowSec = System.currentTimeMillis() / 1000L
+            val start = if (sessionStartedAtSec > 0L) sessionStartedAtSec else (nowSec - sessionSeconds)
+            val dayIso = Instant.ofEpochSecond(start)
+                .atZone(ZoneId.systemDefault())
+                .toLocalDate()
+                .format(DateTimeFormatter.ISO_LOCAL_DATE)
+            val id = MindfulnessHealthConnectBridge.newSessionId()
+            val row = MindSessionRow(
+                id = id,
+                day = dayIso,
+                startedAt = start,
+                endedAt = nowSec.coerceAtLeast(start + sessionSeconds),
+                durationSec = sessionSeconds,
+                kind = MindSessionRow.KIND_BREATHE,
+                protocolId = proto?.id,
+                source = MindSessionRow.SOURCE_BREATHE,
+                hcRecordId = null,
+                clientRecordId = MindSessionRow.clientRecordIdFor(id),
+                createdAt = nowSec,
+            )
+            scope.launch {
+                runCatching { viewModel.repo.upsertMindSession(row) }
+                runCatching { MindfulnessHealthConnectBridge.flushWriteback(context, viewModel.repo) }
+            }
+        }
     }
 
     fun armCurrentStage(fromMs: Long, buzz: Boolean) {
@@ -325,7 +367,12 @@ fun BreatheScreen(viewModel: AppViewModel) {
         }
         if (buzz) {
             val loops = BreathProtocolPlayer.loops(stage.type)
-            if (loops > 0) viewModel.buzz(loops = loops, gate = HapticPrefs.BREATHING)
+            if (loops > 0) {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                if (live.bonded) {
+                    viewModel.buzz(loops = 1, gate = HapticPrefs.BREATHING)
+                }
+            }
             if (audioCues) {
                 when (phase) {
                     UiPhase.Inhale -> tonePlayer.play(BreathTone.Inhale)
@@ -349,6 +396,7 @@ fun BreatheScreen(viewModel: AppViewModel) {
     fun startSession() {
         running = true
         sessionSeconds = 0
+        sessionStartedAtSec = System.currentTimeMillis() / 1000L
         breathCount = 0
         stageIndex = 0
         phaseLabel = null
@@ -480,6 +528,11 @@ fun BreatheScreen(viewModel: AppViewModel) {
     ScreenScaffold(
         title = uiString(R.string.l10n_breathe_screen_breathe_282be568),
         subtitle = "Haptic-paced breathing · find your pace · calm down",
+        leading = if (onBack != null && !LocalRidgeToolPage.current) {
+            { RidgeBackButton(description = "Back to Mindfulness", onClick = onBack) }
+        } else {
+            null
+        },
         // LIQUID SKY BACKDROP (the pilot pattern — LiquidScreenSky.kt): the time-of-day liquid sky settles
         // into the theme canvas behind the header + top card and bleeds full-width up behind the status bar
         // via the scaffold's topBackground plumbing. The Android equivalent of the iOS

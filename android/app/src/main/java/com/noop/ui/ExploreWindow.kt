@@ -64,3 +64,31 @@ internal fun exploreEffectiveRange(
     val needed = if (calendar) minOf(2, series.size) else 1
     return range.widening.firstOrNull { series.windowFor(it, calendar).size >= needed } ?: ExploreRange.All
 }
+
+// MARK: - Whole months, for the monthly average
+
+/** The calendar months a range covers with the monthly average on; null where the range has no month count. */
+internal val ExploreRange.wholeMonths: Int?
+    get() = when (this) {
+        ExploreRange.Quarter -> 3
+        ExploreRange.Half -> 6
+        ExploreRange.Year -> 12
+        else -> null
+    }
+
+/**
+ * The readings in [months] whole calendar months ending with the latest reading's month (that one so far); [back] = 1
+ * is the same number of months before those. A window counted in days starts part-way through a month, and that
+ * month's few readings would be averaged and weighed as a whole month.
+ */
+internal fun List<SeriesPoint>.monthWindow(months: Int, back: Int = 0): List<SeriesPoint> {
+    if (isEmpty()) return emptyList()
+    val end = java.time.YearMonth.from(java.time.LocalDate.parse(last().day)).minusMonths((months * back).toLong())
+    val from = end.minusMonths((months - 1).toLong()).atDay(1).toString()
+    val to = end.atEndOfMonth().toString()
+    return filter { it.day in from..to }
+}
+
+/** The mean of each calendar month's mean, so every month weighs the same. NaN with no readings. */
+internal fun List<SeriesPoint>.meanOfMonths(): Double =
+    groupBy { it.day.substring(0, 7) }.values.map { month -> month.sumOf { it.value } / month.size }.average()

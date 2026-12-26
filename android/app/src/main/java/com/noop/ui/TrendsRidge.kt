@@ -1,5 +1,11 @@
 package com.noop.ui
 
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -8,6 +14,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -23,7 +30,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
@@ -32,6 +42,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.noop.R
 import com.noop.ui.ridge.GlassCard
@@ -44,6 +55,7 @@ import com.noop.ui.ridge.chart.ScrubTip
 import com.noop.ui.ridge.chart.SleepNight
 import com.noop.ui.ridge.chart.axisLabelSlots
 import com.noop.ui.ridge.chart.ridgeBand
+import com.noop.ui.ridge.chart.ridgeRollingBand
 import com.noop.ui.ridge.chart.ridgeDots
 import com.noop.ui.ridge.chart.ridgeEndRing
 import com.noop.ui.ridge.chart.ridgeGapBar
@@ -110,6 +122,21 @@ internal fun RidgeTrendsPills(range: RidgeTrendsRange, onSelect: (RidgeTrendsRan
     )
 }
 
+/** Set inside one of the V2 board's groups, where each card is a section under a hairline rather than its own glass. */
+internal val LocalTrendsGrouped = staticCompositionLocalOf { false }
+
+@Composable
+private fun TrendSurface(content: @Composable () -> Unit) {
+    if (LocalTrendsGrouped.current) {
+        Column(Modifier.fillMaxWidth()) {
+            HorizontalDivider(color = Ridge.glassStroke)
+            Box(Modifier.fillMaxWidth().padding(18.dp)) { content() }
+        }
+    } else {
+        GlassCard(Modifier.fillMaxWidth(), contentPadding = androidx.compose.foundation.layout.PaddingValues(18.dp)) { content() }
+    }
+}
+
 /**
  * A Trends glass card: eyebrow, Playfair title, optional subline, then the body. [onOpen], when given, adds the
  * board's chevron on the eyebrow row (B2-2a-1) and opens that metric in Insights; the label is [R.string.nav_insights].
@@ -121,15 +148,17 @@ internal fun TrendCard(
     sub: String? = null,
     onOpen: (() -> Unit)? = null,
     trailing: String? = null,
+    subSpan: AnnotatedString? = null,
     body: @Composable () -> Unit,
 ) {
-    GlassCard(Modifier.fillMaxWidth(), contentPadding = androidx.compose.foundation.layout.PaddingValues(18.dp)) {
+    TrendSurface {
         Column(verticalArrangement = Arrangement.spacedBy(Ridge.space3)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Ridge.space2)) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Ridge.space1)) {
                     RidgeEyebrow(eyebrow)
                     Text(title, style = TRN_H2, color = Ridge.ink, modifier = Modifier.semantics { heading() })
-                    if (sub != null) Text(sub, style = TRN_SUB, color = Ridge.inkMuted)
+                    if (subSpan != null) Text(subSpan, style = TRN_SUB, color = Ridge.inkMuted)
+                    else if (sub != null) Text(sub, style = TRN_SUB, color = Ridge.inkMuted)
                 }
                 // The right-hand header read-out (e.g. the Synthesis card's "126 days"), before the chevron.
                 if (trailing != null) {
@@ -223,18 +252,38 @@ internal fun Stats(items: List<Triple<String, String, Color>>) {
 
 // MARK: - Effort · daily (B2-2a-2)
 
-/** "This week 55 · down 3 on last week" from the two trailing 7-day means; [fmt] applies the Effort scale. */
-@Composable
-private fun weekPhrase(thisWeek: Double?, lastWeek: Double?, fmt: (Double) -> String = { whole(it) }): String? =
-    thisWeek?.let { tw ->
-        val delta = lastWeek?.let { (tw - it).roundToInt() }
-        when {
-            delta == null -> stringResource(R.string.trends_ridge_this_week, fmt(tw))
-            delta > 0 -> stringResource(R.string.trends_ridge_week_up, fmt(tw), delta.toString())
-            delta < 0 -> stringResource(R.string.trends_ridge_week_down, fmt(tw), abs(delta).toString())
-            else -> stringResource(R.string.trends_ridge_week_same, fmt(tw))
+/** A subheading with its figures picked out bold in the card's colour, in the order [values] appear. */
+internal fun highlighted(line: String, color: Color, vararg values: String): AnnotatedString = buildAnnotatedString {
+    append(line)
+    var from = 0
+    values.forEach { value ->
+        val at = line.indexOf(value, from)
+        if (at >= 0) {
+            addStyle(SpanStyle(color = color, fontWeight = FontWeight.Bold), at, at + value.length)
+            from = at + value.length
         }
     }
+}
+
+/** "Avg Effort 38.0 this week, up 3": the week's mean and its move, the mean picked out. */
+@Composable
+private fun weekPhrase(
+    name: String,
+    color: Color,
+    thisWeek: Double?,
+    lastWeek: Double?,
+    fmt: (Double) -> String = { whole(it) },
+): AnnotatedString? = thisWeek?.let { tw ->
+    val value = fmt(tw)
+    val delta = lastWeek?.let { (tw - it).roundToInt() }
+    val line = when {
+        delta == null -> stringResource(R.string.trends_v2_sub_week, name, value)
+        delta > 0 -> stringResource(R.string.trends_v2_sub_week_up, name, value, delta.toString())
+        delta < 0 -> stringResource(R.string.trends_v2_sub_week_down, name, value, abs(delta).toString())
+        else -> stringResource(R.string.trends_v2_sub_week_same, name, value)
+    }
+    highlighted(line, color, value)
+}
 
 /**
  * Effort over the range (B2-2a-2): daily dots, the bright 7-day mean and today ringed. RS-3e gave it a fitted y axis
@@ -246,12 +295,14 @@ internal fun RidgeEffortCard(m: TrendsRidgeModel, effortScale: EffortScale, onOp
     val e = m.effort
     fun fmt(v: Double?) = v?.let { UnitFormatter.effortDisplay(it, effortScale) } ?: "—"
     // #268: Effort reads on the user's chosen scale, here and in the week's move.
-    val week = weekPhrase(e.thisWeek, e.lastWeek) { UnitFormatter.effortDisplay(it, effortScale) }
-    val sub = week?.let { stringResource(R.string.trends_ridge_join, it, stringResource(R.string.trends_ridge_ringed)) }
+    val week = weekPhrase(stringResource(R.string.trends_v2_effort), Ridge.effort, e.thisWeek, e.lastWeek) {
+        UnitFormatter.effortDisplay(it, effortScale)
+    }
+    val sub = week
     TrendCard(
         eyebrow = stringResource(R.string.trends_ridge_effort_eyebrow),
         title = stringResource(R.string.trends_ridge_averaging, fmt(e.average)),
-        sub = sub,
+        subSpan = sub,
         onOpen = onOpen,
     ) {
         if (e.tracked < 2) {
@@ -266,7 +317,7 @@ internal fun RidgeEffortCard(m: TrendsRidgeModel, effortScale: EffortScale, onOp
             val whoop = effortScale == EffortScale.WHOOP
             RidgePlot(
                 n = m.days.size,
-                axis = effortAxis((e.values + e.mean7).filterNotNull(), whoop),
+                axis = fittedScoreAxis((e.values + e.mean7).filterNotNull(), e.bands),
                 height = 132.dp,
                 yLabel = { (if (whoop) it * 21.0 / 100.0 else it).roundToInt().toString() },
                 baseline = true,
@@ -282,6 +333,7 @@ internal fun RidgeEffortCard(m: TrendsRidgeModel, effortScale: EffortScale, onOp
                     ScrubTip(if (v == null) notTracked else valueFmt.format(fmt(v)), detail)
                 },
             ) { g ->
+                ridgeRollingBand(g, e.bands, Ridge.ink.copy(alpha = 0.08f))
                 ridgeDots(g, e.values, Ridge.effort, radius = if (m.days.size > 14) 2.6.dp else 3.dp)
                 ridgeLine(g, e.mean7, Ridge.effort, width = 2.5.dp)
                 if (lastIdx >= 0) ridgeEndRing(g, lastIdx, e.values[lastIdx]!!, Ridge.effort)
@@ -290,6 +342,7 @@ internal fun RidgeEffortCard(m: TrendsRidgeModel, effortScale: EffortScale, onOp
                 listOf(
                     Swatch.Dot(Ridge.effort.copy(alpha = 0.6f)) to stringResource(R.string.trends_ridge_legend_daily),
                     Swatch.Line(Ridge.effort) to stringResource(R.string.trends_ridge_legend_mean),
+                    Swatch.Square(Ridge.ink.copy(alpha = 0.14f)) to stringResource(R.string.trends_v2_legend_normal),
                 ),
             )
         }
@@ -297,6 +350,7 @@ internal fun RidgeEffortCard(m: TrendsRidgeModel, effortScale: EffortScale, onOp
             listOf(
                 Triple(stringResource(R.string.trends_ridge_stat_today), fmt(e.today), Ridge.effort),
                 Triple(stringResource(R.string.trends_ridge_stat_average), fmt(e.average), Ridge.effort.copy(alpha = 0.8f)),
+                Triple(stringResource(R.string.trends_v2_hard_days), e.hardDays.toString(), Ridge.ink),
             ),
         )
     }
@@ -304,10 +358,16 @@ internal fun RidgeEffortCard(m: TrendsRidgeModel, effortScale: EffortScale, onOp
 
 // MARK: - Calories · daily (B2-2a-3)
 
+/** RS-5c: a Calories gridline label in thousands, "2k" on a whole thousand and "1.5k" between. */
+internal fun kcalTick(v: Double): String {
+    val k = (v / 100.0).roundToInt() / 10.0
+    return if (k % 1.0 == 0.0) "${k.toInt()}k" else "${k}k"
+}
+
 /**
- * Calories over the range (B2-2a-3): stacked bars — a slate base under an amber active cap — with the board's 1k/2k/3k
- * gridlines but no date labels, and a "Today" caption. Imported days split base/active; a strap-only day draws its
- * whole-day estimate as base with no cap, and the subline says the split needs an import (checkpoint Q2).
+ * Calories over the range (B2-2a-3): stacked bars with no date labels and a "Today" caption. RS-5c: each bar is the day's
+ * total, the amber cap is its saved workouts' calories and the slate base is everything else; the axis starts at 1,500
+ * (see [caloriesAxis]) with a gridline every 500. A day without a workout is all base.
  */
 @Composable
 internal fun RidgeCaloriesCard(m: TrendsRidgeModel, onOpen: (() -> Unit)? = null) {
@@ -315,21 +375,22 @@ internal fun RidgeCaloriesCard(m: TrendsRidgeModel, onOpen: (() -> Unit)? = null
     val baseFill = Ridge.dataBase
     val activeFill = Ridge.dataEnergy
     val title = stringResource(R.string.trends_ridge_cal_title, kcal(c.totalAvg))
-    val sub = when {
-        c.activeShare != null -> stringResource(R.string.trends_ridge_cal_sub, c.activeShare)
-        else -> stringResource(R.string.trends_ridge_cal_no_split)
+    // The V2 board's one line, the share itself picked out in the workouts' orange.
+    val sub = if (c.activeShare == null) stringResource(R.string.trends_ridge_cal_no_split) else null
+    val subSpan = c.activeShare?.let { share ->
+        val percent = java.text.NumberFormat.getPercentInstance(Locale.getDefault()).format(share / 100.0)
+        highlighted(stringResource(R.string.trends_v2_active_share, percent), activeFill, percent)
     }
     TrendCard(
         eyebrow = stringResource(R.string.trends_ridge_cal_eyebrow),
         title = title,
         sub = sub,
+        subSpan = subSpan,
         onOpen = onOpen,
     ) {
         if (c.tracked < 2) {
             NeedsData(stringResource(R.string.trends_ridge_needs_days, c.tracked), 132.dp)
         } else {
-            val notTracked = stringResource(R.string.trends_ridge_not_tracked)
-            val tipFmt = stringResource(R.string.trends_ridge_cal_tip)
             val todayFmt = stringResource(R.string.trends_ridge_cal_today)
             val a11y = stringResource(R.string.trends_ridge_cal_a11y, m.days.size, kcal(c.totalAvg), kcal(c.activeAvg))
             RidgePlot(
@@ -337,28 +398,29 @@ internal fun RidgeCaloriesCard(m: TrendsRidgeModel, onOpen: (() -> Unit)? = null
                 axis = c.axis,
                 height = 132.dp,
                 bars = true,
-                yLabel = { "${(it / 1000).roundToInt()}k" },
+                yLabel = ::kcalTick,
                 xLabels = emptyList(),
                 baseline = true,
                 caption = stringResource(R.string.trends_ridge_stat_today),
                 contentDescription = a11y,
                 accent = activeFill,
-                scrubY = { c.days[it].total },
-                tip = { i ->
+                scrubY = { c.days[it].total ?: c.axis.hi * 0.9 },
+                tip = { null },
+                scrubCardBorder = activeFill.copy(alpha = 0.5f),
+                dimOnScrub = true,
+                scrubCard = { i ->
                     val d = c.days[i]
-                    val date = if (d.isToday) todayFmt else dayLabel(d.date)
-                    when {
-                        d.base == null -> ScrubTip(notTracked, date)
-                        else -> ScrubTip(tipFmt.format(kcal(d.total), kcal(d.base), kcal(d.active ?: 0.0)), date)
-                    }
+                    CaloriesScrubCard(d, if (d.isToday) todayFmt else dayLabel(d.date), activeFill)
                 },
             ) { g ->
                 c.days.forEachIndexed { i, d ->
                     when {
                         d.base == null -> ridgeGapBar(g, i, c.axis.hi * 0.9)
                         else -> {
-                            val dim = if (d.isToday) 0.3f else 0.55f
-                            val dimActive = if (d.isToday) 0.55f else 0.95f
+                            // While scrubbing, the other days fade (`Trends.dc.html`: base x0.55, active x0.45).
+                            val faded = g.scrub != null && g.scrub != i
+                            val dim = (if (d.isToday) 0.3f else 0.55f) * (if (faded) 0.55f else 1f)
+                            val dimActive = (if (d.isToday) 0.55f else 0.95f) * (if (faded) 0.45f else 1f)
                             val segments = buildList {
                                 add(d.base to baseFill.copy(alpha = dim))
                                 if (d.active != null && d.active > 0.0) add(d.active to activeFill.copy(alpha = dimActive))
@@ -385,17 +447,79 @@ internal fun RidgeCaloriesCard(m: TrendsRidgeModel, onOpen: (() -> Unit)? = null
     }
 }
 
+/**
+ * The Calories scrub card's content (`Trends.dc.html` `kc.tt`): the date with a calendar glyph, the day's total in
+ * Playfair beside a flame, then base and active side by side under a hairline. An untracked day reads "Not tracked".
+ */
+@Composable
+private fun CaloriesScrubCard(d: CaloriesDay, date: String, activeFill: Color) {
+    val sans = RidgeType.bodySm
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        Icon(RidgeIcons.calendar, contentDescription = null, tint = Ridge.inkSubtle, modifier = Modifier.size(10.dp))
+        Text(
+            date.uppercase(Locale.getDefault()),
+            style = sans.copy(fontSize = 10.sp, lineHeight = 13.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.08.em),
+            color = Ridge.inkSubtle, maxLines = 1,
+        )
+    }
+    if (d.base == null || d.total == null) {
+        Text(stringResource(R.string.trends_ridge_not_tracked), style = sans.copy(fontSize = 12.sp, lineHeight = 15.sp), color = Ridge.ink)
+        return
+    }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        Icon(RidgeIcons.flame, contentDescription = null, tint = activeFill, modifier = Modifier.size(19.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(
+                kcal(d.total),
+                style = RidgeType.numeralMd.copy(fontSize = 19.sp, lineHeight = 22.sp), color = Ridge.ink, maxLines = 1,
+                modifier = Modifier.alignByBaseline(),
+            )
+            Text(
+                stringResource(R.string.trends_ridge_cal_tip_total),
+                style = sans.copy(fontSize = 10.sp, lineHeight = 13.sp), color = Ridge.inkSubtle, maxLines = 1,
+                modifier = Modifier.alignByBaseline(),
+            )
+        }
+    }
+    val hairline = RidgeChart.tooltipDivider
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .drawBehind { drawLine(hairline, Offset(0f, 0f), Offset(size.width, 0f), 1.dp.toPx()) }
+            .padding(top = 6.dp)
+            .height(IntrinsicSize.Min),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        CaloriesTipPart(RidgeIcons.layers, kcal(d.base), stringResource(R.string.trends_ridge_cal_tip_base), Ridge.ink, Ridge.dataBase, Modifier.weight(1f))
+        Box(Modifier.width(1.dp).fillMaxHeight().background(hairline))
+        CaloriesTipPart(RidgeIcons.runner, kcal(d.active ?: 0.0), stringResource(R.string.trends_ridge_cal_tip_active), activeFill, activeFill, Modifier.weight(1f))
+    }
+}
+
+/** One half of the Calories scrub card's split, centred in its half: a glyph and the value; [label] is read aloud. */
+@Composable
+private fun CaloriesTipPart(icon: ImageVector, value: String, label: String, valueColor: Color, tint: Color, modifier: Modifier) {
+    Row(
+        modifier.semantics(mergeDescendants = true) { contentDescription = listOf(label, value).joinToString(" ") },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+    ) {
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(12.dp))
+        Text(value, style = RidgeType.numeralMd.copy(fontSize = 14.sp, lineHeight = 17.sp), color = valueColor, maxLines = 1)
+    }
+}
+
 // MARK: - Charge · daily (C-TRN-CHG)
 
 @Composable
 internal fun RidgeChargeCard(m: TrendsRidgeModel, onOpen: (() -> Unit)? = null) {
     val c = m.charge
-    val sub = weekPhrase(c.thisWeek, c.lastWeek)
-        ?.let { stringResource(R.string.trends_ridge_join, it, stringResource(R.string.trends_ridge_ringed)) }
+    val sub = weekPhrase(stringResource(R.string.trends_v2_charge), Ridge.charge, c.thisWeek, c.lastWeek)
     TrendCard(
         eyebrow = stringResource(R.string.trends_ridge_charge_eyebrow),
         title = stringResource(R.string.trends_ridge_averaging, whole(c.average)),
-        sub = sub,
+        subSpan = sub,
         onOpen = onOpen,
     ) {
         if (c.tracked < 2) {
@@ -406,7 +530,7 @@ internal fun RidgeChargeCard(m: TrendsRidgeModel, onOpen: (() -> Unit)? = null) 
             val lastIdx = c.values.indexOfLast { it != null }
             RidgePlot(
                 n = m.days.size,
-                axis = scoreAxis,
+                axis = fittedScoreAxis((c.values + c.mean7).filterNotNull(), c.bands),
                 // RS-3e: a y axis; the height is unchanged.
                 height = 132.dp,
                 yLabel = { it.roundToInt().toString() },
@@ -423,6 +547,7 @@ internal fun RidgeChargeCard(m: TrendsRidgeModel, onOpen: (() -> Unit)? = null) 
                     ScrubTip(if (v == null) notTracked else valueFmt.format(whole(v)), dayLabel(m.days[i]))
                 },
             ) { g ->
+                ridgeRollingBand(g, c.bands, Ridge.ink.copy(alpha = 0.08f))
                 ridgeDots(g, c.values, Ridge.charge, radius = if (m.days.size > 14) 2.6.dp else 3.dp)
                 ridgeLine(g, c.mean7, Ridge.charge, width = 2.5.dp)
                 if (lastIdx >= 0) ridgeEndRing(g, lastIdx, c.values[lastIdx]!!, Ridge.charge)
@@ -431,6 +556,7 @@ internal fun RidgeChargeCard(m: TrendsRidgeModel, onOpen: (() -> Unit)? = null) 
                 listOf(
                     Swatch.Dot(Ridge.charge.copy(alpha = 0.6f)) to stringResource(R.string.trends_ridge_legend_daily),
                     Swatch.Line(Ridge.charge) to stringResource(R.string.trends_ridge_legend_mean),
+                    Swatch.Square(Ridge.ink.copy(alpha = 0.14f)) to stringResource(R.string.trends_v2_legend_normal),
                 ),
             )
         }
@@ -445,28 +571,29 @@ internal fun RidgeChargeCard(m: TrendsRidgeModel, onOpen: (() -> Unit)? = null) 
 
 // MARK: - Open Insights (B2-2b-6)
 
-/** The board's closing link card: a mint-bordered row that opens the Insights hub. */
+/** The board's closing link card, drawn as the groups are: a bar glyph, the title and what waits in Insights. */
 @Composable
 internal fun RidgeOpenInsightsCard(onOpen: () -> Unit) {
+    val shape = RoundedCornerShape(Ridge.radiusLg)
     Row(
         Modifier
             .fillMaxWidth()
-            .border(1.dp, Ridge.brand.copy(alpha = 0.35f), RoundedCornerShape(Ridge.radiusMd))
-            .background(Ridge.glassFill, RoundedCornerShape(Ridge.radiusMd))
+            .background(Brush.verticalGradient(listOf(Ridge.ink.copy(alpha = 0.07f), Ridge.glassFill)), shape)
+            .border(1.dp, Ridge.ink.copy(alpha = 0.22f), shape)
             .clickable(onClick = onOpen)
-            .padding(horizontal = 18.dp, vertical = 12.dp),
+            .padding(horizontal = 20.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Icon(RidgeIcons.bars, contentDescription = null, tint = Ridge.effort, modifier = Modifier.size(14.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(
-                stringResource(R.string.trends_ridge_open_insights),
-                style = RidgeType.bodySm.copy(fontWeight = FontWeight.SemiBold, fontSize = 15.sp),
-                color = Ridge.ink,
+                stringResource(R.string.trends_v2_explore_insights),
+                style = RidgeType.titleSm.copy(fontSize = 22.sp, lineHeight = 26.sp), color = Ridge.ink, maxLines = 1,
             )
-            Text(stringResource(R.string.trends_ridge_open_insights_sub), style = TRN_SUB, color = Ridge.inkMuted)
+            Text(stringResource(R.string.trends_v2_explore_sub), style = TRN_LEGEND.copy(fontSize = 12.sp), color = Ridge.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Icon(RidgeIcons.chevronRight, contentDescription = null, tint = Ridge.brand, modifier = Modifier.size(18.dp))
+        Icon(RidgeIcons.chevronRight, contentDescription = null, tint = Ridge.brand, modifier = Modifier.size(20.dp))
     }
 }
 
@@ -518,7 +645,7 @@ internal fun RidgeHeartCard(m: TrendsRidgeModel, onOpen: (() -> Unit)? = null) {
             // Before 14 nights there is no band to explain, so the key says when it arrives.
             val band = h.hrv.band ?: h.rhr.band
             val key = if (band != null) {
-                stringResource(R.string.trends_ridge_heart_key)
+                ""
             } else {
                 stringResource(R.string.trends_ridge_band_after, maxOf(h.hrv.bandNights, h.rhr.bandNights))
             }
@@ -544,10 +671,21 @@ private fun HeartPlot(
     val latest = s.latest7 ?: s.values.lastOrNull { it != null }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                label, style = RidgeType.bodySm.copy(fontWeight = FontWeight.SemiBold, fontSize = 14.sp),
-                color = color, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    label, style = RidgeType.bodySm.copy(fontWeight = FontWeight.SemiBold, fontSize = 14.sp),
+                    color = color, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                s.band?.let { range ->
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Box(Modifier.width(12.dp).height(8.dp).background(color.copy(alpha = 0.35f), RoundedCornerShape(2.dp)))
+                        Text(
+                            stringResource(R.string.trends_v2_your_range, whole(range.start), whole(range.endInclusive)),
+                            style = TRN_LEGEND, color = Ridge.inkMuted, maxLines = 1,
+                        )
+                    }
+                }
+            }
             Text(
                 stringResource(unitRes, whole(latest)),
                 style = RidgeType.numeralMd.copy(fontSize = 26.sp, lineHeight = 30.sp), color = Ridge.ink, maxLines = 1,
@@ -557,7 +695,7 @@ private fun HeartPlot(
                 val text = when {
                     pct > 0 -> stringResource(R.string.trends_ridge_change_up, pct)
                     pct < 0 -> stringResource(R.string.trends_ridge_change_down, -pct)
-                    else -> stringResource(R.string.trends_ridge_change_flat)
+                    else -> stringResource(R.string.trends_ridge_change_flat, 0) // RS-5e: was printed raw as "0%%"
                 }
                 // Colour carries the metric, never "good" or "bad"; the title's words say above or below normal.
                 Text(
@@ -584,6 +722,9 @@ private fun HeartPlot(
             n = days.size,
             axis = s.axis,
             height = 118.dp,
+            yLabelsEnd = true,
+            baseline = true,
+            dailyTicks = true,
             yLabel = { it.roundToInt().toString() },
             xLabels = if (showDates) xLabels(days) else emptyList(),
             contentDescription = stringResource(R.string.trends_ridge_heart_a11y, label, days.size, whole(s.latest7)),
@@ -596,15 +737,12 @@ private fun HeartPlot(
                 ScrubTip(if (v == null) notTracked else unitFmt.format(whole(v)), detail)
             },
         ) { g ->
-            s.band?.let { ridgeBand(g, it.start, it.endInclusive, color.copy(alpha = 0.08f)) }
-            // The board's mean line is a faint guide (0.45 opacity, 1.5 dp); the nightly dots carry the data.
-            ridgeLine(g, s.mean7, color.copy(alpha = 0.45f), width = 1.5.dp)
-            ridgeDots(
-                g, s.values, color, radius = 4.dp,
-                // §6.3: subtle dots, full strength outside the normal band; outliers hollow (§6.8).
-                alpha = { _, v -> if (s.band != null && v !in s.band) 1f else 0.45f },
-                hollow = { i, _ -> s.outlier[i] },
-            )
+            if (s.bands.isNotEmpty()) ridgeRollingBand(g, s.bands, color.copy(alpha = 0.2f))
+            else s.band?.let { ridgeBand(g, it.start, it.endInclusive, color.copy(alpha = 0.08f)) }
+            // The V2 board's one bright series: each night, the 7-day mean standing in where a night is missing.
+            val shown = s.values.mapIndexed { i, v -> v ?: s.mean7[i] }
+            ridgeLine(g, shown, color, width = 2.dp)
+            ridgeDots(g, shown, color, radius = if (days.size > 14) 2.4.dp else 3.dp)
             if (lastIdx >= 0) ridgeEndRing(g, lastIdx, s.values[lastIdx]!!, color)
         }
     }

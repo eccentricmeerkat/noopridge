@@ -90,12 +90,21 @@ internal fun backdropExitProgress(scrollPx: Float, exitDistancePx: Float): Float
 internal fun rememberListScrollPx(state: LazyListState, spacing: Dp): () -> Float {
     val spacingPx = with(LocalDensity.current) { spacing.toPx() }
     val sizes = remember(state) { HashMap<Int, Int>() }
+    // RS-11e (C1): `sizes` is a plain map, so nothing told the derived value below when it filled in. A list restored part-way
+    // down read its first scroll position before any size was known, drew the backdrop as if near the top, and only
+    // corrected itself on the next scroll event (the snap). Counting each change makes the derived value recompute.
+    val sizesVersion = remember(state) { androidx.compose.runtime.mutableIntStateOf(0) }
     LaunchedEffect(state) {
         snapshotFlow { state.layoutInfo.visibleItemsInfo.map { it.index to it.size } }
-            .collect { seen -> for ((i, size) in seen) sizes[i] = size }
+            .collect { seen ->
+                var changed = false
+                for ((i, size) in seen) if (sizes.put(i, size) != size) changed = true
+                if (changed) sizesVersion.intValue++
+            }
     }
     val px = remember(state, spacingPx) {
         derivedStateOf {
+            sizesVersion.intValue
             val average = if (sizes.isEmpty()) 0f else sizes.values.average().toFloat()
             listScrollPx(state.firstVisibleItemIndex, state.firstVisibleItemScrollOffset, spacingPx, { sizes[it] }, average)
         }

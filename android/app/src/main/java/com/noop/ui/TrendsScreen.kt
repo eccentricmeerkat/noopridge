@@ -101,7 +101,16 @@ private val LIQUID_HERO_RADIUS: Dp = 26.dp
  * nothing, because its cards have no chevron.
  */
 @Composable
-fun TrendsScreen(vm: AppViewModel, onOpenMetric: (String) -> Unit = {}) {
+fun TrendsScreen(
+    vm: AppViewModel,
+    onOpenMetric: (String) -> Unit = {},
+    onOpenWorkouts: (() -> Unit)? = null,
+    onOpenMind: (() -> Unit)? = null,
+    onOpenInsights: (() -> Unit)? = null,
+) {
+    // RS-9: the Ridge board's two groups of cards, closed until asked for.
+    var effortOpen by rememberSaveable { mutableStateOf(false) }
+    var recoveryOpen by rememberSaveable { mutableStateOf(false) }
     // Reactive cache (oldest → newest) as the immediate backing.
     val reactiveDays by vm.recentDays.collectAsStateWithLifecycle()
 
@@ -178,37 +187,19 @@ fun TrendsScreen(vm: AppViewModel, onOpenMetric: (String) -> Unit = {}) {
     }
     val ageContext = LocalContext.current
     val knownAge = remember { ProfileStore.from(ageContext).knownAge }
-    // B2-2a-3: the Calories card's base/active split comes from the imported Apple/Health daily rows (basalKcal /
-    // activeKcal). Loaded async like sleepPerfByDay; the model falls back to the whole-day strap estimate per day.
-    var calBasalByDay by remember { mutableStateOf<Map<String, Double>>(emptyMap()) }
-    var calActiveByDay by remember { mutableStateOf<Map<String, Double>>(emptyMap()) }
-    // The logged workouts' recorded energy per logical day (every source, deduplicated, as Today's Activities read
-    // them), the active part of a strap-only day.
+    // Total Calories per day, the same figures Today reads.
+    var calByDay by remember { mutableStateOf<Map<String, Double>>(emptyMap()) }
+    // The Ridge workouts' energy per logical day, the active part of each day's bar.
     var calWorkoutKcalByDay by remember { mutableStateOf<Map<String, Double>>(emptyMap()) }
-    // RS-4c: the resting part of each day's Calories, as the engine stored it, for the bar's base.
-    var calRestingByDay by remember { mutableStateOf<Map<String, Double>>(emptyMap()) }
     // B2-2b-3: the Sleep card's "regularity" stat reads the imported sleep_consistency (0–100), the same
     // imported-wins series the Sleep screen's consistency tile prefers, keyed by day.
     var sleepConsistencyByDay by remember { mutableStateOf<Map<String, Double>>(emptyMap()) }
     LaunchedEffect(days) {
-        val imported = runCatching {
-            vm.repo.appleDaily("apple-health", "0000-01-01", "9999-12-31") +
-                vm.repo.appleDaily("health-connect", "0000-01-01", "9999-12-31")
-        }.getOrDefault(emptyList())
-        calBasalByDay = imported.mapNotNull { r -> r.basalKcal?.takeIf { it > 0 }?.let { r.day to it } }.toMap()
-        calActiveByDay = imported.mapNotNull { r -> r.activeKcal?.takeIf { it > 0 }?.let { r.day to it } }.toMap()
+        calByDay = runCatching { loadCaloriesByDay(vm.repo, vm.activeStrapId) }.getOrDefault(emptyMap())
         calWorkoutKcalByDay = runCatching {
             val zone = java.time.ZoneId.systemDefault()
             val from = logicalDayNow().minusDays(RidgeTrendsRange.entries.maxOf { it.days }.toLong()).atStartOfDay(zone).toEpochSecond()
-            WorkoutEditing.dedupCrossSource(vm.repo.workoutsAllSources(vm.deviceId, from, java.time.Instant.now().epochSecond))
-                .filter { (it.energyKcal ?: 0.0) > 0.0 }
-                .groupBy { logicalDay(java.time.Instant.ofEpochSecond(it.startTs).atZone(zone)).toString() }
-                .mapValues { (_, ws) -> ws.sumOf { it.energyKcal ?: 0.0 } }
-        }.getOrDefault(emptyMap())
-        calRestingByDay = runCatching {
-            vm.repo.metricSeries(vm.repo.computedDeviceId(vm.deviceId),
-                com.noop.analytics.DayCycleIntelligenceIntegration.KCAL_RESTING_KEY, "0000-01-01", "9999-12-31")
-                .associate { it.day to it.value }
+            CalorieMetrics.workoutKcalByDay(vm.repo.workoutsAllSources(vm.deviceId, from, java.time.Instant.now().epochSecond), zone)
         }.getOrDefault(emptyMap())
         sleepConsistencyByDay = runCatching {
             vm.repo.resolvedSeries("sleep_consistency", "my-whoop", "0000-00-00", "9999-99-99",
@@ -217,13 +208,12 @@ fun TrendsScreen(vm: AppViewModel, onOpenMetric: (String) -> Unit = {}) {
         }.getOrDefault(emptyMap())
     }
     val ridgeModel = if (ridgeShell) {
-        remember(days, sleepPerfByDay, ridgeRange, calBasalByDay, calActiveByDay, calWorkoutKcalByDay, sleepConsistencyByDay, calRestingByDay) {
+        remember(days, sleepPerfByDay, ridgeRange, calByDay, calWorkoutKcalByDay, sleepConsistencyByDay) {
             val today = logicalDayNow()
             buildTrendsRidge(
                 // R9b: the one need (the sleep card's need line) reads the entered age, as everywhere (#27).
                 V10MetricRegistry(V10MetricInputs(days = days, restByDay = sleepPerfByDay, today = today, age = knownAge)),
-                days.associateBy { it.day }, today, ridgeRange, calBasalByDay, calActiveByDay, calWorkoutKcalByDay, sleepConsistencyByDay,
-                restingKcalByDay = calRestingByDay,
+                days.associateBy { it.day }, today, ridgeRange, calByDay, calWorkoutKcalByDay, sleepConsistencyByDay,
             )
         }
     } else {
@@ -255,6 +245,10 @@ fun TrendsScreen(vm: AppViewModel, onOpenMetric: (String) -> Unit = {}) {
             ridgeTrendsItems(
                 days, ridgeModel, ridgeRange, { ridgeRange = it }, effortScale, ridgeFixed,
                 onOpenMetric = onOpenMetric,
+                groups = TrendsGroups(
+                    effortOpen, { effortOpen = !effortOpen }, recoveryOpen, { recoveryOpen = !recoveryOpen },
+                    onOpenWorkouts, onOpenMind, onOpenInsights,
+                ),
             )
             return@LazyScreenScaffold
         }
@@ -418,6 +412,17 @@ fun TrendsScreen(vm: AppViewModel, onOpenMetric: (String) -> Unit = {}) {
     }
 }
 
+/** Which of the Ridge board's groups are open, how to toggle them, and where its links go. */
+private class TrendsGroups(
+    val effortOpen: Boolean,
+    val toggleEffort: () -> Unit,
+    val recoveryOpen: Boolean,
+    val toggleRecovery: () -> Unit,
+    val onOpenWorkouts: (() -> Unit)?,
+    val onOpenMind: (() -> Unit)?,
+    val onOpenInsights: (() -> Unit)?,
+)
+
 /**
  * The Ridge Trends rows (R4a, R4b): header, range pills, then the board's top half — Load & recovery, Intensity,
  * Heart health, Sleep and Charge — with each card's chevron opening that metric in Insights ([onOpenMetric] takes a
@@ -435,28 +440,48 @@ private fun androidx.compose.foundation.lazy.LazyListScope.ridgeTrendsItems(
     effortScale: EffortScale,
     fixed: TrendsFixedCards?,
     onOpenMetric: (String) -> Unit,
+    groups: TrendsGroups,
 ) {
     item { RidgeTrendsHeader() }
     if (days.isEmpty()) {
         item { EmptyTrends() }
         return
     }
-    item { RidgeTrendsPills(range, onRange) }
-    // B2-2a-2: the board puts Effort first, above Load & recovery.
-    item { RidgeEffortCard(model, effortScale, onOpen = { onOpenMetric("strain") }) }
-    // B2-2a-3: Calories · daily sits second.
-    item { RidgeCaloriesCard(model, onOpen = { onOpenMetric("active_kcal") }) }
-    fixed?.let { f -> item { RidgeLoadCard(f.load, effortScale, f.scatter, onOpen = { onOpenMetric("strain") }) } }
-    fixed?.let { f -> item { RidgeIntensityCard(f.intensity, onOpen = { onOpenMetric("strain") }) } }
-    item { RidgeHeartCard(model, onOpen = { onOpenMetric("rhr") }) }
-    // B2-2a-6: the Synthesis calendar sits between Heart health and Sleep nightly.
+    // RS-9 (V2 board): the week against the last, the calendar, then the Effort and Recovery groups.
+    fixed?.week?.let { w -> item { RidgeWeekCard(w, effortScale, onOpen = onOpenMetric) } }
     fixed?.let { f -> item { RidgeSynthesisCard(f.synthesis, onOpen = { onOpenMetric("recovery") }) } }
-    item { RidgeSleepCard(model, model.charge.restAvg) }
-    // B2-2b-4: the four daily-signal tiles sit between Sleep nightly and Charge · daily.
-    fixed?.let { f -> item { RidgeSignalsCard(f.signals, onOpenMetric = onOpenMetric) } }
-    item { RidgeChargeCard(model, onOpen = { onOpenMetric("recovery") }) }
-    fixed?.let { f -> item { RidgeConsistencyCard(f.consistency) } }
-    // BS-x2-1 item 4: the closing "Open Insights" card is no longer shown (the composable stays until B2-R).
+    item {
+        TrendsGroup(
+            stringResource(R.string.trends_v2_effort), stringResource(R.string.trends_v2_effort_group), Ridge.effort,
+            groups.effortOpen, groups.toggleEffort, range, onRange,
+        ) {
+            RidgeEffortCard(model, effortScale, onOpen = { onOpenMetric("strain") })
+            fixed?.let { f ->
+                RidgeWorkoutsCard(f.workoutDays, range.days, model.days.last(), groups.onOpenWorkouts)
+            }
+            RidgeCaloriesCard(model, onOpen = { onOpenMetric("active_kcal") })
+            fixed?.let { f ->
+                RidgeLoadCard(f.load.lastDays(range.days), effortScale, f.scatter, onOpen = { onOpenMetric("strain") })
+                RidgeIntensityCard(f.intensity, onOpen = { onOpenMetric("strain") })
+                RidgeConsistencyCard(f.consistency)
+            }
+        }
+    }
+    item {
+        TrendsGroup(
+            stringResource(R.string.trends_v2_recovery), stringResource(R.string.trends_v2_recovery_group), Ridge.brand,
+            groups.recoveryOpen, groups.toggleRecovery, range, onRange,
+        ) {
+            RidgeChargeCard(model, onOpen = { onOpenMetric("recovery") })
+            RidgeSleepCard(model, model.charge.restAvg)
+            RidgeHeartCard(model, onOpen = { onOpenMetric("rhr") })
+            fixed?.let { f ->
+                RidgeMindCard(f.mindDays, range.days, model.days.last(), groups.onOpenMind)
+                RidgeSignalsCard(f.signals, onOpenMetric = onOpenMetric)
+            }
+        }
+    }
+    groups.onOpenInsights?.let { open -> item { RidgeOpenInsightsCard(open) } }
 }
 
 // MARK: - Week-in-review digest with prev/next week browsing (#710)

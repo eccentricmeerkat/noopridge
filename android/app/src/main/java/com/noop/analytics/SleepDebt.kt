@@ -66,104 +66,108 @@ data class SleepDebtLedger(
 
 object SleepDebt {
 
-    /**
-     * Cap the ledger at the trailing two weeks — recent enough to be actionable, short
-     * enough that one rough patch doesn't read as months of compounding debt.
-     */
+    /** The nights the ledger card lists. The debt itself runs over the whole history. */
     const val DEFAULT_WINDOW_NIGHTS: Int = 14
 
-    /**
-     * Calculated debts below this threshold are treated as balanced. Exactly ten minutes remains debt.
-     */
+    /** Debts below this read as balanced on screen; the figure itself is not cleared. */
     const val ON_TARGET_BAND_MIN: Double = 10.0
 
-    /** Fraction of current unmet need carried into the next night's target. */
-    const val DEBT_CARRY: Double = 0.55
+    /** RS-10b: the share of yesterday's debt carried into today. */
+    const val DEBT_CARRY: Double = 0.60
+    const val DEBT_CAP_MIN: Double = 360.0
+    const val REPAY_CAP_MIN: Double = 90.0
+
+    /** Share of the debt added to a night's sleep need. */
+    const val NEED_DEBT_SHARE: Double = 0.25
+
+    const val BASE_WINDOW_DAYS: Long = 90
+    const val BASE_MIN_NIGHTS: Int = 7
+    const val BASE_DEFAULT_MIN: Double = 480.0
+    private val BASE_NIGHT_RANGE = 300.0..600.0
 
     /**
-     * Sleep credited toward debt for one day. [mainSleepMin] remains the canonical
-     * main-night total used by Rest and the sleep headline; separately-recorded naps
-     * add repayment credit without changing that canonical figure. A day with no
-     * usable main sleep stays missing, and a malformed negative nap total is ignored.
-     *
-     * This is deliberately arithmetic rather than a physiological model: callers
-     * classify the day's main-night group and pass only asleep minutes from blocks
-     * outside that group. Mirrors Swift `SleepDebt.creditedSleepMin` value-for-value.
+     * RS-10b: the base sleep need for [day], in minutes: the median main sleep of the 90 days ending on it, counting
+     * nights of 5 to 10 hours; 8 hours with fewer than 7 of them. A need the wearer set wins.
      */
-    fun creditedSleepMin(mainSleepMin: Double?, napSleepMin: Double = 0.0): Double? {
-        val main = mainSleepMin?.takeIf { it > 0.0 } ?: return null
-        return main + napSleepMin.coerceAtLeast(0.0)
+    fun baseNeedMin(mainByDay: Map<String, Double?>, day: String, manualNeedMin: Int? = null): Double {
+        if (manualNeedMin != null && manualNeedMin > 0) return manualNeedMin.toDouble()
+        val end = date(day) ?: return BASE_DEFAULT_MIN
+        val nights = (0 until BASE_WINDOW_DAYS)
+            .mapNotNull { mainByDay[end.minusDays(it).toString()]?.takeIf { m -> m in BASE_NIGHT_RANGE } }
+            .sorted()
+        if (nights.size < BASE_MIN_NIGHTS) return BASE_DEFAULT_MIN
+        val mid = nights.size / 2
+        return if (nights.size % 2 == 1) nights[mid] else (nights[mid - 1] + nights[mid]) / 2.0
+    }
+
+    /** Today's debt from yesterday's, last night's main sleep and the naps taken the day before. */
+    fun nextDebt(prevDebtMin: Double, asleepMin: Double, baseNeedMin: Double, prevDayNapMin: Double = 0.0): Double {
+        val carried = prevDebtMin * DEBT_CARRY
+        val short = maxOf(0.0, baseNeedMin - prevDayNapMin) - asleepMin
+        return if (short >= 0.0) minOf(DEBT_CAP_MIN, carried + short)
+        else maxOf(0.0, carried - minOf(REPAY_CAP_MIN, -short))
+    }
+
+    /** Tonight's sleep need: the base, a quarter of the debt, less the naps already taken today. */
+    fun needMin(baseNeedMin: Double, debtMin: Double, napMin: Double = 0.0): Double =
+        maxOf(0.0, baseNeedMin + NEED_DEBT_SHARE * debtMin - napMin)
+
+    /** Naps on the day before [day]. A nap never changes the debt of the day it was taken. */
+    fun napBefore(napMinByDay: Map<String, Double>, day: String): Double {
+        val before = date(day)?.minusDays(1) ?: return 0.0
+        return (napMinByDay[before.toString()] ?: 0.0).coerceAtLeast(0.0)
+    }
+
+    private fun date(day: String): java.time.LocalDate? = runCatching { java.time.LocalDate.parse(day) }.getOrNull()
+
+    /** The computed debt after each night with sleep, oldest first. [series] is main sleep only, chronological. */
+    private fun recurrence(
+        series: List<Pair<String, Double?>>,
+        napMinByDay: Map<String, Double>,
+        manualNeedMin: Int?,
+    ): LinkedHashMap<String, Double> {
+        val byDay = series.toMap()
+        val out = LinkedHashMap<String, Double>()
+        var debt = 0.0
+        for ((day, slept) in series) {
+            val asleep = slept?.takeIf { it > 0.0 } ?: continue
+            debt = nextDebt(debt, asleep, baseNeedMin(byDay, day, manualNeedMin), napBefore(napMinByDay, day))
+            out[day] = debt
+        }
+        return out
     }
 
     /**
-     * Debt values oldest → newest for local fallback surfaces. An imported value wins verbatim
-     * for its day's output, while the independent local recurrence continues from credited sleep.
+     * Debt values oldest → newest. An imported value wins verbatim for its day's output, while the local recurrence
+     * continues from the sleep. A night with no data is skipped and leaves the debt as it was.
      */
     fun debtSeries(
         series: List<Pair<String, Double?>>,
-        needHours: Double = RestScorer.defaultSleepNeedHours,
+        napMinByDay: Map<String, Double> = emptyMap(),
         importedDebtMin: Map<String, Double> = emptyMap(),
-        window: Int = DEFAULT_WINDOW_NIGHTS,
+        manualNeedMin: Int? = null,
     ): List<Pair<String, Double>> {
-        val cap = window.coerceAtLeast(1)
-        val usableHistory = ArrayList<Pair<String, Double?>>(cap)
-        val result = ArrayList<Pair<String, Double>>(series.size)
-        for ((day, slept) in series) {
-            val imported = importedDebtMin[day]
-            val sleptMin = slept?.takeIf { it > 0.0 }
-            if (sleptMin != null) {
-                usableHistory.add(day to sleptMin)
-                if (usableHistory.size > cap) usableHistory.removeAt(0)
-            }
-            if (imported != null) result.add(day to imported)
-            else if (sleptMin != null) {
-                result.add(day to ledger(usableHistory, needHours = needHours, window = cap).magnitudeMin)
-            }
-        }
-        return result
+        val computed = recurrence(series, napMinByDay, manualNeedMin)
+        return series.mapNotNull { (day, _) -> (importedDebtMin[day] ?: computed[day]?.let { round1(it) })?.let { day to it } }
     }
 
-    /**
-     * Build the ledger from a chronological `List<Pair<day, totalSleepMin?>>` series.
-     *
-     * @param series per-night `(day, totalSleepMin)` rows in CHRONOLOGICAL order
-     *   (oldest → newest), exactly the order `days` carries. A null or non-positive
-     *   `totalSleepMin` marks a night with no usable data and is SKIPPED (never zero-filled).
-     * @param needHours personal sleep need (hours) each night is measured against. Defaults
-     *   to [RestScorer.defaultSleepNeedHours] (8 h); the caller passes any per-user override.
-     * @param window how many of the most-recent COUNTED nights to include. Defaults to
-     *   [DEFAULT_WINDOW_NIGHTS] (14). Clamped to ≥ 1.
-     *
-     * Each night applies `nextDebt = 0.55 * max(0, need + currentDebt - slept)`.
-     * Calculated debt below ten minutes is cleared. Returns an empty ledger when no night has data.
-     */
+    /** The debt and its last [window] nights, each night's difference from that night's base need. */
     fun ledger(
         series: List<Pair<String, Double?>>,
-        needHours: Double = RestScorer.defaultSleepNeedHours,
+        napMinByDay: Map<String, Double> = emptyMap(),
+        manualNeedMin: Int? = null,
         window: Int = DEFAULT_WINDOW_NIGHTS,
     ): SleepDebtLedger {
-        val needMin = needHours.coerceAtLeast(0.0) * 60.0
-        val cap = window.coerceAtLeast(1)
-
-        // Keep only nights with usable sleep, preserving chronological order, then take the
-        // most-recent `cap` of them.
+        val byDay = series.toMap()
+        val computed = recurrence(series, napMinByDay, manualNeedMin)
         val usable = series.filter { (it.second ?: 0.0) > 0.0 }
-        val windowed = usable.takeLast(cap)
-
-        val nights = ArrayList<SleepDebtNight>(windowed.size)
-        var debt = 0.0
-        for ((day, slept) in windowed) {
-            val sleptMin = slept ?: 0.0
-            val delta = sleptMin - needMin
-            debt = nextDebt(needMin, debt, sleptMin)
-            nights.add(SleepDebtNight(day = day, sleptMin = sleptMin, deltaMin = delta))
+        val nights = usable.takeLast(window.coerceAtLeast(1)).map { (day, slept) ->
+            val asleep = slept ?: 0.0
+            SleepDebtNight(day, asleep, asleep - baseNeedMin(byDay, day, manualNeedMin))
         }
-        return SleepDebtLedger(balanceMin = -round1(debt), nights = nights, needMin = needMin)
-    }
-
-    private fun nextDebt(needMin: Double, currentDebt: Double, sleptMin: Double): Double {
-        val calculatedDebt = DEBT_CARRY * (needMin + currentDebt - sleptMin).coerceAtLeast(0.0)
-        return if (calculatedDebt < ON_TARGET_BAND_MIN) 0.0 else calculatedDebt
+        val last = usable.lastOrNull()?.first
+        val need = last?.let { baseNeedMin(byDay, it, manualNeedMin) } ?: BASE_DEFAULT_MIN
+        return SleepDebtLedger(-round1(computed[last] ?: 0.0), nights, need)
     }
 
     /**

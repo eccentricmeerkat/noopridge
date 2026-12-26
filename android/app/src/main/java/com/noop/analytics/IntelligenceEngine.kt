@@ -812,13 +812,6 @@ object IntelligenceEngine {
         val skinFamilyByOwner = HashMap<String, DeviceFamily>()
         // #1467: same per-owner memoization as skinFamilyByOwner, for the worn-gate timestamp tolerance.
         val skinWornToleranceByOwner = HashMap<String, Long>()
-        // #938: the WHOOP 4.0 ADC offset is per-device, not per-night. Learn one anchor per owner from the
-        // whole scan window and reuse it for every night so cross-night deviations survive.
-        val skinAnchorScanFrom = nowLocalMidnight - (maxDays - 1).toLong() * SECONDS_PER_DAY - StreamReadCap.LOOKBACK_SECONDS
-        val skinAnchorScanTo = nowLocalMidnight + 18 * 3_600L
-        val skinAnchorByOwner = HashMap<String, Double>()
-        val skinAnchorResolvedOwners = HashSet<String>()
-
         // ── #1005 BATTERY: per-day reuse cache setup (see [dayScanCache]) ────────────────────────────
         // Never reuse while a PER-DAY trace that PASS 1 builds is active (sleep/hrv/steps are threaded into
         // analyzeDay or emitted inside the loop, so a reused night would drop them). recovery/workouts are
@@ -947,18 +940,8 @@ object IntelligenceEngine {
                 cacheFamilyByOwner[owner]
             } else null
             if (cacheOwnerFamily != null) {
-                // Resolve the 4.0 window-wide anchor BEFORE the gate (a key input); once per owner, reads the
-                // sparse skin stream — not the big HR one. Pre-populates [skinAnchorByOwner] so the existing
-                // per-day anchor block below is a no-op — byte-identical anchor either way. A 5/MG banks
-                // skin-temp centidegrees directly — no per-device anchor — so its anchor slot stays null.
-                if (cacheOwnerFamily == DeviceFamily.WHOOP4 && !skinAnchorResolvedOwners.contains(owner)) {
-                    val windowSkin = repo.skinTempSamples(owner, skinAnchorScanFrom, skinAnchorScanTo,
-                        StreamReadCap.SKIN)
-                    Whoop4SkinTemp.deviceAnchorRaw(windowSkin.map { it.raw })?.let { skinAnchorByOwner[owner] = it }
-                    skinAnchorResolvedOwners.add(owner)
-                }
                 val key = rrAwareDayCacheKey(
-                    repo, owner, from, to, skinAnchorByOwner[owner],
+                    repo, owner, from, to,
                     unlabelledAliasOfWhoop5 = activeWhoop5RR && owner == com.noop.data.WhoopRepository.WHOOP_SOURCE,
                     // #1575: `&& hrvTraceSink != null` matters. With the HRV trace OFF no detail line
                     // is ever produced, so the flag describes nothing — but it would still flip at
@@ -1042,13 +1025,11 @@ object IntelligenceEngine {
             val steps = repo.stepSamples(owner, from, to, STREAM_LIMIT)
             val skinReads = readDaySkinAndWristOff(
                 repo, owner, from, to, ownerSource, skinFamilyByOwner, skinWornToleranceByOwner,
-                skinAnchorByOwner, skinAnchorResolvedOwners, skinAnchorScanFrom, skinAnchorScanTo,
             )
             val skin = skinReads.skin
             val spo2 = skinReads.spo2
             val skinFamily = skinReads.skinFamily
             val skinWornToleranceSec = skinReads.skinWornToleranceSec
-            val skinAnchorRaw = skinReads.skinAnchorRaw
             val wristOff = skinReads.wristOff
 
             // Calendar-day window for the ADDITIVE daily totals (steps + calories). The night window
@@ -1172,7 +1153,6 @@ object IntelligenceEngine {
                 dayGravity = dayGrav,
                 skinTemp = skin,
                 skinTempFamily = skinFamily,   // #938
-                skinTempAnchorRaw = skinAnchorRaw,   // #938 second capture: per-device worn anchor
                 skinTempWornToleranceSec = skinWornToleranceSec,   // #1467
                 spo2 = spo2,                   // #93
                 profile = profile,
@@ -1647,6 +1627,10 @@ object IntelligenceEngine {
             profile, maxHROverride, effortMethod,
         )
 
+        val sleepDebt = SleepDebtHistory.load(
+            repo, importedDeviceId, computedId, scoredNights, importedWhoopDays, clock, profile,
+        )
+
         for (res in scoredNights) {
             // #299: scope the edits to THIS day before folding. A userEdited row / hand-logged nap belongs
             // to exactly ONE day — the day its night ENDS on, matching the daily's end-day bucket
@@ -1662,7 +1646,9 @@ object IntelligenceEngine {
                 res, dayEditedRows, localClock, habitualMidsleepSec,
                 physiologicalSteps, computedId, restRows,
             )
-            val daily = recomputeRecoveryDaily(editedDaily, res.nightlySkinTempC, baselines2)
+            val daily = recomputeRecoveryDaily(
+                editedDaily, res.nightlySkinTempC, baselines2, sleepDebt.score(editedDaily, restRows),
+            )
             val recovery = daily.recovery
             val skinTempDevC = daily.skinTempDevC
             // Charge term-breakdown trace (Test Centre Group G): only when the Recovery test mode is on
@@ -1671,35 +1657,15 @@ object IntelligenceEngine {
             // `recovery` written above is unchanged. Zero cost when off (the sink stays null, this branch
             // is skipped, recoveryTraceLines is never built). Mirrors the Swift recoveryTraceActive wiring.
             if (recoveryTraceSink != null) {
-                for (line in recoveryTraceLines(daily, baselines2)) recoveryTraceSink(line)
+                for (line in recoveryTraceLines(daily, baselines2, sleepDebt.last)) recoveryTraceSink(line)
             }
             RestScorer.restFromDaily(daily)?.let { rest ->
                 restRows.add(MetricSeriesRow(deviceId = computedId, day = daily.day, key = "sleep_performance", value = rest))
             }
-            // #103: persist the SpO₂ candidate @82 nightly mean to metricSeries as "spo2_candidate" so the
-            // Blood Oxygen tile can surface it as a "strap estimate (unverified)" fallback when the toggle
-            // is ON. Written under the "-noop" computed device ID, never to `spo2Pct`.
-            spo2CandidateByDay[daily.day]?.let { cand ->
-                restRows.add(MetricSeriesRow(deviceId = computedId, day = daily.day, key = "spo2_candidate", value = cand.toDouble()))
-            }
-            // #1118: persist the HRV over-count flag (1/0) so the HRV card can mark an over-counted 4.0
-            // night's reading "unverified" until the two-channel de-dup lands. 0 written on a clean night
-            // (not just absent) so a night that flips clean on re-score clears its prior flag.
-            hrvOverCountByDay[daily.day]?.let { oc ->
-                restRows.add(MetricSeriesRow(deviceId = computedId, day = daily.day, key = "hrv_rr_overcount", value = if (oc) 1.0 else 0.0))
-            }
-            // #1169 shadow metric: the primary-session mean RHR, stored beside the shipped floor
-            // (daily.restingHr) under the "-noop" computed ID. Instrumentation only — never shown, never
-            // scored — for later mean-vs-floor evaluation from exports.
-            primarySessionRHRByDay[daily.day]?.let { v ->
-                restRows.add(MetricSeriesRow(deviceId = computedId, day = daily.day, key = "rhr_primary_session", value = v))
-            }
-            // #1169: its coverage inputs beside the mean — valid-sample count + primary-session duration (s)
-            // — so a thin-coverage night can be down-weighted in the later holdout. Raw inputs, not a fraction.
-            primarySessionRHRCoverageByDay[daily.day]?.let { cov ->
-                restRows.add(MetricSeriesRow(deviceId = computedId, day = daily.day, key = "rhr_primary_session_valid_samples", value = cov.validSamples.toDouble()))
-                restRows.add(MetricSeriesRow(deviceId = computedId, day = daily.day, key = "rhr_primary_session_duration_s", value = cov.durationSec))
-            }
+            appendNightSeries(
+                restRows, computedId, daily.day, spo2CandidateByDay, hrvOverCountByDay,
+                primarySessionRHRByDay, primarySessionRHRCoverageByDay,
+            )
 
             out.add(
                 Computed(
@@ -1718,24 +1684,7 @@ object IntelligenceEngine {
             // minute only , no HR/HRV/timestamps , so the next report ships PROOF of what was computed per
             // day (the project's log-failures-not-successes blind spot) and lets us settle the "Rest repeats
             // across days" question with data. Gated by the existing strap-log export. Mirrors the Swift line.
-            val tsmLog = daily.totalSleepMin?.let { Math.round(it).toString() } ?: "nil"
-            // #386: the banked stage split + efficiency ride beside the rollup, so a "homepage disagrees
-            // with the Sleep tab" report is self-diagnosing from the export alone — totalSleepMin vs the
-            // deep+rem+light sum is the identity both screens must agree on, now verifiable per pass, per
-            // day, without screenshots. Rounded minutes only (same privacy class as the rest of the line);
-            // stages=nil when the day has no banked stage split (an unstaged or imported-total-only day).
-            val effLog = daily.efficiency?.let { String.format(java.util.Locale.US, "%.2f", it) } ?: "nil"
-            diag(
-                "sleep day=${daily.day} totalSleepMin=$tsmLog " +
-                    "stages=${sleepStagesLogToken(daily.deepMin, daily.remMin, daily.lightMin)} " +
-                    "eff=$effLog " +
-                    "matched=${res.sleepSessions.size} " +
-                    "source=${daySourceToken(daily.day, importedWhoopDays, appleHealthDays)}",
-            )
-            // #674/#1244: flag a COMPUTED day carrying a sleep total with NO matched session — the folded
-            // edited/hand-logged block on a day the detector staged nothing (see sleepDivergenceLogLine).
-            // Scoped to computed days: an imported-total-only day legitimately has a total without our
-            // sessions, so it is NOT a divergence.
+            diag(scoredSleepLine(daily, res.sleepSessions.size, importedWhoopDays, appleHealthDays))
             val imported = daily.day in importedWhoopDays || daily.day in appleHealthDays
             val finalSleepMin = daily.totalSleepMin
             if (!imported && finalSleepMin != null && res.sleepSessions.isEmpty()) {
@@ -1784,6 +1733,8 @@ object IntelligenceEngine {
                         // #345 follow-up: stamp the day's motion-coverage verdict so the Sleep tab can
                         // caption a sparse (likely under-detected) night. Twin of Swift analyzeDay.
                         stagingSparse = res.gravitySparse,
+                        // RS-8-06: preserve the night's local zone so bedtime and wake stay wall-clock after travel.
+                        zoneId = localClock.zoneFor(s.end).id,
                     ),
                 )
             }
@@ -2349,6 +2300,60 @@ object IntelligenceEngine {
         if (updated.isNotEmpty()) repo.upsertWorkouts(updated)
     }
 
+    /** The per-day sleep diagnostic line. Its own method to keep the scoring pass inside its size budget. */
+    private fun scoredSleepLine(
+        daily: DailyMetric, matched: Int, importedWhoopDays: Set<String>, appleHealthDays: Set<String>,
+    ): String {
+        val tsmLog = daily.totalSleepMin?.let { Math.round(it).toString() } ?: "nil"
+        // #386: the banked stage split + efficiency ride beside the rollup, so a "homepage disagrees
+        // with the Sleep tab" report is self-diagnosing from the export alone — totalSleepMin vs the
+        // deep+rem+light sum is the identity both screens must agree on, now verifiable per pass, per
+        // day, without screenshots. Rounded minutes only (same privacy class as the rest of the line);
+        // stages=nil when the day has no banked stage split (an unstaged or imported-total-only day).
+        val effLog = daily.efficiency?.let { String.format(java.util.Locale.US, "%.2f", it) } ?: "nil"
+        return "sleep day=${daily.day} totalSleepMin=$tsmLog " +
+            "stages=${sleepStagesLogToken(daily.deepMin, daily.remMin, daily.lightMin)} " +
+            "eff=$effLog " +
+            "matched=${matched} " +
+            "source=${daySourceToken(daily.day, importedWhoopDays, appleHealthDays)}"
+    }
+
+    /** One scored night's diagnostic series rows. Its own method to keep the scoring pass inside its size budget. */
+    private fun appendNightSeries(
+        restRows: MutableList<MetricSeriesRow>,
+        computedId: String,
+        day: String,
+        spo2CandidateByDay: Map<String, Int>,
+        hrvOverCountByDay: Map<String, Boolean>,
+        primarySessionRHRByDay: Map<String, Double>,
+        primarySessionRHRCoverageByDay: Map<String, PrimarySessionRestingHR.Coverage>,
+    ) {
+        // #103: persist the SpO₂ candidate @82 nightly mean to metricSeries as "spo2_candidate" so the
+        // Blood Oxygen tile can surface it as a "strap estimate (unverified)" fallback when the toggle
+        // is ON. Written under the "-noop" computed device ID, never to `spo2Pct`.
+        spo2CandidateByDay[day]?.let { cand ->
+            restRows.add(MetricSeriesRow(deviceId = computedId, day = day, key = "spo2_candidate", value = cand.toDouble()))
+        }
+        // #1118: persist the HRV over-count flag (1/0) so the HRV card can mark an over-counted 4.0
+        // night's reading "unverified" until the two-channel de-dup lands. 0 written on a clean night
+        // (not just absent) so a night that flips clean on re-score clears its prior flag.
+        hrvOverCountByDay[day]?.let { oc ->
+            restRows.add(MetricSeriesRow(deviceId = computedId, day = day, key = "hrv_rr_overcount", value = if (oc) 1.0 else 0.0))
+        }
+        // #1169 shadow metric: the primary-session mean RHR, stored beside the shipped floor
+        // (daily.restingHr) under the "-noop" computed ID. Instrumentation only — never shown, never
+        // scored — for later mean-vs-floor evaluation from exports.
+        primarySessionRHRByDay[day]?.let { v ->
+            restRows.add(MetricSeriesRow(deviceId = computedId, day = day, key = "rhr_primary_session", value = v))
+        }
+        // #1169: its coverage inputs beside the mean — valid-sample count + primary-session duration (s)
+        // — so a thin-coverage night can be down-weighted in the later holdout. Raw inputs, not a fraction.
+        primarySessionRHRCoverageByDay[day]?.let { cov ->
+            restRows.add(MetricSeriesRow(deviceId = computedId, day = day, key = "rhr_primary_session_valid_samples", value = cov.validSamples.toDouble()))
+            restRows.add(MetricSeriesRow(deviceId = computedId, day = day, key = "rhr_primary_session_duration_s", value = cov.durationSec))
+        }
+    }
+
     /**
      * Recompute ONLY the recovery composite for an already-analyzed day against a (possibly
      * freshly-seeded) baseline. Inputs are the baseline-independent values already on [daily]
@@ -2356,7 +2361,9 @@ object IntelligenceEngine {
      * sleep / strain / workout / RSA pipeline. Mirrors the recovery gate in
      * AnalyticsEngine.analyzeDay exactly (null on missing HRV/RHR or an unusable HRV baseline).
      */
-    private fun recomputeRecovery(daily: DailyMetric, baselines: ProfileBaselines): Double? {
+    private fun recomputeRecovery(
+        daily: DailyMetric, baselines: ProfileBaselines, sleep: SleepDebtCharge.Parts?,
+    ): Double? {
         val hrvVal = daily.avgHrv ?: return null
         val rhrVal = daily.restingHr ?: return null
         val hrvBase = baselines.hrv ?: return null
@@ -2373,6 +2380,8 @@ object IntelligenceEngine {
             respBaseline = baselines.resp,
             sleepPerf = restQuality,
             skinTempDev = daily.skinTempDevC,
+            sleepDelta = sleep?.delta,
+            hrvGuard = sleep?.hrvGuard ?: 0,
         )
     }
 
@@ -2382,12 +2391,13 @@ object IntelligenceEngine {
      */
     internal fun recomputeRecoveryDaily(
         daily: DailyMetric, nightlySkinTempC: Double?, baselines: ProfileBaselines,
+        sleep: SleepDebtCharge.Parts? = null,
     ): DailyMetric {
         val input = daily.copy(
             skinTempDevC = recomputeSkinTempDev(nightlySkinTempC, baselines.skinTemp),
             skinTempC = nightlySkinTempC,
         )
-        return input.copy(recovery = recomputeRecovery(input, baselines))
+        return input.copy(recovery = recomputeRecovery(input, baselines, sleep))
     }
 
     /** One day's source-only (daily-aggregate) recovery output, keyed by day. Mirrors Swift WatchScoredDay. */
@@ -2460,7 +2470,9 @@ object IntelligenceEngine {
      * when the Recovery test mode is on, so it costs nothing when the mode is off. Mirrors the Swift
      * recoveryTraceLines.
      */
-    private fun recoveryTraceLines(daily: DailyMetric, baselines: ProfileBaselines): List<String> {
+    private fun recoveryTraceLines(
+        daily: DailyMetric, baselines: ProfileBaselines, sleep: SleepDebtCharge.Parts?,
+    ): List<String> {
         val hrvVal = daily.avgHrv
         val rhrVal = daily.restingHr
         val hrvBase = baselines.hrv
@@ -2479,10 +2491,16 @@ object IntelligenceEngine {
             respBaseline = baselines.resp,
             sleepPerf = restQuality,
             skinTempDev = daily.skinTempDevC,
+            sleepDelta = sleep?.delta,
         )
+        // RS-10b: the sleep parts and the HRV guard on their own line, so they can be checked from a log.
+        val sleepLine = sleep?.let {
+            "charge sleepDebt pct=%.0f debtMin=%.0f nightly=%.2f penalty=%.2f delta=%d hrvGuard=%d"
+                .format(java.util.Locale.US, it.sleepPct, it.debtMin, it.nightly, it.penalty, it.delta, it.hrvGuard)
+        }
         // Prefix each line with the day key so a multi-night export stays parseable, matching the sleep
         // trace's per-day shape.
-        return trace.map { "charge day=${daily.day} " + it.removePrefix("charge ") }
+        return (trace + listOfNotNull(sleepLine)).map { "charge day=${daily.day} " + it.removePrefix("charge ") }
     }
 
     /**
@@ -3086,11 +3104,11 @@ object IntelligenceEngine {
      * The two database awaits live here to preserve the scoring method's instrumentation budget. */
     private suspend fun rrAwareDayCacheKey(
         repo: com.noop.data.WhoopRepository, owner: String, from: Long, to: Long,
-        skinAnchor: Double?, unlabelledAliasOfWhoop5: Boolean, hrvWindowDetail: Boolean,
+        unlabelledAliasOfWhoop5: Boolean, hrvWindowDetail: Boolean,
     ): String {
         val (count, maxTs) = repo.hrFingerprintWindow(owner, from, to)
         val streams = repo.dayStreamFingerprint(owner, from, to)
-        return AnalyzeRecentDayCache.cacheKey(owner, count, maxTs, skinAnchor,
+        return AnalyzeRecentDayCache.cacheKey(owner, count, maxTs,
             // RS-4a: the window start, so a day re-scored in another zone (its midnight moved) is never reused.
             streams = streams + "|rrAlias5=$unlabelledAliasOfWhoop5|from=$from", hrvWindowDetail = hrvWindowDetail)
     }
@@ -3137,10 +3155,6 @@ object IntelligenceEngine {
         ownerSource: DayOwnerSource?,
         skinFamilyByOwner: HashMap<String, DeviceFamily>,
         skinWornToleranceByOwner: HashMap<String, Long>,
-        skinAnchorByOwner: HashMap<String, Double>,
-        skinAnchorResolvedOwners: HashSet<String>,
-        skinAnchorScanFrom: Long,
-        skinAnchorScanTo: Long,
     ): DaySkinReads {
         val skin = repo.skinTempSamples(owner, from, to, StreamReadCap.SKIN)
         // #93: WHOOP 4.0 raw SpO2 PPG samples for the night; analyzeDay banks the nightly red/IR ADC
@@ -3158,28 +3172,6 @@ object IntelligenceEngine {
         val skinWornToleranceSec = skinWornToleranceByOwner.getOrPut(owner) {
             ownerSource?.skinTempWornToleranceSec(owner) ?: 0
         }
-        // #938 (second capture): learn THIS device's worn skin-temp anchor raw ONCE, WINDOW-WIDE (the
-        // whole scan window's skin samples), not per-night. The @72 skin-temp ADC's register offset is
-        // per-device — a second real 4.0 strap shares the no-contact floor (~509) + 11-bit saturation
-        // (2047) but a worn band ~1100–1600 (nightly mean raw ~1290), which the global 826 anchor maps to
-        // 47–72 °C, so 100% of its worn samples fail the 28–42 °C gate (kept=0, no baseline, no signal).
-        // WINDOW-WIDE, not per-night: a per-night re-centre would subtract each night's own mean and ERASE
-        // the cross-night deviation the skinTempDevC signal exists to carry. Deterministic per run; SAFE
-        // because the skin baseline is re-folded from the SAME window's nightly means every run, so this
-        // constant offset cancels in the deviation. null for a non-4.0 owner (WHOOP5 ignores the anchor)
-        // or when <100 in-band samples exist → the conversion falls back to the global anchor (byte-
-        // identical to today). Computed here once per owner alongside the family resolution.
-        val skinAnchorRaw = if (skinFamily == DeviceFamily.WHOOP4) {
-            if (!skinAnchorResolvedOwners.contains(owner)) {
-                val windowSkin = repo.skinTempSamples(owner, skinAnchorScanFrom, skinAnchorScanTo,
-                    StreamReadCap.SKIN)
-                Whoop4SkinTemp.deviceAnchorRaw(windowSkin.map { it.raw })?.let { skinAnchorByOwner[owner] = it }
-                skinAnchorResolvedOwners.add(owner)
-            }
-            skinAnchorByOwner[owner]
-        } else {
-            null
-        }
         // Wrist-wear events in the night window, paired into off-wrist [start, end) intervals for the
         // off-wrist sleep backstop (#500). The HR-gap proxy in the stager is the always-on guard;
         // these explicit intervals sharpen it under the FRACTIONAL rule (#504) , a session is dropped
@@ -3187,7 +3179,7 @@ object IntelligenceEngine {
         // short off-wrist tail survives. Pairing needs WRIST_ON too (to bound each interval); a span
         // still open at the window end closes at `to`. Empty when the strap emitted no wrist events.
         val wristOff = AnalyticsEngine.offWristIntervals(repo.events(owner, from, to, STREAM_LIMIT), to)
-        return DaySkinReads(skin, spo2, skinFamily, skinWornToleranceSec, skinAnchorRaw, wristOff)
+        return DaySkinReads(skin, spo2, skinFamily, skinWornToleranceSec, wristOff)
     }
 
     /** What [readDaySkinAndWristOff] hands back. A holder rather than loose returns so the call site
@@ -3197,7 +3189,6 @@ object IntelligenceEngine {
         val spo2: List<com.noop.data.Spo2Sample>,
         val skinFamily: DeviceFamily,
         val skinWornToleranceSec: Long,
-        val skinAnchorRaw: Double?,
         val wristOff: List<Pair<Long, Long>>,
     )
 

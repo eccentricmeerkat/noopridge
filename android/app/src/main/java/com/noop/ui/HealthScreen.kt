@@ -117,6 +117,7 @@ fun HealthScreen(
     onOpenLabBook: () -> Unit = {},
     onOpenFusedRecord: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
+    onOpenScoringGuide: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val profile = remember { ProfileStore.from(context.applicationContext) }
@@ -208,7 +209,7 @@ fun HealthScreen(
             // metricSeries the IntelligenceEngine writes; readiness is derived from what this screen sees.
             item { Spacer(Modifier.height(Metrics.selectorTopUp)) }
             item { FitnessAgeSection(vm = vm, days = days, profile = profile, onOpenSettings = onOpenSettings) }
-            item { VitalitySection(vm = vm, days = days, profile = profile) }
+            item { VitalitySection(vm = vm, days = days, profile = profile, onOpenScoringGuide = onOpenScoringGuide) }
             // SKIN TEMPERATURE (v5 pillar) — Cycle awareness (opt-in), Body clock + an illness heads-up,
             // each from a pure engine RESULT the ViewModel publishes. A section of Health, never its own
             // destination (umbrella §2.4). Non-clinical observations about your own numbers.
@@ -779,7 +780,7 @@ private fun FitnessAgeSection(vm: AppViewModel, days: List<DailyMetric>, profile
  *  IntelligenceEngine from the mortality-hazard model and read from metricSeries. A wellness trend
  *  from your habits — NOT a clinical biological age. Recomputes the live best/worst factor for the why. */
 @Composable
-private fun VitalitySection(vm: AppViewModel, days: List<DailyMetric>, profile: ProfileStore) {
+private fun VitalitySection(vm: AppViewModel, days: List<DailyMetric>, profile: ProfileStore, onOpenScoringGuide: () -> Unit = {}) {
     var vitality by remember { mutableStateOf<Double?>(null) }
     var bodyAge by remember { mutableStateOf<Double?>(null) }
     LaunchedEffect(days) {
@@ -796,7 +797,7 @@ private fun VitalitySection(vm: AppViewModel, days: List<DailyMetric>, profile: 
     if (v != null && ba != null) {
         Column(verticalArrangement = Arrangement.spacedBy(Metrics.gap)) {
             SectionHeader("Vitality", overline = "Weekly", trailing = "Body Age ${ba.roundToInt()}")
-            VitalityHero(vitality = v, bodyAge = ba, chronoAge = profile.age, contributions = contributions)
+            VitalityHero(vitality = v, bodyAge = ba, chronoAge = profile.age, contributions = contributions, onOpenScoringGuide = onOpenScoringGuide)
         }
     }
 }
@@ -830,6 +831,7 @@ internal fun vitalityContributions(days: List<DailyMetric>, age: Int): List<Vita
 private fun VitalityHero(
     vitality: Double, bodyAge: Double, chronoAge: Int,
     contributions: List<VitalityEngine.Contribution>,
+    onOpenScoringGuide: () -> Unit = {},
 ) {
     val delta = chronoAge - bodyAge.roundToInt()
     val younger = bodyAge < chronoAge
@@ -879,6 +881,17 @@ private fun VitalityHero(
             Text(
                 uiString(R.string.l10n_health_screen_a_wellness_estimate_from_your_habits_d00f36de),
                 style = NoopType.footnote, color = Palette.textTertiary,
+            )
+            Text(
+                stringResource(R.string.vital_ridge_vitality_how),
+                style = NoopType.footnote,
+                color = Palette.accent,
+                modifier = Modifier
+                    .clickable {
+                        ScoringGuideLink.pending = GuideScore.VITALITY
+                        onOpenScoringGuide()
+                    }
+                    .padding(vertical = 4.dp),
             )
         }
     }
@@ -1279,11 +1292,12 @@ fun VitalSignsScreen(vm: AppViewModel, onVitalClick: (String) -> Unit = {}) {
     // @Composable read and is illegal inside the calculation lambda; pass the resolved value in + key on it.
     val spo2CandidateDisplay = NoopPrefs.spo2CandidateDisplay(LocalContext.current)
     val skinTempPreferred = UnitPrefs.skinTempPreferred(LocalContext.current)   // #1846, same rule
+    val skinInaccurate = skinTempMayBeInaccurate(LocalContext.current)   // RS-11 C4
     val vitals = remember(selectedMetric, days, tempUnit, spo2CandidateByDay, spo2CandidateDisplay,
-                          hrvOverCountByDay, skinTempPreferred) {
+                          hrvOverCountByDay, skinTempPreferred, skinInaccurate) {
         selectedMetric?.let {
             vitalsFor(it, days, tempUnit, spo2CandidateByDay, spo2CandidateDisplay, hrvOverCountByDay,
-                      skinTempPreferred)   // #1846
+                      skinTempPreferred, skinInaccurate)   // #1846
         }.orEmpty()
     }
 
@@ -1900,7 +1914,7 @@ internal fun spo2EmptyState(
 }
 
 @Composable
-fun VitalDetailScreen(vm: AppViewModel, key: String) {
+fun VitalDetailScreen(vm: AppViewModel, key: String, onOpenScoringGuide: () -> Unit = {}) {
     val days by vm.recentDays.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val tempUnit = UnitPrefs.temperature(context)
@@ -2061,6 +2075,19 @@ fun VitalDetailScreen(vm: AppViewModel, key: String) {
                             style = NoopType.subhead,
                             color = Palette.textSecondary,
                         )
+                        if (key == "vitality") {
+                            Text(
+                                text = stringResource(R.string.vital_ridge_vitality_how),
+                                style = NoopType.footnote,
+                                color = Palette.accent,
+                                modifier = Modifier
+                                    .clickable {
+                                        ScoringGuideLink.pending = GuideScore.VITALITY
+                                        onOpenScoringGuide()
+                                    }
+                                    .padding(vertical = 4.dp),
+                            )
+                        }
                     }
                 }
                 return@ScreenScaffold
@@ -2122,6 +2149,19 @@ fun VitalDetailScreen(vm: AppViewModel, key: String) {
             overline = "Vital Signs",
             trailing = stepsSeries?.let { "${it.buckets.size} bars" } ?: "${filteredReadings.size} readings",
         )
+        if (key == "vitality") {
+            Text(
+                text = stringResource(R.string.vital_ridge_vitality_how),
+                style = NoopType.footnote,
+                color = Palette.accent,
+                modifier = Modifier
+                    .clickable {
+                        ScoringGuideLink.pending = GuideScore.VITALITY
+                        onOpenScoringGuide()
+                    }
+                    .padding(vertical = 4.dp),
+            )
+        }
         NoopCard {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(verticalAlignment = Alignment.Top) {

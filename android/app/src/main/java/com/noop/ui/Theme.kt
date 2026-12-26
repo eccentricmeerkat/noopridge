@@ -86,7 +86,7 @@ object Palette {
     val navGlow get() = active.navGlow
     // Light-on-dark text for a GENUINELY-always-dark surface (twin of StrandPalette.onDarkSecondary). The
     // theme-aware hero no longer uses this; kept for any always-dark chrome.
-    val onDarkSecondary = Color(0xFFC8CFD8)
+    val onDarkSecondary = RidgeShade.cC8CFD8
 
     // Glow.
     val glowAmbient get() = active.glowAmbient
@@ -98,17 +98,17 @@ object Palette {
     // WHOOP-blue or custom choice must not keep tinting the chrome.
     val accent get() = if (ridgeShell) active.accent else when (AccentPrefs.color) {
         AccentColor.MINT -> active.accent
-        AccentColor.WHOOP_BLUE -> if (isLight) Color(0xFF234F9E) else Color(0xFF60A0E0)
+        AccentColor.WHOOP_BLUE -> if (isLight) RidgeShade.c234F9E else RidgeShade.c60A0E0
         AccentColor.CUSTOM -> AccentColor.parseHex(AccentPrefs.customHex, active.accent)
     }
     val accentHover get() = if (ridgeShell) active.accentHover else when (AccentPrefs.color) {
         AccentColor.MINT -> active.accentHover
-        AccentColor.WHOOP_BLUE -> if (isLight) Color(0xFF3A6FC0) else Color(0xFF8FBEEC)
+        AccentColor.WHOOP_BLUE -> if (isLight) RidgeShade.c3A6FC0 else RidgeShade.c8FBEEC
         AccentColor.CUSTOM -> AccentColor.lighten(AccentPrefs.customHex)
     }
     val accentMuted get() = if (ridgeShell) active.accentMuted else when (AccentPrefs.color) {
         AccentColor.MINT -> active.accentMuted
-        AccentColor.WHOOP_BLUE -> (if (isLight) Color(0xFF234F9E) else Color(0xFF60A0E0)).copy(alpha = 0.18f)
+        AccentColor.WHOOP_BLUE -> (if (isLight) RidgeShade.c234F9E else RidgeShade.c60A0E0).copy(alpha = 0.18f)
         AccentColor.CUSTOM -> AccentColor.parseHex(AccentPrefs.customHex, active.accent).copy(alpha = 0.18f)
     }
     val focusRing get() = if (ridgeShell || AccentPrefs.color == AccentColor.MINT) active.focusRing else accent
@@ -433,6 +433,7 @@ object Metrics {
     // Spacer rows that broke that rhythm). One token = uniform, consistent gaps across the screens.
     val screenRowSpacing = 20.dp
     val screenPadding = 24.dp
+    val pageGutter = 16.dp     // a page's side margin around its cards (owner: wider cards)
     val tileHeight = 108.dp   // every metric tile is this tall
     val chartHeight = 220.dp
     val dialogScrollableMaxHeight = 560.dp
@@ -555,7 +556,7 @@ private fun noopColorScheme(t: PaletteTokens, dark: Boolean): ColorScheme {
         primaryContainer = t.accentMuted,
         onPrimaryContainer = if (dark) t.accentHover else t.accent,
         secondary = t.metricPurple,
-        onSecondary = if (dark) t.surfaceBase else Color(0xFFFFFFFF),
+        onSecondary = if (dark) t.surfaceBase else RidgeShade.cFFFFFF,
         background = t.surfaceBase,
         onBackground = t.textPrimary,
         surface = t.surfaceRaised,
@@ -565,7 +566,7 @@ private fun noopColorScheme(t: PaletteTokens, dark: Boolean): ColorScheme {
         outline = t.hairline,
         outlineVariant = t.hairlineStrong,
         error = t.statusCritical,
-        onError = if (dark) t.surfaceBase else Color(0xFFFFFFFF),
+        onError = if (dark) t.surfaceBase else RidgeShade.cFFFFFF,
     )
 }
 

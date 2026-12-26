@@ -204,7 +204,7 @@ object HealthConnectWriter {
         NoopPrefs.setHcWritebackStatus(context, result.statusCode, result.written, System.currentTimeMillis())
     }
 
-    private fun meta(metric: String, day: String, version: Long) = Metadata(
+    private fun meta(metric: String, day: String, version: Long) = Metadata.unknownRecordingMethod(
         clientRecordId = "noop-$metric-$day",
         clientRecordVersion = version,
     )
@@ -256,7 +256,7 @@ object HealthConnectWriter {
                 samples = c.points.map {
                     HeartRateRecord.Sample(time = Instant.ofEpochSecond(it.tsSec), beatsPerMinute = it.bpm.toLong())
                 },
-                metadata = Metadata(clientRecordId = c.clientId, clientRecordVersion = version),
+                metadata = Metadata.unknownRecordingMethod(clientRecordId = c.clientId, clientRecordVersion = version),
             )
         }
         val n = insertChunked(client, records)
@@ -312,7 +312,7 @@ object HealthConnectWriter {
                         },
                     )
                 },
-                metadata = Metadata(clientRecordId = p.clientId, clientRecordVersion = p.endSec),
+                metadata = Metadata.unknownRecordingMethod(clientRecordId = p.clientId, clientRecordVersion = p.endSec),
             )
         }
         // Clear absorbed fragments' old records BEFORE the merged upsert, so a night previously
@@ -448,7 +448,7 @@ object HealthConnectWriter {
             ExerciseSessionRecord(
                 startTime = start, startZoneOffset = offset, endTime = end, endZoneOffset = offset,
                 exerciseType = exerciseType, title = row.sport,
-                metadata = Metadata(clientRecordId = "noop-workout-${row.startTs}", clientRecordVersion = row.endTs),
+                metadata = Metadata.unknownRecordingMethod(clientRecordId = "noop-workout-${row.startTs}", clientRecordVersion = row.endTs),
             ),
         )
         row.distanceM?.let {
@@ -456,7 +456,7 @@ object HealthConnectWriter {
                 DistanceRecord(
                     startTime = start, startZoneOffset = offset, endTime = end, endZoneOffset = offset,
                     distance = Length.meters(it),
-                    metadata = Metadata(clientRecordId = "noop-workout-dist-${row.startTs}", clientRecordVersion = row.endTs),
+                    metadata = Metadata.unknownRecordingMethod(clientRecordId = "noop-workout-dist-${row.startTs}", clientRecordVersion = row.endTs),
                 ),
             )
         }

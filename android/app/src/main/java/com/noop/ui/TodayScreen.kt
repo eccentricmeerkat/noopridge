@@ -2,6 +2,7 @@ package com.noop.ui
 
 import com.noop.metrics.V2Change
 import com.noop.metrics.MetricsV2
+import androidx.activity.compose.ReportDrawnWhen
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.foundation.border
@@ -72,17 +73,21 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.ui.window.Dialog
+import com.noop.ui.haptic.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.noop.R
 import com.noop.analytics.Baselines
 import com.noop.analytics.BatteryEstimator
 import com.noop.analytics.DayCycleMode
+import com.noop.analytics.GoalEngine
 import com.noop.analytics.HydrationGoal
 import com.noop.analytics.HydrationStore
 import com.noop.analytics.StrainScorer
 import com.noop.data.DailyMetric
+import com.noop.data.GoalPrefs
+import com.noop.data.GoalRow
+import com.noop.widget.GoalsWidgetSnapshotStore
 import com.noop.protocol.Whoop5RR
 import com.noop.data.WhoopRepository
 import com.noop.data.WorkoutRow
@@ -234,6 +239,18 @@ fun TodayScreen(
     onOpenJournal: () -> Unit = {},
     // RS-2a: the Vitals and Illness heads-up alert cards open Hub > Vital signs. AppRoot binds it.
     onOpenVitals: () -> Unit = {},
+    // R2-S2: optional Ridge 2.0 widget destinations (default null → NextPass fallback or existing routes).
+    onOpenJournalWithFocus: ((String?) -> Unit)? = null,
+    onOpenProfile: (() -> Unit)? = null,
+    onOpenTrends: (() -> Unit)? = null,
+    onOpenBaseline: (() -> Unit)? = null,
+    onOpenFood: (() -> Unit)? = null,
+    onOpenMind: (() -> Unit)? = null,
+    onOpenGoals: (() -> Unit)? = null,
+    onOpenAchievements: (() -> Unit)? = null,
+    // RS-12b: the last widget destinations.
+    onOpenGoalDetail: ((String) -> Unit)? = null,
+    onOpenMuscleMap: (() -> Unit)? = null,
 ) {
     val today by viewModel.today.collectAsStateWithLifecycle()
     val alert by viewModel.healthAlert.collectAsStateWithLifecycle()
@@ -242,8 +259,89 @@ fun TodayScreen(
     val todayAlerts = remember(todayVitals, alert) { todayAlertsState(todayVitals, alert) }
     val days by viewModel.recentDays.collectAsStateWithLifecycle()
     val daysLoaded by viewModel.recentDaysLoaded.collectAsStateWithLifecycle()
+    // RS-5j / PS-5: tell Android the app is ready to use once Today's first real state (scores, or an honest "No data")
+    // can draw, not at the first frame, which is the header alone (R10c). Reports once per launch; a launch straight into
+    // another route from a link never composes Today and so never reports, which keeps the number comparable.
+    ReportDrawnWhen { daysLoaded }
     val activeDayCycle by viewModel.activeDayCycle.collectAsStateWithLifecycle()
     val spo2CandidateByDay by viewModel.spo2CandidateByDay.collectAsStateWithLifecycle()
+    // R2-S11-03: Live reactive goals Flow for Today 2.0 widget grid + Home Screen Glance Goal Widget.
+    val goalContext = LocalContext.current
+    val liveGoals by viewModel.repo.goalsAllFlow().collectAsStateWithLifecycle(initialValue = emptyList())
+    val liveGoalPeriods by viewModel.repo.goalPeriodsAllFlow().collectAsStateWithLifecycle(initialValue = emptyList())
+    val liveMindSessions by viewModel.repo.mindSessionsAllFlow().collectAsStateWithLifecycle(initialValue = emptyList())
+    val liftDataVersion by viewModel.liftDataVersion.collectAsStateWithLifecycle()
+    val goalsPausedToday = remember(liveGoals) { GoalPrefs.paused(goalContext) }
+    val goalWeekStart = remember { GoalPrefs.weekStart(goalContext) }
+    val goalBodyUnit = remember { UnitPrefs.system(goalContext) }
+    val goalDistanceUnit = remember { UnitPrefs.distanceSystem(goalContext) }
+    var todayGoalSources by remember { mutableStateOf(GoalEngine.GoalDataSources()) }
+    LaunchedEffect(days, liveGoals, liveMindSessions, liftDataVersion) {
+        val active = liveGoals.filter { it.status != GoalRow.STATUS_ARCHIVED }
+        if (active.isEmpty()) {
+            todayGoalSources = GoalEngine.GoalDataSources()
+            return@LaunchedEffect
+        }
+        val todayLocal = LocalDate.now()
+        val zone = ZoneId.systemDefault()
+        val fromDate = todayLocal.minusDays(45)
+        val fromIso = fromDate.toString()
+        val toIso = todayLocal.toString()
+        val fromSec = fromDate.atStartOfDay(zone).toEpochSecond()
+        val toSec = todayLocal.plusDays(1).atStartOfDay(zone).toEpochSecond()
+        val workouts = runCatching { viewModel.repo.workouts("my-whoop", fromSec, toSec, 500) }.getOrDefault(emptyList())
+        val liftSessions = runCatching { viewModel.repo.liftSessionsSince(fromSec) }.getOrDefault(emptyList())
+        val sleepSessions = runCatching { viewModel.repo.sleepSessionsUnion("my-whoop", fromSec, toSec, 200) }.getOrDefault(emptyList())
+        val appleDaily = runCatching { viewModel.repo.appleDaily("health-connect", fromIso, toIso) }.getOrDefault(emptyList())
+        val hydrationRows = runCatching {
+            viewModel.repo.metricSeries(HydrationStore.SOURCE_ID, HydrationStore.KEY, fromIso, toIso) +
+                viewModel.repo.metricSeries(HydrationStore.SOURCE_ID, HydrationStore.KEY_IMPORTED, fromIso, toIso)
+        }.getOrDefault(emptyList())
+        val bodyAge = runCatching {
+            viewModel.repo.metricSeries("my-whoop", "fitness_age", fromIso, toIso)
+        }.getOrDefault(emptyList()).associate { it.day to it.value }
+        val foodDays = runCatching { viewModel.repo.foodDaysInRange(fromIso, toIso) }.getOrDefault(emptyList())
+        todayGoalSources = GoalEngine.GoalDataSources(
+            calorieRange = CalorieGoalProfile.rangeOrNull(goalContext),
+            dailyMetrics = days,
+            sleepSessions = sleepSessions,
+            workouts = workouts,
+            liftSessions = liftSessions,
+            mindSessions = liveMindSessions,
+            appleDaily = appleDaily,
+            foodDays = foodDays,
+            hydrationMlByDay = HydrationStore.sumByDay(hydrationRows),
+            bodyAgeByDay = bodyAge,
+        )
+    }
+    val todayGoalProgress = remember(liveGoals, liveGoalPeriods, todayGoalSources, goalsPausedToday, goalWeekStart) {
+        val active = liveGoals.filter { it.status != GoalRow.STATUS_ARCHIVED }
+        if (active.isEmpty()) return@remember emptyList()
+        val todayLocal = LocalDate.now()
+        val zone = ZoneId.systemDefault()
+        val periodsByGoal = liveGoalPeriods.groupBy { it.goalId }
+        active.map { g ->
+            GoalEngine.evaluateGoal(
+                goal = g,
+                sources = todayGoalSources,
+                today = todayLocal,
+                weekStart = goalWeekStart,
+                zoneId = zone,
+                persistedPeriods = periodsByGoal[g.id].orEmpty(),
+                historyPeriods = 4,
+                globalPaused = goalsPausedToday,
+            )
+        }
+    }
+    LaunchedEffect(todayGoalProgress, goalsPausedToday) {
+        val snap = GoalsWidgetSnapshotStore.fromProgress(
+            progressList = todayGoalProgress,
+            paused = goalsPausedToday,
+            bodyUnit = goalBodyUnit,
+            distanceUnit = goalDistanceUnit,
+        )
+        GoalsWidgetSnapshotStore.push(goalContext, snap)
+    }
     // #2208: `connected` alone never said WHOSE charge liveSnap.batteryPct is. It goes true the moment any
     // source streams, and the strap's percentage is never cleared, so under an active ring both halves of
     // the old gate passed and Today drew the strap's charge. Same seam the Devices list already uses.
@@ -351,7 +449,7 @@ fun TodayScreen(
     // Anchor offset-0 to the LOGICAL day (rolls at 04:00 local), so between midnight and 4am "Today"
     // still resolves to the prior calendar day's banked row instead of an empty new-calendar-day row
     // that blanks the dashboard (#144). Past offsets count back from this anchor. Presentation-only.
-    val todayDate = logicalDayNow()
+    val todayDate = rememberLogicalDay()
     // #860 item 1: the launch auto-land (#605/#739 "snap to the most recent data day when today is empty")
     // is RETIRED. It fired on a fresh process when today had no row yet, and for a calibrating user whose
     // newest data was a few days back it stranded them on that old day, overriding the snap-to-today above.
@@ -371,7 +469,7 @@ fun TodayScreen(
     LaunchedEffect(days) {
         todayNapAsleepMin = runCatching {
             val today = logicalDayNow()
-            loadDayActivity(viewModel, today, today, NoopPrefs.dayCycleMode(napContext)).naps
+            loadDayActivity(viewModel, today, today, NoopPrefs.dayCycleMode(napContext), com.noop.data.ZoneHistoryStore.clock(napContext)).naps
                 .sumOf { decodedAsleepMinutes(it.stagesJSON, it.effectiveStartTs) }
         }.getOrDefault(0.0)
     }
@@ -624,9 +722,20 @@ fun TodayScreen(
     // falling back to NOOP's on-device HR estimate (activeKcalEst) only for days the phone didn't cover.
     // Keyed by day; `caloriesByDay` feeds the SELECTED-day value the dashboard card + Key-Metrics tile both
     // read — day-scoped like every other card, and like steps.
-    var caloriesByDay by remember { mutableStateOf<Map<String, Double>>(emptyMap()) }
-    LaunchedEffect(days) {
-        caloriesByDay = runCatching { loadCaloriesByDay(viewModel.repo, viewModel.activeStrapId) }.getOrDefault(emptyMap())
+    // Only the days the tile draws: the whole history took seconds to read on a long one.
+    var caloriesByDay by remember { mutableStateOf(viewModel.todayTiles.calories) }
+    LaunchedEffect(days, daysLoaded, selectedDay, keyMetricsWindowDays) {
+        if (!daysLoaded) return@LaunchedEffect
+        caloriesByDay = runCatching {
+            // Off the main thread: at startup each query's return to a busy main thread queued behind the first frames.
+            withContext(Dispatchers.Default) {
+                loadCaloriesByDay(
+                    viewModel.repo, viewModel.activeStrapId,
+                    from = selectedDay.minusDays((keyMetricsWindowDays - 1).toLong()).toString(), to = selectedDay.toString(),
+                )
+            }
+        }.getOrDefault(emptyMap())
+        viewModel.todayTiles.calories = caloriesByDay
     }
 
     // #616: the Calories tile's 14-day sparkline — the IMPORTED-FIRST resolved series (caloriesByDay),
@@ -643,14 +752,26 @@ fun TodayScreen(
     }
 
     // Fix 5: the Steps tile's trend, from the same registry series the Steps page and Insights read.
-    var stepsSpark by remember { mutableStateOf<List<Double>>(emptyList()) }
-    LaunchedEffect(days, selectedDay, keyMetricsWindowDays) {
+    var stepsSpark by remember { mutableStateOf(viewModel.todayTiles.stepsSpark) }
+    LaunchedEffect(days, daysLoaded, selectedDay, keyMetricsWindowDays) {
+        if (!daysLoaded) return@LaunchedEffect
         stepsSpark = runCatching {
-            val reg = com.noop.metrics.V10MetricRegistry(registryInputsFor(viewModel))
-            val to = selectedDay
-            val from = to.minusDays((keyMetricsWindowDays - 1).toLong())
-            reg.series(com.noop.metrics.MetricId.STEPS, com.noop.metrics.DayKey(from), com.noop.metrics.DayKey(to)).mapNotNull { it.value }
+            withContext(Dispatchers.Default) {
+                // The registry's Steps precedence (strap count, else imported, else estimate) over the tile's days only.
+                val from = selectedDay.minusDays((keyMetricsWindowDays - 1).toLong())
+                val apple = viewModel.repo.appleDaily("apple-health", from.toString(), selectedDay.toString())
+                val healthConnect = viewModel.repo.appleDaily("health-connect", from.toString(), selectedDay.toString())
+                val estimate = viewModel.repo.resolvedSeries("steps_est", "my-whoop", from.toString(), selectedDay.toString(),
+                    strapDeviceId = viewModel.activeStrapId).values.associate { it.first to it.second }
+                val byDay = days.associateBy { it.day }
+                generateSequence(from) { it.plusDays(1) }.takeWhile { !it.isAfter(selectedDay) }.map { it.toString() }
+                    .mapNotNull { key ->
+                        (byDay[key]?.steps ?: stepsForDay(apple, healthConnect, key) ?: estimate[key]?.let { Math.round(it).toInt() })
+                            ?.toDouble()
+                    }.toList()
+            }
         }.getOrDefault(emptyList())
+        viewModel.todayTiles.stepsSpark = stepsSpark
     }
 
     // HYDRATION (opt-in, default OFF), the Today "Hydration" card + its detail are hidden unless the user
@@ -670,9 +791,8 @@ fun TodayScreen(
     // Repository.hydrationSeq trigger.
     val hydrationSeq by HydrationStore.mutationSeq.collectAsStateWithLifecycle()
     LaunchedEffect(days, hydrationEnabled, hydrationSeq) {
-        hydrationTotalMl = if (hydrationEnabled) {
-            runCatching { HydrationStore.total(viewModel.repo) }.getOrDefault(0.0)
-        } else 0.0
+        // Read whether or not the tracking card is on: a water widget logs too, and used to fall back to 0 when it was off.
+        hydrationTotalMl = runCatching { HydrationStore.total(viewModel.repo) }.getOrDefault(0.0)
     }
     // The day's Effort/strain (0..100) drives the goal's effort bump. Prefer the live in-progress Effort
     // for today (floored at the stored value, mirroring the Effort gauge) so the goal reflects a hard day
@@ -695,6 +815,18 @@ fun TodayScreen(
     // existing RecoveryDriversSection (gated to the calibration countdown when the night can't score) plus
     // the folded Readiness card (S4). Not persisted, so it reopens closed. Mirrors iOS showChargeBreakdown.
     var showChargeBreakdown by remember { mutableStateOf(false) }
+    // D2-03 / R2-S2-04: slide-up orb bottom sheets for Charge, Effort, and Rest.
+    var activeOrbSheet by remember { mutableStateOf<TodayOrbSheetKind?>(null) }
+    var todayZoneMinutes by remember { mutableStateOf(listOf(0.0, 0.0, 0.0, 0.0, 0.0)) }
+    // R2-S2-01 / R2-S2-03: Today 2.0 in-app widget grid layout (v2, migrated from v1 without deleting v1).
+    var widgetLayoutV2 by remember { mutableStateOf(TodayWidgetLayoutPrefs.load(context)) }
+    val liveAchievements by viewModel.repo.achievementsAllFlow().collectAsStateWithLifecycle(initialValue = emptyList())
+    var pinnedAchievementId by remember { mutableStateOf(com.noop.data.AchievementPrefs.pinnedWidgetAchievementId(context)) }
+    LaunchedEffect(Unit) {
+        widgetLayoutV2 = TodayWidgetLayoutPrefs.load(context)
+        pinnedAchievementId = com.noop.data.AchievementPrefs.pinnedWidgetAchievementId(context)
+    }
+    val widgetScope = rememberCoroutineScope()
     // #1694: the Latest-Workouts tile that was tapped. Held HERE, not inside the section: the Today
     // sections are LazyColumn items, and a disposed item would take an open sheet down with it.
     var selectedWorkoutRow by remember { mutableStateOf<WorkoutRow?>(null) }
@@ -800,23 +932,39 @@ fun TodayScreen(
 
     // The newest Apple Health / Health Connect body weight, loaded off the main thread. Null until the
     // load runs or when neither source carries a weight, the Weight tile then falls back to the profile.
-    var weightKg by remember { mutableStateOf<Double?>(null) }
-    LaunchedEffect(days) {
+    var weightKg by remember { mutableStateOf(viewModel.todayTiles.weightKg) }
+    LaunchedEffect(days, daysLoaded) {
+        // Not before the days are in: the loaders below would run twice, the first time for nothing.
+        if (!daysLoaded) return@LaunchedEffect
         weightKg = latestWeightKg(
             viewModel.repo.appleDaily("apple-health", "0000-01-01", "9999-12-31"),
             viewModel.repo.appleDaily("health-connect", "0000-01-01", "9999-12-31"),
         )
+        viewModel.todayTiles.weightKg = weightKg
     }
 
     // B2-X: the catalogue series the opt-in key-metric tiles and the Weight trend read (loaded once per layout change).
     val catalogKeys = remember(enabledKeyMetrics) { (enabledKeyMetrics.mapNotNull { it.catalogKey } + "weight").distinct() }
-    var catalogSeries by remember { mutableStateOf<Map<String, List<SeriesPoint>>>(emptyMap()) }
+    var catalogSeries by remember { mutableStateOf(viewModel.todayTiles.catalog) }
     val imperialUnits = UnitPrefs.system(context) == UnitSystem.IMPERIAL
-    LaunchedEffect(catalogKeys, days, imperialUnits) {
-        catalogSeries = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-            var cached: com.noop.metrics.V10MetricInputs? = null
-            val inputs: suspend () -> com.noop.metrics.V10MetricInputs = { cached ?: registryInputsFor(viewModel).also { cached = it } }
-            catalogKeys.associateWith { k -> MetricCatalog.forKey(k)?.loadSeries(viewModel, days, inputs, imperialUnits).orEmpty() }
+    LaunchedEffect(catalogKeys, days, daysLoaded, imperialUnits, selectedDayKey) {
+        if (!daysLoaded) return@LaunchedEffect
+        var cached: com.noop.metrics.V10MetricInputs? = null
+        val inputs: suspend () -> com.noop.metrics.V10MetricInputs = { cached ?: registryInputsFor(viewModel).also { cached = it } }
+        // One at a time, each shown as it lands: a series that needs the whole history no longer holds the others back.
+        for (k in catalogKeys) {
+            val series = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                // Heart-rate statistics read every 5-minute bucket from the first day given: only the tile's window.
+                val span = if (k == "avg_hr") {
+                    val from = selectedDay.minusDays(keyMetricsWindowDays + 1L).toString()
+                    days.filter { it.day >= from }
+                } else {
+                    days
+                }
+                MetricCatalog.forKey(k)?.loadSeries(viewModel, span, inputs, imperialUnits).orEmpty()
+            }
+            catalogSeries = catalogSeries + (k to series)
+            viewModel.todayTiles.catalog = catalogSeries
         }
     }
     // B2-X: tell the inbox when the entered weight and the imported weight disagree by more than 2 kg.
@@ -829,7 +977,7 @@ fun TodayScreen(
     // steps (in the official WHOOP app), but NOOP can't yet read them off the strap over Bluetooth, so
     // on a 4.0 the tile shows your imported steps instead of "No Data". Reloads as the day selector
     // moves. On-device WHOOP 5/MG steps still take precedence. (#150)
-    var importedStepsForDay by remember { mutableStateOf<Int?>(null) }
+    var importedStepsForDay by remember { mutableStateOf(viewModel.todayTiles.importedSteps[selectedDayKey]) }
     var stepsAverage30 by remember { mutableStateOf<Pair<Double?, Int>>(null to 0) }
     LaunchedEffect(days, selectedDayKey, enabledDashboardCards, importedStepsForDay) {
         stepsAverage30 = if (DashboardCard.STEPS_AVERAGE_30 in enabledDashboardCards) {
@@ -847,10 +995,11 @@ fun TodayScreen(
             } catch (_: Exception) { /* best-effort */ }
         }
         importedStepsForDay = stepsForDay(
-            viewModel.repo.appleDaily("apple-health", "0000-01-01", "9999-12-31"),
-            viewModel.repo.appleDaily("health-connect", "0000-01-01", "9999-12-31"),
+            viewModel.repo.appleDaily("apple-health", selectedDayKey, selectedDayKey),
+            viewModel.repo.appleDaily("health-connect", selectedDayKey, selectedDayKey),
             selectedDayKey,
         )
+        viewModel.todayTiles.importedSteps[selectedDayKey] = importedStepsForDay
     }
 
     // On-device steps ESTIMATE for the selected day (key "steps_est", computed "-noop" source). The
@@ -858,14 +1007,15 @@ fun TodayScreen(
     // day has NEITHER does it fall back to this estimate, shown with an "est." caption so it's never read
     // as a measured count. resolvedSeries reads the computed source for the my-whoop key, exactly like
     // the Explore "steps_est" metric. Null until loaded / no estimate for the day. (#150)
-    var stepsEstForDay by remember { mutableStateOf<Int?>(null) }
+    var stepsEstForDay by remember { mutableStateOf(viewModel.todayTiles.estimatedSteps[selectedDayKey]) }
     LaunchedEffect(days, selectedDayKey) {
         val byDay = runCatching {
-            viewModel.repo.resolvedSeries("steps_est", "my-whoop", "0000-00-00", "9999-99-99",
+            viewModel.repo.resolvedSeries("steps_est", "my-whoop", selectedDayKey, selectedDayKey,
                 strapDeviceId = viewModel.activeStrapId)
                 .values.associate { it.first to it.second }
         }.getOrDefault(emptyMap())
         stepsEstForDay = byDay[selectedDayKey]?.let { Math.round(it).toInt() }
+        viewModel.todayTiles.estimatedSteps[selectedDayKey] = stepsEstForDay
     }
 
     // The selected day's representative activity class for the Steps tile icon (#316 / @63). Reads the day's
@@ -1005,8 +1155,11 @@ fun TodayScreen(
     var editingNap by remember { mutableStateOf<com.noop.data.SleepSession?>(null) }
     var napEdits by remember { mutableIntStateOf(0) }
     val napScope = rememberCoroutineScope()
-    LaunchedEffect(days, selectedDay, todayDate, live.lastSyncAt, live.syncChunksThisSession, dayCycleMode, napEdits) {
-        dayActivity = runCatching { loadDayActivity(viewModel, selectedDay, todayDate, dayCycleMode) }.getOrNull()
+    val activityContext = LocalContext.current
+    LaunchedEffect(days, selectedDay, todayDate, live.lastSyncAt, live.syncChunksThisSession, dayCycleMode, napEdits, liveMindSessions.size) {
+        dayActivity = runCatching {
+            loadDayActivity(viewModel, selectedDay, todayDate, dayCycleMode, com.noop.data.ZoneHistoryStore.clock(activityContext))
+        }.getOrNull()
     }
 
     // Recovery cold-start: recovery is null until the HRV baseline crosses the seed gate
@@ -1102,7 +1255,7 @@ fun TodayScreen(
             // screen uses (`selectedDay.toString()`), NOT the 04:00 logical-day remap: these compare
             // against row keys, and remapping them would shift the boundary by a few hours.
             fun dayKey(ts: Long?) =
-                ts?.let { LocalDate.ofInstant(Instant.ofEpochSecond(it), ZoneId.systemDefault()).toString() }
+                ts?.let { Instant.ofEpochSecond(it).atZone(ZoneId.systemDefault()).toLocalDate().toString() } // not LocalDate.ofInstant: API 34+ (FBF-02)
             whoop5StrictRr = viewModel.repo.isWhoop5RrSource(owner)
             firstRecordedRrDay = dayKey(viewModel.repo.firstRecordedRrTs(owner))
             firstScorableRrDay = dayKey(viewModel.repo.firstScorableWhoop5RrTs(owner))
@@ -1448,8 +1601,9 @@ fun TodayScreen(
             }
             // #827: the dismissible calibrating note. Hidden once dismissed into the inbox; a "Restore to
             // Today" tap there flips calibratingDismissed back via the shared restore path above.
+            // RS-13 (#3): apply frosted blur to the two calibrating cards while a new strap is syncing.
             if (selectedDayOffset == 0 && scoreState is ScoreState.Calibrating && !calibratingDismissed) {
-                Box(modifier = Modifier.fillMaxWidth()) {
+                FrostedCalibratingCard(frosted = liveSnap.backfilling) {
                     ScoreStateNote(
                         scoreState,
                         restartCause = ScoreState.calibrationRestartCause(
@@ -1476,7 +1630,7 @@ fun TodayScreen(
             // night is scored (an import, or the strap's own), a day without its Charge yet is the carried or
             // calibrating state above, and offering an import of history the phone already has misleads.
             if ((selectedDayOffset != 0 || !scoresBuildingDismissed) && days.none { it.recovery != null }) {
-                Box(modifier = Modifier.fillMaxWidth()) {
+                FrostedCalibratingCard(frosted = liveSnap.backfilling) {
                     DataPendingNote(
                         title = uiString(R.string.l10n_today_screen_live_now_your_scores_are_building_cb05a4e8),
                         body = uiString(R.string.today_pending_scores_body),
@@ -1579,7 +1733,9 @@ fun TodayScreen(
                                     effortScale = effortScale,
                                     liveTodayStrain = if (selectedDayOffset == 0) liveTodayStrain else null,
                                     heroSourceLabel = null,
-                                    onChargeTap = { showChargeBreakdown = true },
+                                    onChargeTap = { activeOrbSheet = TodayOrbSheetKind.CHARGE },
+                                    onEffortTap = { activeOrbSheet = TodayOrbSheetKind.EFFORT },
+                                    onRestTap = { activeOrbSheet = TodayOrbSheetKind.REST },
                                     // C-02: the Rest orb opens Sleep (Main.dc.html).
                                     onOpenSleep = onOpenSleep,
                                     restLoading = !restByDayLoaded,
@@ -1655,6 +1811,7 @@ fun TodayScreen(
                             )
                             val readinessShown = rememberReadinessShown(readinessModel, ui.selectedDayKey)
                             val readinessUi = readinessModel?.let { readinessCardUi(it, readinessShown) }
+                            androidx.compose.foundation.layout.Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             SynthesisHeroCard(
                                 readiness = readinessUi,
                                 day = displayMetric,
@@ -1669,6 +1826,8 @@ fun TodayScreen(
                                 todayNapAsleepMin = todayNapAsleepMin,
                                 followsAlerts = alertsSitAboveSynthesis(sectionOrder, selectedDayOffset == 0 && !todayAlerts.isEmpty),
                             )
+                                if (selectedDayOffset == 0) PastBedtimeCard()
+                            }
                         }
                         // METRICS: header + Edit affordance (#251) + the tile grid. Previously two
                         // LazyColumn items; merged into ONE (a section must be a single keyed item for the
@@ -1741,8 +1900,8 @@ fun TodayScreen(
                         }
                         // #991: TodayWorkoutsSection emits header + card as two siblings; spaced Column.
                         TodaySection.WORKOUTS -> Column(
-                            modifier = Modifier.fillMaxWidth().staggeredAppear(stagger),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth().padding(top = 12.dp).staggeredAppear(stagger),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             TodayWorkoutsSection(
                                 day = dayActivity,
@@ -1750,12 +1909,13 @@ fun TodayScreen(
                                 onOpenSleep = onOpenSleep,
                                 onOpenWorkouts = onOpenWorkouts,
                                 onEditNap = { editingNap = it },
+                                onOpenMind = { onOpenMind?.invoke() },
                             )
                         }
                         // HEART RATE, the live HR thread / trend card. #991: header + card in a Column.
                         TodaySection.HEART_RATE -> Column(
-                            modifier = Modifier.fillMaxWidth().staggeredAppear(stagger),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth().padding(top = 12.dp).staggeredAppear(stagger),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             HeartRateTrendCard(viewModel, days, selectedDay, todayDate, displayMetric,
                                 effortScale, effortForDay, dayCycleMode)
@@ -1847,18 +2007,167 @@ fun TodayScreen(
         if (selectedDayOffset == 0) {
             item { AutoWorkoutNudgeCard(viewModel = viewModel, days = days) }
         }
-        // Noop Ridge phase 1: the Data sources footer is off the home page. The layout editor moved out of
-        // the header, so it is offered here, at the foot, as a quiet ghost link.
-        item {
-            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                TextButton(
-                    onClick = { showLayoutEditor = true },
-                    colors = ButtonDefaults.textButtonColors(contentColor = Ridge.inkMuted),
-                ) {
-                    Icon(Icons.Filled.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(Ridge.space2))
-                    Text(uiString(R.string.today_customize_title), style = RidgeType.bodySm)
+        // D2-04 / R2-S2-03: Today 2.0 in-app customisable widget grid (TodayWidgets.dc.html).
+        if (selectedDayOffset == 0) {
+            item(key = "today_widgets_v2") {
+                val caffeineSeq by caffeineLogSeq.collectAsStateWithLifecycle()
+                val nowSec = rememberMinuteClock(caffeineSeq, hydrationSeq)
+                val caffeineIntakes = remember(days, nowSec / 60L, caffeineSeq) { loadCaffeineIntakes(context, nowSec) }
+                val todayKeyStr = selectedDay.toString()
+                val caffeineTodayMg = remember(caffeineIntakes, todayKeyStr) {
+                    caffeineIntakes.filter { caffeineJournalDayKey(it.atEpochSec) == todayKeyStr }
+                        .mapNotNull { it.mg }.sum().roundToInt()
                 }
+                val caffeineActiveMg = remember(caffeineIntakes, nowSec) {
+                    com.noop.analytics.CaffeineActiveEstimate.compute(caffeineIntakes, nowSec)
+                        .totalRemainingMg?.roundToInt() ?: 0
+                }
+                val sleepSession = dayActivity?.sleep
+                val sleepWindowLabel = remember(sleepSession) {
+                    sleepSession?.let { s ->
+                        val fmt = DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault())
+                        val z = ZoneId.systemDefault()
+                        val a = Instant.ofEpochSecond(s.startTs).atZone(z).format(fmt)
+                        val b = Instant.ofEpochSecond(s.endTs).atZone(z).format(fmt)
+                        "$a – $b"
+                    }
+                }
+                val manualNeedMin = profileStore.sleepNeedOverrideMin.takeIf { it > 0 }
+                val naps = rememberNapMinutesByDay(days)
+                val sleepNeedTodayMin = remember(days, manualNeedMin, profileStore.knownAge, naps) {
+                    planSleepNeedMin(days, logicalDayNow(), profileStore.knownAge, manualNeedMin, naps)
+                }
+                val sleepStagesFromSession = remember(sleepSession) {
+                    sleepSession?.let { s ->
+                        parseSessionStages(com.noop.analytics.SleepStageTotals.clampStagesToOnset(s.stagesJSON, s.effectiveStartTs))
+                    }
+                }
+                val sleepRemResolved = sleepStagesFromSession?.rem?.takeIf { it > 0.0 } ?: displayMetric?.remMin
+                val sleepLightResolved = sleepStagesFromSession?.light?.takeIf { it > 0.0 } ?: displayMetric?.lightMin
+                val sleepDeepResolved = sleepStagesFromSession?.deep?.takeIf { it > 0.0 } ?: displayMetric?.deepMin
+                val sleepAsleepResolved = displayMetric?.totalSleepMin
+                    ?: sleepStagesFromSession?.let { (it.rem + it.light + it.deep).takeIf { sum -> sum > 0.0 } }
+                val sleepAwakeDerivedMin = remember(sleepSession, sleepStagesFromSession, sleepAsleepResolved) {
+                    val fromStages = sleepStagesFromSession?.awake?.takeIf { it > 0.0 }
+                    if (fromStages != null) return@remember fromStages
+                    val s = sleepSession ?: return@remember null
+                    val asleep = sleepAsleepResolved ?: return@remember null
+                    ((s.endTs - s.startTs) / 60.0 - asleep).coerceAtLeast(0.0)
+                }
+                val calendarBedMin = remember(nowSec) { com.noop.alarm.WindDownStore.from(context).planBedMinute }
+                val widgetZone = ZoneId.systemDefault()
+                val (wakeTs, bedTs) = remember(selectedDay, sleepSession, calendarBedMin, widgetZone) {
+                    wakingWindow(selectedDay, sleepSession?.endTs, calendarBedMin, NoopPrefs.caffeineBedtimeMinutes(context), widgetZone)
+                }
+                var widgetLimits by remember { mutableStateOf(WidgetLimitPrefs.load(context)) }
+                var libraryOpened by remember { mutableStateOf(false) }
+                val widgetNeeds = remember(widgetLayoutV2, libraryOpened) {
+                    WidgetNeeds.from(widgetLayoutV2.widgets).let { if (libraryOpened) it + WidgetNeeds.library else it }
+                }
+                val widgetExtras = rememberWidgetExtras(
+                    vm = viewModel, needs = widgetNeeds, days = days, today = selectedDay, mindSessions = liveMindSessions,
+                    weekStart = goalWeekStart, restingHr = displayMetric?.restingHr, nowTs = nowSec,
+                )
+                val bodyAgeDrivers = remember(days, widgetLayoutV2, libraryOpened) {
+                    val shown = libraryOpened || widgetLayoutV2.widgets.any { it.type == TodayWidgetType.GET_YOUNGER }
+                    val age = profileStore.knownAge
+                    if (shown && age != null) buildDrivers(vitalityContributions(days.sortedBy { it.day }, age)) else emptyList()
+                }
+                val widgetsData = TodayWidgetsData(
+                    hydrationMl = hydrationTotalMl,
+                    // The Hydration page's own goal, also while the tracking card is off (it used to fall back to 2.5 L).
+                    hydrationGoalMl = hydrationGoalMl.takeIf { it > 0 } ?: HydrationGoal.dailyGoalMl(profileStore.sex, displayMetric?.strain),
+                    stepsToday = displayMetric?.steps ?: importedStepsForDay ?: stepsEstForDay,
+                    caloriesBurned = caloriesByDay[selectedDayKey],
+                    kcalEaten = todayGoalSources.foodDays.firstOrNull { it.day == selectedDayKey && it.mealCount > 0 }?.energyKcal,
+                    mindfulMinToday = com.noop.analytics.MindAnalytics.qualifyingSessions(liveMindSessions)
+                        .filter { it.day == selectedDayKey }
+                        .sumOf { ((it.durationSec / 60.0).roundToInt()).coerceAtLeast(1) },
+                    effort = effortForDay,
+                    charge = ui.charge.value,
+                    zone2Min = dayActivity?.workouts.orEmpty().sumOf { com.noop.analytics.WorkoutsBreakdownLogic.workoutZoneMinutes(it)[1] },
+                    zone45Min = dayActivity?.workouts.orEmpty().sumOf { w ->
+                        com.noop.analytics.WorkoutsBreakdownLogic.workoutZoneMinutes(w).let { it[3] + it[4] }
+                    },
+                    caffeineMgToday = caffeineTodayMg,
+                    caffeineActiveMg = caffeineActiveMg,
+                    sleepAsleepMin = sleepAsleepResolved,
+                    sleepNeedMin = sleepNeedTodayMin,
+                    sleepAwakeMin = sleepAwakeDerivedMin,
+                    sleepRemMin = sleepRemResolved,
+                    sleepLightMin = sleepLightResolved,
+                    sleepDeepMin = sleepDeepResolved,
+                    sleepWindowLabel = sleepWindowLabel,
+                    weightKg = weightKg ?: profileWeightKg.takeIf { it > 0.0 },
+                    bodyAge = fitnessAgeToday,
+                    strapBatteryPct = if (liveSnap.connected) liveSnap.batteryPct?.roundToInt() else null,
+                    goalProgress = todayGoalProgress,
+                    goalsPaused = goalsPausedToday,
+                    achievements = liveAchievements,
+                    pinnedAchievementId = pinnedAchievementId,
+                    bodyUnitSystem = goalBodyUnit,
+                    distanceUnitSystem = goalDistanceUnit,
+                    today = selectedDay,
+                    nowTs = nowSec,
+                    wakeTs = wakeTs,
+                    bedTs = bedTs,
+                    bedMin = calendarBedMin,
+                    extras = widgetExtras,
+                    targets = remember(liveGoals) { WidgetTargets.from(liveGoals) },
+                    limits = widgetLimits,
+                    caloriePlan = remember(days) { CalorieGoalProfile.planOrNull(context) },
+                    caffeineIntakes = caffeineIntakes,
+                    extraWaterMl = HydrationGoal.effortBump(effortForDay),
+                    bodyAgeDrivers = bodyAgeDrivers,
+                )
+                TodayWidgetGridSection(
+                    layout = widgetLayoutV2,
+                    data = widgetsData,
+                    listState = todayListState,
+                    modifier = Modifier.padding(top = 16.dp),
+                    actions = TodayWidgetActions(
+                        onAddWater250ml = {
+                            widgetScope.launch {
+                                runCatching {
+                                    hydrationTotalMl = HydrationStore.log(viewModel.repo, 250)
+                                }
+                            }
+                        },
+                        onAddCoffee = {
+                            val at = System.currentTimeMillis() / 1000L
+                            val intakes = addCaffeineIntake(context, at, COFFEE_MG.toString())
+                            // The Journal page logs the same drink the same way, so it shows there too.
+                            widgetScope.launch { runCatching { viewModel.repo.upsertJournal(listOf(caffeineJournalEntryForDay(intakes, at))) } }
+                        },
+                        onSetLimit = { limit, max -> widgetLimits = WidgetLimitPrefs.set(context, limit, max) },
+                        onLibraryOpened = { libraryOpened = true },
+                        onOpenHydration = onOpenHydration,
+                        onOpenSleep = onOpenSleep,
+                        onOpenTrends = onOpenTrends ?: { onOpenMetric("steps_est") },
+                        onOpenMetric = onOpenMetric,
+                        onOpenWorkouts = onOpenWorkouts,
+                        onOpenMuscleMap = onOpenMuscleMap ?: onOpenWorkouts,
+                        onOpenGoalDetail = { id -> if (onOpenGoalDetail != null) onOpenGoalDetail(id) else onOpenGoals?.invoke() },
+                        onOpenJournal = { focus ->
+                            if (onOpenJournalWithFocus != null) onOpenJournalWithFocus(focus) else onOpenJournal()
+                        },
+                        onOpenProfile = onOpenProfile ?: onOpenSettings,
+                        onOpenDevices = onOpenDevices,
+                        onOpenBaseline = onOpenBaseline ?: onOpenVitals,
+                        onOpenFood = { onOpenFood?.invoke() },
+                        onOpenMind = { onOpenMind?.invoke() },
+                        onOpenGoals = { onOpenGoals?.invoke() },
+                        onOpenAchievements = { onOpenAchievements?.invoke() },
+                        onPinAchievement = { _, badgeId ->
+                            pinnedAchievementId = badgeId
+                            com.noop.data.AchievementPrefs.setPinnedWidgetAchievementId(context, badgeId)
+                        },
+                    ),
+                    onLayoutChange = { nextLayout ->
+                        widgetLayoutV2 = nextLayout
+                        TodayWidgetLayoutPrefs.save(context, nextLayout)
+                    },
+                )
             }
         }
     }
@@ -1902,6 +2211,69 @@ fun TodayScreen(
                 )
             }
         }
+    }
+
+    // D2-03 / R2-S2-04 & R2-S2-05: load today's HR zone minutes when the Effort orb sheet opens.
+    LaunchedEffect(activeOrbSheet, selectedDayKey, dayCycleMode, activeDayCycle) {
+        if (activeOrbSheet != TodayOrbSheetKind.EFFORT) return@LaunchedEffect
+        val zone = ZoneId.systemDefault()
+        val start = if (selectedDayOffset == 0) {
+            activeDayCycleStart(
+                mode = dayCycleMode,
+                confirmedOrSyntheticOnset = activeDayCycle?.onsetTs,
+                calendarStart = selectedDay.atStartOfDay(zone).toEpochSecond(),
+            )
+        } else {
+            selectedDay.atStartOfDay(zone).toEpochSecond()
+        }
+        val end = if (selectedDayOffset == 0) {
+            System.currentTimeMillis() / 1000L
+        } else {
+            selectedDay.plusDays(1).atStartOfDay(zone).toEpochSecond() - 1L
+        }
+        todayZoneMinutes = runCatching {
+            viewModel.workoutZoneMinutes(start, end, "my-whoop", viewModel.activeStrapId)
+        }.getOrNull() ?: listOf(0.0, 0.0, 0.0, 0.0, 0.0)
+    }
+
+    // D2-03: Charge, Effort, and Rest slide-up modal bottom sheets.
+    activeOrbSheet?.let { sheetKind ->
+        val sheetDate = runCatching { LocalDate.parse(selectedDayKey) }.getOrNull() ?: selectedDay
+        val sheetPrefix = when (selectedDayOffset) {
+            0 -> "Today"
+            1 -> "Yesterday"
+            else -> sheetDate.format(DateTimeFormatter.ofPattern("EEE", Locale.getDefault()))
+        }
+        val sheetDateEyebrow = "$sheetPrefix · ${sheetDate.format(DateTimeFormatter.ofPattern("EEE d MMM", Locale.getDefault()))}"
+        val effMaxHr = profileStore.hrMaxOverride.takeIf { it > 0 }?.toDouble()
+            ?: if (profileStore.age > 0) StrainScorer.tanakaHRmax(profileStore.age.toDouble()) else 190.0
+        val sheetNaps = rememberNapMinutesByDay(days)
+        val sheetSleepNeedMin = remember(days, profileStore.sleepNeedOverrideMin, profileStore.knownAge, sheetNaps) {
+            planSleepNeedMin(
+                days, logicalDayNow(), profileStore.knownAge,
+                profileStore.sleepNeedOverrideMin.takeIf { it > 0 }, sheetNaps,
+            )
+        }
+        TodayOrbSheetHost(
+            kind = sheetKind,
+            dateEyebrow = sheetDateEyebrow,
+            displayMetric = displayMetric,
+            carriedDay = lastScoredRecoveryDay,
+            days = days,
+            effortForDay = effortForDay,
+            effortScale = effortScale,
+            restScore = restScoreForDay,
+            sleepNeedMin = sheetSleepNeedMin,
+            todayZoneMinutes = todayZoneMinutes,
+            todayWorkouts = dayActivity?.workouts.orEmpty(),
+            maxHrBpm = effMaxHr,
+            onDismiss = { activeOrbSheet = null },
+            onOpenScoringGuide = { section -> openGuide(section) },
+            onOpenMetric = onOpenMetric,
+            onOpenSleep = onOpenSleep,
+            onOpenWorkouts = onOpenWorkouts,
+            onOpenVitals = onOpenVitals,
+        )
     }
 
     // A1/S4: the Charge breakdown sheet, opened by tapping the hero Charge ring. A full-screen Dialog
@@ -2051,11 +2423,17 @@ fun TodayScreen(
  * (it always wins), else an Apple Health / Health Connect day's resting plus active total. Extracted verbatim
  * from [TodayScreen] so the metric registry reads the same map (R1, J-01).
  */
-internal suspend fun loadCaloriesByDay(repo: WhoopRepository, activeStrapId: String): Map<String, Double> {
-    val onDevice = repo.resolvedSeries("active_kcal", "my-whoop", "0000-00-00", "9999-99-99",
+internal suspend fun loadCaloriesByDay(
+    repo: WhoopRepository,
+    activeStrapId: String,
+    // Not a real date on purpose: the resolver reads one day past [to], which a real year 9999 end would roll over.
+    from: String = "0000-00-00",
+    to: String = "9999-99-99",
+): Map<String, Double> {
+    val onDevice = repo.resolvedSeries("active_kcal", "my-whoop", from, to,
         strapDeviceId = activeStrapId).points.associate { it.day to it.value }
-    val imports = repo.appleDaily("apple-health", "0000-01-01", "9999-12-31") +
-        repo.appleDaily("health-connect", "0000-01-01", "9999-12-31")
+    val imports = repo.appleDaily("apple-health", from, to) +
+        repo.appleDaily("health-connect", from, to)
     // Calories = total calories burned per day (owner, 21 Nov 2026): the strap's whole-day estimate wins, an import's
     // resting + active total fills a day the strap has none for.
     return CalorieMetrics.totalByDay(onDevice, imports)

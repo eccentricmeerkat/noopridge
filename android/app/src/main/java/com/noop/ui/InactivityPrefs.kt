@@ -73,7 +73,8 @@ object InactivityPrefs {
      */
     fun config(ctx: Context): SedentaryConfig = SedentaryConfig(
         enabled = enabled(ctx),
-        notificationsMasterOn = NotifPrefs.getBool(ctx, NotifPrefs.MASTER, false),
+        // RS-9: the Wrist alerts page is gone, so the reminder's own switch is its only gate.
+        notificationsMasterOn = true,
         thresholdMinutes = thresholdMinutes(ctx),
         reNudgeMinutes = reNudgeMinutes(ctx),
         buzzLoops = buzzLoops(ctx),

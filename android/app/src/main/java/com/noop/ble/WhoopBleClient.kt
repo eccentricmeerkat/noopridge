@@ -104,6 +104,9 @@ import java.io.FileOutputStream
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
 
+/** Result of an immediate RS-6-04 "Test buzz" diagnostic write. */
+enum class BuzzTestResult { SENT, NOT_CONNECTED, NO_RESPONSE }
+
 /**
  * Immutable snapshot of the live connection + biometric state.
  *
@@ -2374,25 +2377,32 @@ class WhoopBleClient(
 
     /** Battery-% at/below which the periodic offload cadence stretches to
      *  [LOW_BATTERY_BACKFILL_INTERVAL_MS] while discharging; 0 = never (normal 15-min cadence). DEFAULT
-     *  OFF, so this ships dormant. The Settings picker offers 10/15/20/25/30. */
+     *  OFF, so this ships dormant. The Settings picker offers 10/15/20/25/30/35. */
     @Volatile private var lowBatteryOffloadPct: Int = 0
 
+    /** RS-12e: hysteresis latch for [PowerSavingPolicy] so battery jitter around the threshold never flaps. */
+    @Volatile private var powerSavingOffloadLatched: Boolean = false
+
     /** User-elected hourly background-sync cadence (Settings -> Power saving -> "Low refresh"). Default
-     *  off. Like [lowBatteryOffloadPct] it takes effect on the NEXT re-arm. */
+     *  off. */
     @Volatile private var lowRefreshMode: Boolean = false
 
-    /** Opt into the low-battery offload-cadence stretch (#477). Applies on the NEXT re-arm; a live sync
-     *  in flight is never interrupted. */
+    /** Opt into the low-battery offload-cadence stretch (#477 / RS-12e). Immediately reschedules the
+     *  periodic backfill timer if one is active; a live sync already in flight is never interrupted. */
     fun setLowBatteryOffloadThrottle(thresholdPct: Int) {
+        if (lowBatteryOffloadPct == thresholdPct) return
         lowBatteryOffloadPct = thresholdPct
+        if (thresholdPct <= 0) powerSavingOffloadLatched = false
+        handler.post { if (backfillStarted) startBackfillTimer() }
     }
 
-    /** Settings sub-option of Power saving: the user-elected hourly background cadence. Applies on the
-     *  next re-arm like the battery lever above; a sync already in flight is never interrupted. Twin of
-     *  Swift `BLEManager.setLowRefreshMode`. */
+    /** Settings sub-option of Power saving: the user-elected hourly background cadence. Immediately
+     *  reschedules the periodic backfill timer if one is active; a sync already in flight is never
+     *  interrupted. Twin of Swift `BLEManager.setLowRefreshMode`. */
     fun setLowRefreshMode(enabled: Boolean) {
         if (lowRefreshMode == enabled) return
         lowRefreshMode = enabled
+        handler.post { if (backfillStarted) startBackfillTimer() }
     }
 
     /** #477: pause BACKGROUND continuous-HRV capture while the STRAP's battery is low (own toggle,
@@ -2430,14 +2440,22 @@ class WhoopBleClient(
             )
             if (stretched != base) return stretched
         }
-        if (lowBatteryOffloadPct <= 0) return base   // dormant: no battery read, unchanged cadence
+        if (lowBatteryOffloadPct <= 0) {
+            powerSavingOffloadLatched = false
+            return base   // dormant: no battery read, unchanged cadence
+        }
         val (batteryPct, charging) = batteryPctAndCharging()
-        return offloadIntervalMsFor(
-            baseMs = base,
-            lowBatteryMs = maxOf(base, LOW_BATTERY_BACKFILL_INTERVAL_MS),
+        val active = PowerSavingPolicy.evaluate(
+            currentlyActive = powerSavingOffloadLatched,
             batteryPct = batteryPct,
             charging = charging,
             thresholdPct = lowBatteryOffloadPct,
+        )
+        powerSavingOffloadLatched = active
+        return PowerSavingPolicy.offloadIntervalMs(
+            baseMs = base,
+            lowBatteryMs = maxOf(base, LOW_BATTERY_BACKFILL_INTERVAL_MS),
+            powerSavingActive = active,
         )
     }
 
@@ -3153,7 +3171,9 @@ class WhoopBleClient(
                 // #1493: was built longhand here and silently omitted waistCm, so this pass scored VO₂max
                 // with the Uth fallback while the 15-minute pass used the waist-based Nes estimate — the
                 // card flipped between two estimators depending on which ran last.
-                val profile = profileStore.toUserProfile()
+                // RS-7-03: apply imported-weight precedence so post-offload calorie/energy scoring matches
+                // AppViewModel.currentProfile().
+                val profile = profileStore.toUserProfile(repository.trendImportedWeight())
                 // #836: the post-backfill pass is a real update path, so it ALWAYS re-scores (mirroring the
                 // Swift `analyzeRecent(force: true)` call `refreshAfterCompletedBackfill` makes) — but it must
                 // ADVANCE the shared raw-analysis watermark on success, which it previously did NOT. That
@@ -3631,12 +3651,18 @@ class WhoopBleClient(
      * leaned on CoreBluetooth's internal queue; here we serialise writes ourselves. Each queued
      * item is the fully-framed byte array + its write type (with/without response).
      */
-    private data class PendingWrite(val frame: ByteArray, val withResponse: Boolean, val cmd: CommandNumber? = null)
+    private data class PendingWrite(
+        val frame: ByteArray,
+        val withResponse: Boolean,
+        val cmd: CommandNumber? = null,
+        val onComplete: ((Boolean) -> Unit)? = null,
+    )
     private val writeQueue = ConcurrentLinkedQueue<PendingWrite>()
     // @Volatile: read on the main looper in drainWriteQueue but CLEARED from the GATT binder thread in the
     // write-completion callbacks - the barrier guarantees the main-thread drain sees the flag flip promptly
     // (else a queued write could stall until the next drain trigger).
     @Volatile private var writeInFlight = false
+    @Volatile private var activeWrite: PendingWrite? = null
     /** #791: set while [writeBondFrame]'s out-of-queue confirmed write is outstanding, so its completion is
      *  not mistaken for evidence about a frame held for retry. @Volatile: set on the main looper, read and
      *  cleared from the GATT binder thread in onCharacteristicWrite. */
@@ -3669,6 +3695,7 @@ class WhoopBleClient(
         pendingRetry = null
         writeRetries = 0
         handler.removeCallbacks(drainWriteRetryRunnable)
+        delivered.onComplete?.invoke(true)
         log(
             "write reported busy but then completed — dropping the duplicate retry of " +
                 "${delivered.cmd?.name ?: "raw frame"} (#791)",
@@ -4365,6 +4392,15 @@ class WhoopBleClient(
      * acked command use WITH response.
      */
     fun send(cmd: CommandNumber, payload: ByteArray = byteArrayOf(0), withResponse: Boolean = false) {
+        sendInternal(cmd, payload, withResponse, onComplete = null)
+    }
+
+    private fun sendInternal(
+        cmd: CommandNumber,
+        payload: ByteArray = byteArrayOf(0),
+        withResponse: Boolean = false,
+        onComplete: ((Boolean) -> Unit)?,
+    ): Boolean {
         val ch = cmdCharacteristic
         if (gatt == null || ch == null) {
             // Two very different states read identically before this. "not connected" is only true for
@@ -4376,7 +4412,8 @@ class WhoopBleClient(
                 "send(${cmd.name}) ignored — " +
                     if (gatt == null) "no link" else "link up, command characteristic not ready yet",
             )
-            return
+            onComplete?.invoke(false)
+            return false
         }
         // WHOOP 5.0/MG uses puffin (CRC16) command framing, not the WHOOP4 frame. The realtime-HR toggle
         // is hardware-confirmed (issue #17 — a 5/MG owner saw live HR on v1.13), which proves the strap
@@ -4484,7 +4521,8 @@ class WhoopBleClient(
                 !(DeviceConfigWriteGate.isReadBackOpcode(cmd.rawValue) &&
                     (ecgGateReport != null || broadcastHrGateReport != null))) {
                 log("send(${cmd.name}) skipped — no WHOOP 5/MG framing for this command yet")
-                return
+                onComplete?.invoke(false)
+                return false
             }
             // WHOOP 5/MG haptics differ from WHOOP 4.0 on BOTH the opcode AND the payload (#48, decoded
             // from the working "maverick" app's binary). Opcode: 0x13, not RUN_HAPTICS_PATTERN=79 (a real-MG
@@ -4506,15 +4544,16 @@ class WhoopBleClient(
             val puffinPayload = if (isHaptics) maverickHapticBody(payload) else payload
             val s = seq.incrementAndGet() and 0xFF
             val frame = Framing.puffinCommandFrame(cmd = puffinCmd, seq = s, payload = puffinPayload)
-            enqueueWrite(PendingWrite(frame, withResponse, cmd))
+            enqueueWrite(PendingWrite(frame, withResponse, cmd, onComplete))
             val cmdNote = if (isHaptics) " cmd=0x13" else ""
             log("→ ${cmd.name} payload=${puffinPayload.toHex()} (puffin$cmdNote)")
-            return
+            return true
         }
         val s = seq.incrementAndGet() and 0xFF
         val frame = Framing.buildCommand(cmd, payload, s)
-        enqueueWrite(PendingWrite(frame, withResponse, cmd))
+        enqueueWrite(PendingWrite(frame, withResponse, cmd, onComplete))
         log("→ ${cmd.name} payload=${payload.toHex()}")
+        return true
     }
 
     /**
@@ -4553,6 +4592,55 @@ class WhoopBleClient(
         }
         send(CommandNumber.RUN_ALARM, byteArrayOf(0x01), withResponse = true)
         log("Buzz: one-shot fired (patternId=2 loops=3 + RUN_ALARM, acked)")
+    }
+
+    /**
+     * RS-6-04: Immediate "Test buzz" diagnostic using the exact same confirmed command sequence as
+     * [buzzStrapOnce], awaiting GATT write confirmation so the UI can report SENT / NOT_CONNECTED /
+     * NO_RESPONSE instead of failing silently.
+     */
+    suspend fun testAlarmBuzz(timeoutMs: Long = 4_000L): BuzzTestResult {
+        if (!_state.value.connected || !commandChannelReady) {
+            log("Test buzz: strap not connected")
+            return BuzzTestResult.NOT_CONNECTED
+        }
+        val expectedAcks = if (connectedFamily == DeviceFamily.WHOOP5) 1 else 2
+        val ok = kotlinx.coroutines.withTimeoutOrNull(timeoutMs) {
+            kotlinx.coroutines.suspendCancellableCoroutine<Boolean> { cont ->
+                var completed = 0
+                var allSucceeded = true
+                fun onPart(success: Boolean) {
+                    if (!cont.isActive) return
+                    if (!success) allSucceeded = false
+                    completed++
+                    if (!allSucceeded || completed >= expectedAcks) {
+                        cont.resumeWith(Result.success(allSucceeded))
+                    }
+                }
+                val queuedPattern = sendInternal(
+                    CommandNumber.RUN_HAPTICS_PATTERN,
+                    byteArrayOf(2, 3, 0, 0, 0),
+                    withResponse = true,
+                    onComplete = ::onPart,
+                )
+                if (!queuedPattern) return@suspendCancellableCoroutine
+                if (expectedAcks == 2) {
+                    sendInternal(
+                        CommandNumber.RUN_ALARM,
+                        byteArrayOf(0x01),
+                        withResponse = true,
+                        onComplete = ::onPart,
+                    )
+                }
+            }
+        }
+        return if (ok == true) {
+            log("Test buzz: buzz sent (acked, writes=$expectedAcks)")
+            BuzzTestResult.SENT
+        } else {
+            log("Test buzz: strap did not respond (timeout or GATT write error)")
+            BuzzTestResult.NO_RESPONSE
+        }
     }
 
     /**
@@ -4645,7 +4733,7 @@ class WhoopBleClient(
                 InactivityPrefs.saveState(context, decision.nextState)
 
                 if (decision.shouldBuzz) {
-                    handler.post { buzz(decision.buzzLoops) }
+                    if (com.noop.notif.StrapBuzz.enabled(context, com.noop.notif.StrapBuzz.Alert.MOVE)) handler.post { buzz(decision.buzzLoops) }
                     val mins = ((decision.bout?.durationS ?: 0.0) / 60).toInt()
                     log("Inactivity: nudged after a $mins-min sedentary stretch.")
                     // #577 — also surface the wrist buzz as a local notification (a pocketed phone can't
@@ -7248,7 +7336,10 @@ class WhoopBleClient(
             handler.post { cancelRetryOfWriteDeliveredDespiteBusy(characteristic.uuid, wasBondWrite) }
 
             // This with-response write is done; release the in-flight slot and send the next.
+            val completedWrite = activeWrite
+            activeWrite = null
             writeInFlight = false
+            completedWrite?.onComplete?.invoke(status == BluetoothGatt.GATT_SUCCESS)
             drainWriteQueue()
         }
 
@@ -8551,6 +8642,19 @@ class WhoopBleClient(
         }
     }
 
+    /** Debug-only battery state injector (RS-6-01) so low-battery thresholds and hysteresis can be
+     *  verified on device without discharging a physical strap. No-op in release builds. */
+    fun injectDebugBattery(pct: Int?, charging: Boolean?, connected: Boolean = true) {
+        if (!com.noop.BuildConfig.DEBUG) return
+        _state.update { current ->
+            current.copy(
+                connected = connected,
+                batteryPct = pct?.toDouble(),
+                charging = charging,
+            )
+        }
+    }
+
     // ====================================================================================
     // MARK: Connect handshake  (port of the didWriteValueFor once-per-connection block)
     // ====================================================================================
@@ -9364,6 +9468,7 @@ class WhoopBleClient(
         val item = pendingRetry ?: writeQueue.poll() ?: return
         pendingRetry = null
         writeInFlight = true
+        activeWrite = if (item.withResponse) item else null
 
         val writeType = if (item.withResponse) {
             BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT      // with response (acked)
@@ -9420,6 +9525,8 @@ class WhoopBleClient(
                     if (realtimeArmed) realtimeArmedThisLink = true   // #1809: per-link latch
                     log("realtime toggle dropped — reconciling on the next keep-alive tick (#312)")
                 }
+                activeWrite = null
+                item.onComplete?.invoke(false)
                 writeRetries = 0
                 drainWriteQueue()
             }
@@ -11426,10 +11533,19 @@ class WhoopBleClient(
         loggedFirmwareGate = null
         clientHelloWriteAtMs = 0L
         seq.set(0)
+        val orphaned = buildList {
+            activeWrite?.let { add(it) }
+            pendingRetry?.let { add(it) }
+            while (true) {
+                add(writeQueue.poll() ?: break)
+            }
+        }
+        activeWrite = null
         writeQueue.clear()
         cccdQueue.clear()
         writeInFlight = false
         pendingRetry = null
+        orphaned.forEach { it.onComplete?.invoke(false) }
         writeRetries = 0
         bondWriteOutstanding = false   // #791: a stale flag would suppress a legitimate cancel next session
         // Cancel any scheduled BUSY-retry kicks so a queued retry can't fire after teardown and

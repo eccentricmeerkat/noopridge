@@ -20,6 +20,10 @@ fun interface LocalClock {
     }
 }
 
+/** The [ZoneId] in force at [ts]: full IANA zone when backed by a [ZoneTimeline], else fixed [ZoneOffset]. */
+fun LocalClock.zoneFor(ts: Long): ZoneId =
+    if (this is ZoneTimeline) zoneAt(ts) else ZoneOffset.ofTotalSeconds(offsetAt(ts).toInt())
+
 /** The offset in force on local [day] (yyyy-MM-dd): read at that date's noon UTC, inside the local day in every zone from
  *  UTC−12 to UTC+12, so a zone change part-way through a day gives the whole day one offset. */
 fun LocalClock.dayOffset(day: String): Long = offsetAt(AnalyticsEngine.dayStartUtcSeconds(day) + 43_200L)

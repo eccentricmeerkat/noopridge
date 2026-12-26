@@ -739,6 +739,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      */
     var todayFooterCache: TodayFooterState? = null
 
+    /** What Today's Key Metrics last drew, so a return to the tab shows it at once while it reloads. */
+    internal val todayTiles = TodayTileCache()
+
     /**
      * #849: the same re-mount guard for Today's pinned "Your cards" reads (Stress / Fitness age / Vitality),
      * which scan the whole metric history. Signature + last-computed values are cached on the ViewModel so a
@@ -884,6 +887,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // export can answer "what ran when". Idempotent — the stored last-seen version only advances
         // once the transition is recorded, so a background-only launch is caught on the next UI open.
         viewModelScope.launch { recordAppVersionChange() }
+        // One long-term goal at a time: goals saved before that rule can hold two, so the newest one stays.
+        viewModelScope.launch { runCatching { repo.retireExtraLongTermGoals() } }
         // #1121: re-arm the opt-in detailed-capture rolling log on launch, so a capture the user started
         // keeps going across the process being killed (this phone class is not battery-exempt and Android
         // kills the background BLE overnight — the very window a battery capture needs to span).
@@ -1195,7 +1200,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 // BS-x2-4 follow-up: the SpO2 estimate is only computed when its display setting is on, and BS-x2-2 item 9 turned it on
                 // for everyone. The data fingerprint alone does not move when a setting does, so without this the nightly estimates
                 // were never written for nights already scored and Blood oxygen stayed empty until new data arrived.
-                val analyzeFp = repository.analysisFingerprint() + "|spo2c=" + NoopPrefs.spo2CandidateDisplay(appContext)
+                val analyzeFp = repository.analysisFingerprint() + "|spo2c=" + NoopPrefs.spo2CandidateDisplay(appContext) +
+                    "|charge=rs10c|weight=trend|kcal=strap" // a formula change moves no data, so it has to move the fingerprint
                 // #1538: attribute the tick that is about to run. An idle-tick pass previously emitted NO
                 // trigger line at all — a "re-score: done" with nothing before it — so a strap log could not
                 // be read by pairing trigger->done, and a stalled background pass was easy to misattribute to
@@ -1484,8 +1490,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         ble.reconnectToAddress(saved.first, saved.second)
     }
 
-    /** Snapshot the user's body profile from SharedPreferences as an analytics [UserProfile]. */
-    private fun currentProfile(): UserProfile = profileStore.toUserProfile()
+    /** Cached latest imported weight so synchronous callers (e.g. [endWorkout]) share imported-weight precedence. */
+    @Volatile
+    private var latestImportedWeightCache: com.noop.data.ImportedWeight? = null
+
+    /**
+     * Snapshot the user's body profile as an analytics [UserProfile], applying RS-7-03 imported-weight
+     * precedence: the Health Connect / Apple Health trend weight overrides typed [ProfileStore.weightKg].
+     */
+    private suspend fun currentProfile(): UserProfile {
+        val imported = repository.trendImportedWeight()
+        latestImportedWeightCache = imported
+        return profileStore.toUserProfile(imported)
+    }
+
+    /** Synchronous [UserProfile] snapshot using the last cached imported weight. */
+    private fun currentProfileCached(): UserProfile =
+        profileStore.toUserProfile(latestImportedWeightCache)
 
     // MARK: - HR smoothing (median filter)
 
@@ -1768,7 +1789,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             // active-vs-resting threshold sits at resting + 30% HRR, so the default silently shifts what
             // counts as active — and #972 already threads it in the rescore path, so leaving it null here
             // meant a saved workout's kcal disagreed with its own re-score just as its Effort did.
-            Calories.estimateBoutCalories(samples, currentProfile(), profileStore.hrMax.toDouble(), restingHR)
+            Calories.estimateBoutCalories(samples, currentProfileCached(), profileStore.hrMax.toDouble(), restingHR)
                 .first.takeIf { it > 0 }
         else null
         val row = WorkoutRow(
@@ -1792,14 +1813,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         buzz(2, HapticPrefs.WORKOUT)
         viewModelScope.launch {
-            runCatching { repository.upsertWorkouts(listOf(row)) }
+            val freshEnergyKcal = if (samples.size >= 2) {
+                Calories.estimateBoutCalories(samples, currentProfile(), profileStore.hrMax.toDouble(), restingHR)
+                    .first.takeIf { it > 0 }
+            } else {
+                null
+            }
+            val finalRow = if (freshEnergyKcal != row.energyKcal) {
+                row.copy(energyKcal = freshEnergyKcal).also { _lastWorkout.value = it }
+            } else {
+                row
+            }
+            runCatching { repository.upsertWorkouts(listOf(finalRow)) }
             // #528: persist the live 1 Hz workout HR into hrSample so it can export to Health Connect
             // at full resolution NOW (the HR export keeps workout-window samples un-decimated), instead
             // of only after the next strap offload sync. IGNORE-on-conflict makes a later sync of the
             // same seconds a no-op.
             runCatching { if (samples.isNotEmpty()) repository.insertHr(samples) }
             if (_hcWriteback.value) {
-                runCatching { HealthConnectWriter.writeExercise(appContext, row, w.sport.exerciseType) }
+                runCatching { HealthConnectWriter.writeExercise(appContext, finalRow, w.sport.exerciseType) }
                 // #528: export the just-captured HR series now (workout row already upserted above, so
                 // the export's window logic keeps these samples at full 1 Hz rather than ~1/30 s).
                 writebackHealthConnectNow()
@@ -1919,8 +1951,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      *  then re-score the affected day immediately so the day's aggregates pick up the new session, matching
      *  Swift SleepView's analyzeRecent() after addManualNap. Swallows persist failures; the Sleep screen
      *  recomputes from the persisted rows on its next reload. */
-    suspend fun addManualNap(startTs: Long, endTs: Long) {
+    suspend fun addManualNap(startTs: Long, endTs: Long, onStored: suspend () -> Unit = {}) {
         runCatching { repository.addManualNap(deviceId, startTs, endTs) }
+        // The nap is in the store now; the re-score walks the history and takes far longer.
+        onStored()
         rescoreAfterEdit()
     }
 
@@ -2203,6 +2237,37 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val ticks = com.noop.analytics.StepsCounter.stepsInWindow(samples) ?: return null
         val scaled = (ticks.toDouble() / maxOf(profileStore.stepTicksPerStep, 0.5)).roundToInt()
         return if (scaled > 0) scaled else null
+    }
+
+    /** RS-12d: monotonic counter bumped when lift sessions or RPE/notes change, so Workouts and Today refresh. */
+    private val _liftDataVersion = MutableStateFlow(0)
+    val liftDataVersion: StateFlow<Int> = _liftDataVersion.asStateFlow()
+
+    /** Ridge-S6: read-only snapshot of Lift Log sessions, sets, and exercises since [sinceTs] (unix seconds). */
+    data class LiftDataSnapshot(
+        val sessions: List<com.noop.data.LiftSessionRow> = emptyList(),
+        val sets: List<com.noop.data.LiftSetEntity> = emptyList(),
+        val exercises: List<com.noop.data.LiftExerciseRow> = emptyList(),
+    )
+
+    suspend fun loadLiftDataSince(sinceTs: Long): LiftDataSnapshot = runCatching {
+        val sessions = repository.liftSessionsSince(sinceTs)
+        val sets = repository.liftSetsForSessions(sessions.map { it.id })
+        val exercises = repository.liftExercises()
+        LiftDataSnapshot(sessions = sessions, sets = sets, exercises = exercises)
+    }.getOrDefault(LiftDataSnapshot())
+
+    /**
+     * RS-12d: save session RPE and note on a lift session, refresh Workouts and Today strength
+     * figures/muscle load, and enqueue [com.noop.analytics.AchievementSyncWorker].
+     */
+    fun saveLiftSessionFeedback(sessionId: String, sessionRpe: Double?, note: String?) {
+        viewModelScope.launch {
+            runCatching { repository.updateLiftSessionFeedback(sessionId, sessionRpe, note?.trim()?.ifEmpty { null }) }
+            _liftDataVersion.value = _liftDataVersion.value + 1
+            loadWorkouts()
+            runCatching { com.noop.analytics.AchievementSyncWorker.enqueue(appContext) }
+        }
     }
 
     /** Save a retroactive / edited manual workout, then reload. [replacing] is the original on edit. */
@@ -2609,6 +2674,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val granted = runCatching {
                     HealthConnectImporter.client(appContext).permissionController.getGrantedPermissions()
                 }.getOrDefault(emptySet())
+                HealthConnectImporter.migrateSelectionFromGrants(appContext, granted)
                 val selectedPermissions = HealthConnectImporter.permissionsFor(
                     HealthConnectImporter.selectedCategories(appContext),
                 )
@@ -2959,6 +3025,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         NoopPrefs.setPredictiveBatteryAlerts(appContext, enabled)
     }
 
+    /** Debug-only strap battery injector (RS-6-01): updates live state + runs [BatteryAlertNotifier]
+     *  through the exact same single battery funnel a real strap event uses. */
+    fun injectDebugBattery(pct: Int?, charging: Boolean?, connected: Boolean = true) {
+        if (!com.noop.BuildConfig.DEBUG) return
+        ble.injectDebugBattery(pct, charging, connected)
+        val effectivePct = if (connected) pct else null
+        val effectiveCharging = if (connected) charging else null
+        com.noop.notif.BatteryAlertNotifier.onBatteryUpdate(appContext, effectivePct, effectiveCharging)
+    }
+
     /** Re-evaluate the strap's single firmware-alarm slot from BOTH features that want it (#5).
      *
      *  The "Strap wake-alarm" (_smartAlarmEnabled) and the "Buzz WHOOP 4/5" companion (_buzzWhoop4Enabled)
@@ -3025,6 +3101,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** One-shot user buzz (#921): the confirmed pattern + RUN_ALARM sequence, written acknowledged
      *  (RUN_ALARM only where the family gate allows it). Drives the Live-screen Buzz button. */
     fun buzzStrapOnce() = ble.buzzStrapOnce()
+
+    /** RS-6-04: Immediate alarm buzz diagnostic returning SENT / NOT_CONNECTED / NO_RESPONSE. */
+    suspend fun testAlarmBuzz(): com.noop.ble.BuzzTestResult = ble.testAlarmBuzz()
 
     /** Tell the strap to stop an in-progress haptic pattern (#769). Best-effort; no-op when not connected
      *  or on a 5/MG (cmd 122 isn't confirmed on its 0x13 path). Used by the Breathe session teardown. */

@@ -13,10 +13,13 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -26,7 +29,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material3.DropdownMenu
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import com.noop.ui.haptic.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -49,25 +53,41 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.noop.data.DailyMetric
 import com.noop.data.MoodStore
 import com.noop.ingest.NutritionCsvImporter
+import com.noop.ui.ridge.RidgeSheet
+import com.noop.ui.ridge.chart.Axis
+import com.noop.ui.ridge.chart.FracRow
+import com.noop.ui.ridge.chart.PlotGeometry
+import com.noop.ui.ridge.chart.calendarLabelSlots
+import com.noop.ui.ridge.chart.dailyTrackedIndices
+import com.noop.ui.ridge.chart.ridgeDailyTicks
+import com.noop.ui.ridge.chart.ridgeGapJoinedLine
+import com.noop.ui.ridge.chart.ridgeReadingDots
+import com.noop.ui.ridge.chart.slotFrac
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.max
 import kotlin.math.sqrt
 
 // MARK: - Compare
@@ -186,7 +206,7 @@ private object CompareCatalog {
         // motion volume scaled by a personal calibration, stored under the computed "-noop" source.
         // Distinct from the real "steps" above — labelled "(estimated)" so it never reads as measured.
         CompareMetric("steps_est", "Steps (estimated)", "Effort", "steps", "my-whoop", 0),
-        CompareMetric("active_kcal", "Active Energy", "Effort", "kcal", "apple-health", 0),
+        CompareMetric("active_kcal", "Active Energy", "Effort", "kcal", "health-connect", 0),
         // Health / Body
         CompareMetric("weight", "Weight", "Health", "kg", "apple-health", 1),
         CompareMetric("body_fat", "Body Fat", "Health", "%", "apple-health", 1),
@@ -232,13 +252,13 @@ private object CompareCatalog {
 // MARK: - Range control (shared spec — W / M / 3M / 6M / 1Y / ALL)
 
 /** The canonical Strand range window. [days] == null means ALL of history. */
-private enum class CompareRange(val label: String, val days: Int?, val phrase: String) {
-    Week("W", 7, "the last 7 days"),
-    Month("M", 30, "30 days"),
-    Quarter("3M", 90, "3 months"),
-    Half("6M", 180, "6 months"),
-    Year("1Y", 365, "1 year"),
-    All("ALL", null, "all history");
+internal enum class CompareRange(val label: String, val days: Int?, val phrase: String, val ridgePhrase: String) {
+    Week("W", 7, "the last 7 days", "the last week"),
+    Month("M", 30, "30 days", "the last month"),
+    Quarter("3M", 90, "3 months", "the last quarter"),
+    Half("6M", 180, "6 months", "the last half-year"),
+    Year("1Y", 365, "1 year", "the last year"),
+    All("ALL", null, "all history", "all history");
 
     /** This range plus every LARGER range, ascending — the auto-expand search order. */
     val widening: List<CompareRange>
@@ -266,17 +286,7 @@ internal fun parseCompareSelection(raw: String?, minSelection: Int, maxSelection
 }
 
 private object ComparePrefs {
-    private const val KEY_RANGE = "compare.range"
     private const val KEY_SELECTED = "compare.selectedMetrics"
-
-    fun readRange(context: Context): CompareRange {
-        val raw = NoopPrefs.of(context).getString(KEY_RANGE, null) ?: return CompareRange.Year
-        return CompareRange.entries.firstOrNull { it.name == raw } ?: CompareRange.Year
-    }
-
-    fun writeRange(context: Context, range: CompareRange) {
-        NoopPrefs.of(context).edit().putString(KEY_RANGE, range.name).apply()
-    }
 
     fun readSelection(context: Context, minSelection: Int, maxSelection: Int): List<CompareMetric> {
         val raw = NoopPrefs.of(context).getString(KEY_SELECTED, null)
@@ -303,10 +313,21 @@ private val seriesPalette: List<Color> =
 private val ridgeSeriesPalette: List<Color> get() = listOf(Ridge.dataHrv, Ridge.charge, Ridge.brand, Ridge.dataHeart)
 
 /**
+ * Series colour for a metric on Compare. Effort (`strain`) is pinned to Effort blue ([Ridge.effort] in
+ * Ridge, [Palette.effortColor] otherwise) across its picker chip, line, end-cap, scrub dot and legend;
+ * every other metric keeps its categorical slot colour.
+ */
+internal fun compareSeriesColor(metric: CompareMetric, index: Int, ridge: Boolean): Color {
+    if (metric.key == "strain") return if (ridge) Ridge.effort else Palette.effortColor
+    val palette = if (ridge) ridgeSeriesPalette else seriesPalette
+    return palette[index % palette.size]
+}
+
+/**
  * One selected metric, resolved over the active window: its descriptor, the windowed
  * (day,value) rows, a stable display color, and its real min/max.
  */
-private data class CompareSeries(
+internal data class CompareSeries(
     val metric: CompareMetric,
     val color: Color,
     val rows: List<Pair<String, Double>>,
@@ -411,24 +432,38 @@ fun CompareScreen(vm: AppViewModel, ridgeHeader: (@Composable () -> Unit)? = nul
     val maxSelection = 4
     val minSelection = 2
     val ridge = ridgeHeader != null
-    val palette = if (ridge) ridgeSeriesPalette else seriesPalette
 
-    var range by remember { mutableStateOf(ComparePrefs.readRange(context)) }
+    // Every Insights chart opens at one week; a longer range lasts for the visit.
+    var range by remember { mutableStateOf(CompareRange.Week) }
     // Ordered selection (max 4). Drives both the legend order and color mapping.
     val selected = remember {
         mutableStateListOf<CompareMetric>().apply {
             addAll(ComparePrefs.readSelection(context, minSelection, maxSelection))
         }
     }
+    // Ridge Compare 2.0 state: lag shift (0 = same day, 1 = +1 day, 2 = +2 days) and active A/B picker sheet slot.
+    var shiftDays by remember { mutableStateOf(0) }
+    var pickerSlot by remember { mutableStateOf<Int?>(null) }
+
+    // Ensure Ridge Compare always has a valid A and B pair (falling back cleanly if prefs held < 2).
+    val ridgeMetricA: CompareMetric = selected.getOrNull(0)
+        ?: CompareCatalog.byKey("hrv")
+        ?: CompareCatalog.all.first()
+    val ridgeMetricB: CompareMetric = selected.getOrNull(1)?.takeIf { it.id != ridgeMetricA.id }
+        ?: CompareCatalog.byKey("sleep_total_min")?.takeIf { it.id != ridgeMetricA.id }
+        ?: CompareCatalog.byKey("recovery")?.takeIf { it.id != ridgeMetricA.id }
+        ?: CompareCatalog.all.first { it.id != ridgeMetricA.id }
+
     // Full-history series per selected metric id (ascending by day).
     val fullSeries = remember { mutableStateMapOf<String, List<Pair<String, Double>>>() }
     var loadedOnce by remember { mutableStateOf(false) }
 
     // Load the full history for any selected metric not yet fetched, whenever the
     // selection set or the daily cache changes. Mirrors macOS `.task(id: selectionKey)`.
-    val selectionKey = selected.joinToString("|") { it.id }
+    val metricsToLoad = if (ridge) listOf(ridgeMetricA, ridgeMetricB) else selected.toList()
+    val selectionKey = metricsToLoad.joinToString("|") { it.id }
     LaunchedEffect(selectionKey, days) {
-        for (metric in selected) {
+        for (metric in metricsToLoad) {
             // Always (re)load derived-from-daily my-whoop series when the cache grew;
             // metricSeries-only metrics are loaded once.
             val pick = if (metric.source == "my-whoop") CompareCatalog.dailyPick(metric.key) else null
@@ -467,7 +502,7 @@ fun CompareScreen(vm: AppViewModel, ridgeHeader: (@Composable () -> Unit)? = nul
         val rows = slice(full, effectiveRange(full))
         CompareSeries(
             metric = metric,
-            color = palette[idx % palette.size],
+            color = compareSeriesColor(metric, idx, ridge),
             rows = rows,
         )
     }
@@ -484,12 +519,43 @@ fun CompareScreen(vm: AppViewModel, ridgeHeader: (@Composable () -> Unit)? = nul
         if (anyWidened) "$base · sparse widened" else base
     }
 
+    // Ridge 2.0 Compare derived state (hoisted above LazyScreenScaffold so remember runs in @Composable scope).
+    val unitSystem = UnitPrefs.system(context)
+    val tempUnit = UnitPrefs.temperature(context)
+    val colA = ridgeSignalColor(ridgeMetricA)
+    val colB = ridgeSecondSignalColor(ridgeMetricB, colA)
+    val fullA = fullSeries[ridgeMetricA.id] ?: emptyList()
+    val fullB = fullSeries[ridgeMetricB.id] ?: emptyList()
+    val effRangeA = effectiveRange(fullA)
+    val effRangeB = effectiveRange(fullB)
+    val rowsA = slice(fullA, effRangeA)
+    val rowsB = slice(fullB, effRangeB)
+    val pairWidened = (fullA.isNotEmpty() && effRangeA != range) || (fullB.isNotEmpty() && effRangeB != range)
+    val seriesA = CompareSeries(ridgeMetricA, colA, rowsA)
+    val seriesB = CompareSeries(ridgeMetricB, colB, rowsB)
+    val unionDays = remember(rowsA, rowsB) {
+        (rowsA.asSequence().map { it.first } + rowsB.asSequence().map { it.first }).toSet().size
+    }
+    val ridgeSummary = remember(ridgeMetricA.id, ridgeMetricB.id, rowsA, rowsB, shiftDays, unitSystem, tempUnit) {
+        computeCompareShiftSummary(
+            metricA = ridgeMetricA,
+            metricB = ridgeMetricB,
+            rowsA = rowsA,
+            rowsB = rowsB,
+            shiftDays = shiftDays,
+            unitSystem = unitSystem,
+            tempUnit = tempUnit,
+        )
+    }
+
     // R7b-1 (G-02): under the Ridge shell this screen is one mode of the Insights page: the shared header, Ridge
     // glass cards, the page backdrop.
     CompositionLocalProvider(LocalGlassCards provides (ridgeHeader != null)) {
     LazyScreenScaffold(
         title = if (ridgeHeader != null) null else uiString(R.string.l10n_compare_screen_compare_8d105cf4),
         subtitle = if (ridgeHeader != null) null else "Overlay signals, draw conclusions.",
+        topPadding = if (ridge) 20.dp else 28.dp,
+        rowSpacing = if (ridge) Ridge.space4 else Metrics.screenRowSpacing,
         // Liquid sky backdrop (LiquidScreenSky.kt) in the scaffold's topBackground slot, gated on the
         // day-cycle preference — the same pilot plumbing the liquid Today uses.
         topBackground = screenBackdropSlot(showDayCycleBackground, skyBehindCards),
@@ -500,49 +566,98 @@ fun CompareScreen(vm: AppViewModel, ridgeHeader: (@Composable () -> Unit)? = nul
         ridgeHeader?.let { h -> item { h() } }
 
         if (ridge) {
-            // B2 Hub2a: the board's Compare (Insights.dc.html): removable chips and a dashed add chip, one range row,
-            // the overlay card, then one compact card per pair.
-            item { com.noop.ui.ridge.RidgeEyebrow(uiString(R.string.compare_ridge_eyebrow)) }
+            // Ridge 2.0 Compare (`Insights.dc.html`): two signals (A and B) on their own scales,
+            // range pills, recorded-days readout, lag shift (Same day / +1 day / +2 days),
+            // dual-axis 7-day rolling chart with raw dots & scrub tooltip, and relationship readout card.
             item {
-                RidgeCompareChips(
-                    chips = selected.mapIndexed { i, m -> Triple(m.id, m.title, palette[i % palette.size]) },
-                    atMax = selected.size >= maxSelection,
-                    onRemove = { id -> selected.removeAll { it.id == id }; ComparePrefs.writeSelection(context, selected) },
-                    addMenu = { trigger ->
-                        AddMetricMenu(
-                            selectedCount = selected.size,
-                            maxSelection = maxSelection,
-                            isSelected = { m -> selected.any { it.id == m.id } },
-                            onToggle = { m ->
-                                val existing = selected.firstOrNull { it.id == m.id }
-                                if (existing != null) selected.remove(existing)
-                                else if (selected.size < maxSelection) selected.add(m)
-                                ComparePrefs.writeSelection(context, selected)
-                            },
-                            trigger = trigger,
-                        )
-                    },
+                Text(
+                    stringResource(R.string.rs12p2_compare_intro),
+                    style = RidgeType.body.copy(fontSize = 14.sp, lineHeight = 20.sp),
+                    color = Ridge.inkMuted,
                 )
             }
             item {
-                Box(Modifier.fillMaxWidth().horizontalScroll(androidx.compose.foundation.rememberScrollState())) {
-                    com.noop.ui.ridge.RidgeSegmentedPills(
-                        items = CompareRange.entries.toList(), selected = range,
-                        onSelect = { range = it; ComparePrefs.writeRange(context, it) },
-                        label = { it.label }, fill = false,
+                RidgeSignalPickerRow(
+                    metricA = ridgeMetricA,
+                    colorA = colA,
+                    metricB = ridgeMetricB,
+                    colorB = colB,
+                    unitSystem = unitSystem,
+                    tempUnit = tempUnit,
+                    onPickA = { pickerSlot = 0 },
+                    onPickB = { pickerSlot = 1 },
+                )
+            }
+            item {
+                RidgeCompareRangeRow(
+                    selected = range,
+                    onSelect = { range = it },
+                )
+            }
+
+            if (rowsA.isEmpty() && rowsB.isEmpty()) {
+                item {
+                    RidgeCompareNote(
+                        if (loadedOnce) uiString(R.string.compare_ridge_needs_history)
+                        else uiString(R.string.compare_ridge_reading),
                     )
                 }
-            }
-            if (selected.size < minSelection) {
-                item { RidgeCompareNote(uiString(R.string.compare_ridge_needs_two)) }
             } else {
-                val nonEmpty = activeSeries.filter { it.rows.isNotEmpty() }
-                if (nonEmpty.isEmpty()) {
-                    item { RidgeCompareNote(if (loadedOnce) uiString(R.string.compare_ridge_needs_history) else uiString(R.string.compare_ridge_reading)) }
-                } else {
-                    item { RidgeOverlayCard(nonEmpty, range, anyWidened) }
-                    val pairs = computePairResults(activeSeries)
-                    pairs.take(3).forEach { p -> item { RidgePairCard(p) } }
+                val summary = ridgeSummary
+
+                item {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 2.dp),
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            unionDays.toString(),
+                            style = RidgeType.titleSm.copy(fontSize = 24.sp, lineHeight = 28.sp, fontWeight = FontWeight.Normal),
+                            color = Ridge.ink,
+                        )
+                        Text(
+                            stringResource(R.string.compare_ridge_recorded_days, range.ridgePhrase),
+                            style = RidgeType.bodySm,
+                            color = Ridge.inkMuted,
+                            modifier = Modifier.padding(bottom = 2.dp),
+                        )
+                    }
+                }
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        com.noop.ui.ridge.RidgeEyebrow(
+                            "Compare ${lowerFirstUnlessAcronym(ridgeMetricB.title)} with ${ridgeMetricA.title}",
+                            modifier = Modifier.padding(horizontal = 2.dp),
+                        )
+                        val shiftLabels = mapOf(
+                            0 to stringResource(R.string.compare_ridge_shift_same),
+                            1 to stringResource(R.string.compare_ridge_shift_plus1),
+                            2 to stringResource(R.string.compare_ridge_shift_plus2),
+                        )
+                        com.noop.ui.ridge.RidgeSegmentedPills(
+                            items = listOf(0, 1, 2),
+                            selected = shiftDays,
+                            onSelect = { shiftDays = it },
+                            label = { shiftLabels.getValue(it) },
+                            fill = true,
+                            height = 42.dp,
+                        )
+                    }
+                }
+                item {
+                    RidgeDualAxisCompareCard(
+                        seriesA = seriesA,
+                        seriesB = seriesB,
+                        summary = summary,
+                        range = range,
+                        anyWidened = pairWidened,
+                        unitSystem = unitSystem,
+                        tempUnit = tempUnit,
+                    )
+                }
+                item {
+                    RidgeFitCard(summary = summary)
                 }
             }
             return@LazyScreenScaffold
@@ -560,7 +675,6 @@ fun CompareScreen(vm: AppViewModel, ridgeHeader: (@Composable () -> Unit)? = nul
                         label = { it.label },
                         onSelect = {
                             range = it
-                            ComparePrefs.writeRange(context, it)
                         },
                     )
 
@@ -607,7 +721,7 @@ fun CompareScreen(vm: AppViewModel, ridgeHeader: (@Composable () -> Unit)? = nul
                             metrics = selected.toList(),
                             colorFor = { m ->
                                 val i = selected.indexOfFirst { it.id == m.id }
-                                if (i < 0) Palette.textSecondary else palette[i % palette.size]
+                                if (i < 0) Palette.textSecondary else compareSeriesColor(m, i, ridge = false)
                             },
                             onRemove = { m ->
                                 selected.removeAll { it.id == m.id }
@@ -644,6 +758,28 @@ fun CompareScreen(vm: AppViewModel, ridgeHeader: (@Composable () -> Unit)? = nul
             }
         }
     }
+    if (ridge && pickerSlot != null) {
+        val activeSlot = pickerSlot!!
+        RidgeSignalPickerSheet(
+            slot = activeSlot,
+            currentA = ridgeMetricA,
+            currentB = ridgeMetricB,
+            unitSystem = UnitPrefs.system(context),
+            tempUnit = UnitPrefs.temperature(context),
+            onPick = { picked ->
+                val nextA = if (activeSlot == 0) picked else if (ridgeMetricA.id == picked.id) ridgeMetricB else ridgeMetricA
+                val nextB = if (activeSlot == 1) picked else if (ridgeMetricB.id == picked.id) ridgeMetricA else ridgeMetricB
+                val extras = selected.drop(2).filter { it.id != nextA.id && it.id != nextB.id }
+                selected.clear()
+                selected.add(nextA)
+                selected.add(nextB)
+                selected.addAll(extras)
+                ComparePrefs.writeSelection(context, selected)
+                pickerSlot = null
+            },
+            onDismiss = { pickerSlot = null },
+        )
+    }
     }
 }
 
@@ -664,7 +800,12 @@ private suspend fun loadFullSeries(
     // Wide window covering all of history (the macOS days = 4000 default).
     val to = todayDay(1)
     val from = todayDay(-4000)
-    return vm.repo.resolvedSeries(metric.key, metric.source, from, to, strapDeviceId = vm.activeStrapId).values
+    return when (metric.key) {
+        // The same figures as Today and Insights: total Calories, and Health Connect's own Active Energy or nothing.
+        "energy_kcal" -> loadCaloriesByDay(vm.repo, vm.activeStrapId).toSortedMap().toList()
+        "active_kcal" -> CalorieMetrics.hcActiveByDay(vm.repo.appleDaily("health-connect", from, to)).toSortedMap().toList()
+        else -> vm.repo.resolvedSeries(metric.key, metric.source, from, to, strapDeviceId = vm.activeStrapId).values
+    }
 }
 
 /** "yyyy-MM-dd" for today offset by [deltaDays], fixed UTC. */
@@ -972,150 +1113,159 @@ private fun OverlayChart(series: List<CompareSeries>, modifier: Modifier) {
             )
         }
 
-    // Build the per-series Paths in drawWithCache — rebuilt only when the prepared pairs or the canvas
-    // size change (NOT on unrelated recompositions), instead of allocating a fresh Path every frame.
-    Box(
-        modifier = modifier.then(selectionModifier),
-    ) {
+    val totalDays = if (prepared.minOrd != null && prepared.maxOrd != null) {
+        (prepared.maxOrd - prepared.minOrd).toInt().coerceAtLeast(0) + 1
+    } else 0
+    val labelIndices = remember(totalDays) { calendarLabelSlots(totalDays) }
+    val labelSet = remember(labelIndices) { labelIndices.toSet() }
+    val longSpan = totalDays > 180
+    val xLabels = remember(prepared.minOrd, labelIndices, longSpan) {
+        val minOrd = prepared.minOrd ?: return@remember emptyList<Pair<Int, String>>()
+        val fmt = DateTimeFormatter.ofPattern(if (longSpan) "MMM ''yy" else "d MMM", Locale.getDefault())
+        labelIndices.map { idx ->
+            idx to LocalDate.ofEpochDay(minOrd + idx).format(fmt)
+        }
+    }
+
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(Ridge.space1)) {
         Box(
             modifier = Modifier
-                .matchParentSize()
-                .drawWithCache {
+                .fillMaxWidth()
+                .weight(1f)
+                .then(selectionModifier),
+        ) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .drawWithCache {
+                        val w = size.width
+                        val h = size.height
+                        val topPad = 6.dp.toPx()
+                        val bottomPad = 6.dp.toPx()
+                        val minOrd = prepared.minOrd
+                        val maxOrd = prepared.maxOrd
+                        val normAxis = Axis(0.0, 1.0, listOf(0.0, 0.5, 1.0))
+
+                        val built = if (minOrd != null && maxOrd != null && totalDays > 0) {
+                            val g = PlotGeometry(w, topPad, h - bottomPad, totalDays, bars = false, axis = normAxis)
+                            val perSeriesValues = prepared.perSeries.map { preparedSeries ->
+                                val arr = arrayOfNulls<Double>(totalDays)
+                                for (p in preparedSeries.points) {
+                                    val idx = (p.ordinal - minOrd).toInt()
+                                    if (idx in 0 until totalDays) arr[idx] = p.normalized.toDouble()
+                                }
+                                preparedSeries.color to arr.toList()
+                            }
+                            g to perSeriesValues
+                        } else {
+                            null
+                        }
+
+                        val gridColor = RidgeChart.grid
+                        val axisColor = RidgeChart.axis
+                        val tipCore = Palette.tipCore
+
+                        onDrawBehind {
+                            if (w <= 0f || h <= 0f) return@onDrawBehind
+
+                            val topY = topPad
+                            val botY = (h - bottomPad).coerceAtLeast(topY + 1f)
+                            val midY = (topY + botY) / 2f
+                            val dash = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 4.dp.toPx()))
+                            for (y in listOf(topY, midY)) {
+                                drawLine(gridColor, Offset(0f, y), Offset(w, y), 1.dp.toPx(), pathEffect = dash)
+                            }
+                            drawLine(axisColor, Offset(0f, botY), Offset(w, botY), 1.dp.toPx())
+
+                            val (g, perSeriesValues) = built ?: return@onDrawBehind
+                            ridgeDailyTicks(g, labelSet)
+
+                            perSeriesValues.forEach { (seriesColor, values) ->
+                                val tracked = dailyTrackedIndices(values)
+                                if (tracked.isEmpty()) return@forEach
+                                ridgeGapJoinedLine(g, values, seriesColor, width = 2.dp)
+                                ridgeReadingDots(g, values, seriesColor)
+                                if (tracked.size >= 2) {
+                                    val lastIdx = tracked.last()
+                                    val lastPt = Offset(g.x(lastIdx), g.y(values[lastIdx]!!))
+                                    drawCircle(color = seriesColor.copy(alpha = 0.30f), radius = 8f, center = lastPt)
+                                    drawCircle(color = seriesColor.copy(alpha = 0.65f), radius = 5f, center = lastPt)
+                                    drawCircle(color = tipCore, radius = 2.2f, center = lastPt)
+                                }
+                            }
+                        }
+                    },
+            )
+
+            val selectedOrdinal = selectedDay?.let { day ->
+                prepared.dayIndex.firstOrNull { it.first == day }?.second
+            }
+            if (selectedDay != null && selectedOrdinal != null && prepared.minOrd != null && prepared.maxOrd != null) {
+                val selected = selectedDay!!
+                Canvas(modifier = Modifier.matchParentSize()) {
                     val w = size.width
                     val h = size.height
-                    val topPad = 6f
-                    val usableH = (h - topPad * 2f).coerceAtLeast(1f)
+                    if (w <= 0f || h <= 0f) return@Canvas
                     val minOrd = prepared.minOrd
                     val maxOrd = prepared.maxOrd
-
-                    // Pre-place each series' pixel points + Path once (size-dependent, so it lives here, keyed
-                    // on size by drawWithCache). x/y formulas are identical to the old per-frame computation.
-                    data class Built(val color: Color, val path: Path?, val singleDot: Offset?, val last: Offset?)
-                    val built = if (minOrd != null && maxOrd != null) {
-                        val span = (maxOrd - minOrd).coerceAtLeast(1L).toFloat()
-                        prepared.perSeries.map { preparedSeries ->
-                            val pts = preparedSeries.points.map { point ->
-                                val x = if (maxOrd > minOrd) {
-                                    (point.ordinal - minOrd).toFloat() / span * w
-                                } else {
-                                    w / 2f
-                                }
-                                val y = topPad + (1f - point.normalized) * usableH
-                                Offset(x, y)
-                            }
-                            when {
-                                pts.size < 2 -> Built(preparedSeries.color, null, pts.firstOrNull(), null)
-                                else -> {
-                                    val path = Path().apply {
-                                        moveTo(pts.first().x, pts.first().y)
-                                        for (i in 1 until pts.size) lineTo(pts[i].x, pts[i].y)
-                                    }
-                                    Built(preparedSeries.color, path, null, pts.last())
-                                }
-                            }
-                        }
+                    val span = (maxOrd - minOrd).coerceAtLeast(1L).toFloat()
+                    val x = if (maxOrd > minOrd) {
+                        (selectedOrdinal - minOrd).toFloat() / span * w
                     } else {
-                        emptyList()
+                        w / 2f
                     }
+                    val topPad = 6.dp.toPx()
+                    val bottomPad = 6.dp.toPx()
+                    val usableH = (h - topPad - bottomPad).coerceAtLeast(1f)
 
-                    val gridColor = Palette.hairline.copy(alpha = 0.4f)
-                    val tipCore = Palette.tipCore
-
-                    onDrawBehind {
-                        if (w <= 0f || h <= 0f) return@onDrawBehind
-
-                        // Faint low / mid / high gridlines.
-                        for (f in listOf(0f, 0.5f, 1f)) {
-                            val y = topPad + (1f - f) * usableH
-                            drawLine(
-                                color = gridColor,
-                                start = Offset(0f, y),
-                                end = Offset(w, y),
-                                strokeWidth = 1f,
+                    drawLine(
+                        color = Palette.hairlineStrong,
+                        start = Offset(x, 0f),
+                        end = Offset(x, h),
+                        strokeWidth = 1.dp.toPx(),
+                    )
+                    prepared.perSeries.forEach { preparedSeries ->
+                        preparedSeries.pointsByDay[selected]?.let { point ->
+                            val y = topPad + (1f - point.normalized) * usableH
+                            drawCircle(
+                                color = Palette.surfaceBase,
+                                radius = 5.dp.toPx(),
+                                center = Offset(x, y),
+                            )
+                            drawCircle(
+                                color = preparedSeries.color,
+                                radius = 3.5.dp.toPx(),
+                                center = Offset(x, y),
                             )
                         }
-
-                        if (minOrd == null || maxOrd == null) return@onDrawBehind
-
-                        built.forEach { b ->
-                            if (b.singleDot != null) {
-                                // A single point still renders as a dot so the series is visible.
-                                drawCircle(b.color, radius = 3.5f, center = b.singleDot)
-                                return@forEach
-                            }
-                            if (b.path != null) {
-                                drawPath(
-                                    path = b.path,
-                                    color = b.color,
-                                    style = Stroke(width = 2.2f, cap = StrokeCap.Round, join = StrokeJoin.Round),
-                                )
-                            }
-                            // Bevel "now" end-cap on this series' latest point — soft halo + bright core + white centre.
-                            b.last?.let { last ->
-                                drawCircle(color = b.color.copy(alpha = 0.30f), radius = 8f, center = last)
-                                drawCircle(color = b.color.copy(alpha = 0.65f), radius = 5f, center = last)
-                                drawCircle(color = tipCore, radius = 2.2f, center = last)
-                            }
-                        }
                     }
-                },
-        )
+                }
 
-        val selectedOrdinal = selectedDay?.let { day ->
-            prepared.dayIndex.firstOrNull { it.first == day }?.second
-        }
-        if (selectedDay != null && selectedOrdinal != null && prepared.minOrd != null && prepared.maxOrd != null) {
-            val selected = selectedDay!!
-            Canvas(modifier = Modifier.matchParentSize()) {
-                val w = size.width
-                val h = size.height
-                if (w <= 0f || h <= 0f) return@Canvas
-                val minOrd = prepared.minOrd
-                val maxOrd = prepared.maxOrd
-                val span = (maxOrd - minOrd).coerceAtLeast(1L).toFloat()
-                val x = if (maxOrd > minOrd) {
-                    (selectedOrdinal - minOrd).toFloat() / span * w
+                val selectedFraction = if (prepared.maxOrd > prepared.minOrd) {
+                    (selectedOrdinal - prepared.minOrd).toFloat() / (prepared.maxOrd - prepared.minOrd).toFloat()
                 } else {
-                    w / 2f
+                    0.5f
                 }
-                val topPad = 6f
-                val usableH = (h - topPad * 2f).coerceAtLeast(1f)
-
-                drawLine(
-                    color = Palette.hairlineStrong,
-                    start = Offset(x, 0f),
-                    end = Offset(x, h),
-                    strokeWidth = 1.dp.toPx(),
+                CompareChartTooltip(
+                    day = selected,
+                    series = prepared.perSeries,
+                    modifier = Modifier
+                        .align(if (selectedFraction < 0.5f) Alignment.TopEnd else Alignment.TopStart)
+                        .padding(4.dp),
                 )
-                prepared.perSeries.forEach { preparedSeries ->
-                    preparedSeries.pointsByDay[selected]?.let { point ->
-                        val y = topPad + (1f - point.normalized) * usableH
-                        drawCircle(
-                            color = Palette.surfaceBase,
-                            radius = 5.dp.toPx(),
-                            center = Offset(x, y),
-                        )
-                        drawCircle(
-                            color = preparedSeries.color,
-                            radius = 3.5.dp.toPx(),
-                            center = Offset(x, y),
-                        )
-                    }
+            }
+        }
+        if (xLabels.isNotEmpty() && totalDays > 0) {
+            FracRow(xLabels.map { slotFrac(it.first, totalDays, bars = false) }) {
+                xLabels.forEach { (_, text) ->
+                    Text(
+                        text,
+                        style = RidgeType.bodySm.copy(fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.Normal),
+                        color = Ridge.inkSubtle,
+                        maxLines = 1,
+                    )
                 }
             }
-
-            val selectedFraction = if (prepared.maxOrd > prepared.minOrd) {
-                (selectedOrdinal - prepared.minOrd).toFloat() / (prepared.maxOrd - prepared.minOrd).toFloat()
-            } else {
-                0.5f
-            }
-            CompareChartTooltip(
-                day = selected,
-                series = prepared.perSeries,
-                modifier = Modifier
-                    .align(if (selectedFraction < 0.5f) Alignment.TopEnd else Alignment.TopStart)
-                    .padding(4.dp),
-            )
         }
     }
 }
@@ -1365,7 +1515,7 @@ private fun PairCard(p: PairResult) {
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                TrendChip(text = signedR(p.r), color = tint)
+                TrendChip(text = signedR(p.r), color = tint, bold = true)
                 // Small liquid vessel accent for the headline single value: |r| fills the vessel in the
                 // relationship's own tint, with the signed r rolled up over it (white, tabular, hit-
                 // transparent so a tap falls through). Same r, same tint, same signedR formatting the plain
@@ -1472,54 +1622,426 @@ private fun Modifier.clickableNoRippleLocal(enabled: Boolean, onClick: () -> Uni
 }
 
 
-// MARK: - Ridge Compare (B2 Hub2a)
+// MARK: - Ridge 2.0 Compare (`Insights.dc.html`)
 
-/** The removable colour chips and the dashed "+ Add metric" chip (which reads "Max 4" and fades when full). */
-@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
-@Composable
-private fun RidgeCompareChips(
-    chips: List<Triple<String, String, Color>>,
-    atMax: Boolean,
-    onRemove: (String) -> Unit,
-    addMenu: @Composable (@Composable (open: () -> Unit, full: Boolean) -> Unit) -> Unit,
-) {
-    androidx.compose.foundation.layout.FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        chips.forEach { (id, title, color) ->
-            val shape = RoundedCornerShape(Ridge.radiusPill)
-            Row(
-                Modifier
-                    .height(34.dp)
-                    .clip(shape)
-                    .background(Ridge.glassFill)
-                    .border(1.dp, color.copy(alpha = 0.53f), shape)
-                    .clickable { onRemove(id) }
-                    .padding(start = 12.dp, end = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Box(Modifier.size(8.dp).clip(CircleShape).background(color))
-                Text(title, style = TRN_LEGEND.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold), color = Ridge.ink, maxLines = 1)
-                Icon(Icons.Filled.Close, contentDescription = uiString(R.string.l10n_compare_screen_remove_title_ddb5361c, title), tint = Ridge.inkMuted, modifier = Modifier.size(14.dp))
-            }
+/** Semantic signal colour for Ridge Compare (matches `Insights.dc.html` MET table). */
+internal fun ridgeSignalColor(metric: CompareMetric): Color = when (metric.key) {
+    "recovery" -> Ridge.charge
+    "strain", "spo2", "steps", "steps_est" -> Ridge.effort
+    "hrv", "weight", "body_fat", "lean_mass", "bmi" -> Ridge.dataHrv
+    "rhr", "avg_hr", "max_hr" -> Ridge.dataHeart
+    "resp_rate" -> Ridge.dataBreath
+    "skin_temp", "energy_kcal", "active_kcal", "calories_in", "protein_g", "carbs_g", "fat_g" -> Ridge.dataEnergy
+    "mood" -> Ridge.stateGood
+    else -> Ridge.brand
+}
+
+/** Ensures Signal B never renders in the exact same colour as Signal A (`Insights.dc.html` line 277). */
+internal fun ridgeSecondSignalColor(metricB: CompareMetric, colorA: Color): Color {
+    val raw = ridgeSignalColor(metricB)
+    return if (raw == colorA) {
+        if (colorA == Ridge.dataBreath) Ridge.charge else Ridge.dataBreath
+    } else {
+        raw
+    }
+}
+
+/** Lowercases a signal name for mid-sentence prose while preserving acronyms like "HRV", "REM", "VO₂", "BMI". */
+internal fun lowerFirstUnlessAcronym(name: String): String {
+    if (name.length < 2) return name
+    return if (name[0].isUpperCase() && name[1].isLowerCase()) {
+        name[0].lowercaseChar() + name.substring(1)
+    } else {
+        name
+    }
+}
+
+/**
+ * 7-calendar-day trailing rolling average for day-keyed series (`day -> value`), sorted ascending by day.
+ * Averages all observations within `[ord - 6, ord]` so missing days never distort the window.
+ */
+internal fun rolling7DayAverage(rows: List<Pair<String, Double>>): List<Pair<String, Double>> {
+    if (rows.isEmpty()) return emptyList()
+    val parsed = rows.mapNotNull { (day, v) -> dayOrdinal(day)?.let { Triple(day, it, v) } }
+        .sortedBy { it.second }
+    return parsed.mapIndexed { idx, (day, ord, _) ->
+        var sum = 0.0
+        var count = 0
+        var j = idx
+        while (j >= 0 && ord - parsed[j].second <= 6L) {
+            sum += parsed[j].third
+            count++
+            j--
         }
-        addMenu { open, full ->
+        day to (sum / max(1, count))
+    }
+}
+
+/**
+ * Pairs `A(day)` with `B(day + shiftDays)` using proleptic Gregorian day ordinals.
+ * `shiftDays == 0` is same-day pairing; `+1` compares A with B the next day; `+2` two days later.
+ */
+internal fun alignByDayWithShift(
+    a: List<Pair<String, Double>>,
+    b: List<Pair<String, Double>>,
+    shiftDays: Int,
+): List<Pair<Double, Double>> {
+    if (a.isEmpty() || b.isEmpty()) return emptyList()
+    val mapB = HashMap<Long, Double>(b.size)
+    for ((day, v) in b) {
+        dayOrdinal(day)?.let { mapB[it] = v }
+    }
+    val orderedA = a.mapNotNull { (day, v) -> dayOrdinal(day)?.let { it to v } }
+        .sortedBy { it.first }
+    val out = ArrayList<Pair<Double, Double>>()
+    for ((ordA, valA) in orderedA) {
+        val valB = mapB[ordA + shiftDays.toLong()] ?: continue
+        out.add(valA to valB)
+    }
+    return out
+}
+
+/** Padded `[min, max]` y-domain (8% pad each side, or ±1.0 when flat), matching `Insights.dc.html`. */
+internal fun paddedDomain(values: List<Double>): Pair<Double, Double> {
+    if (values.isEmpty()) return 0.0 to 1.0
+    val lo = values.min()
+    val hi = values.max()
+    val pad = if (hi > lo) (hi - lo) * 0.08 else 1.0
+    return (lo - pad) to (hi + pad)
+}
+
+internal data class CompareShiftSummary(
+    val pairedDays: Int,
+    val r: Double?,
+    val headline: String,
+    val fitTitle: String,
+    val rDisplay: String,
+    val fitBody: String,
+    val hasFit: Boolean,
+)
+
+/**
+ * Pure computation of the Ridge 2.0 Compare headline and relationship readout for a `(metricA, metricB, shiftDays)` tuple.
+ */
+internal fun computeCompareShiftSummary(
+    metricA: CompareMetric,
+    metricB: CompareMetric,
+    rowsA: List<Pair<String, Double>>,
+    rowsB: List<Pair<String, Double>>,
+    shiftDays: Int,
+    unitSystem: UnitSystem = UnitSystem.METRIC,
+    tempUnit: TemperatureUnit = TemperatureUnit.CELSIUS,
+): CompareShiftSummary {
+    val pairs = alignByDayWithShift(rowsA, rowsB, shiftDays)
+    val n = pairs.size
+    val shiftPhrase = when (shiftDays) {
+        1 -> "the next day"
+        2 -> "two days later"
+        else -> "the same day"
+    }
+    val aName = lowerFirstUnlessAcronym(metricA.title)
+    val bName = lowerFirstUnlessAcronym(metricB.title)
+
+    if (n < 3) {
+        return CompareShiftSummary(
+            pairedDays = n,
+            r = null,
+            headline = "Not enough paired days in this window to compare $aName and $bName $shiftPhrase.",
+            fitTitle = "No fit drawn",
+            rDisplay = "—",
+            fitBody = "At least 3 overlapping days are needed before Ridge checks how closely the two track each other.",
+            hasFit = false,
+        )
+    }
+
+    val corr = CorrelationEngine.pearson(pairs)
+    val r = corr?.r ?: 0.0
+    val ar = abs(r)
+
+    val valsA = pairs.map { it.first }
+    val valsB = pairs.map { it.second }
+    val medA = valsA.sorted()[valsA.size / 2]
+    val medB = valsB.sorted()[valsB.size / 2]
+
+    val hiB = ArrayList<Double>()
+    val loB = ArrayList<Double>()
+    var agree = 0
+    for ((va, vb) in pairs) {
+        if (va > medA) {
+            hiB.add(vb)
+            if (vb > medB) agree++
+        } else {
+            loB.add(vb)
+        }
+    }
+
+    val headline = if (hiB.isEmpty() || loB.isEmpty()) {
+        "On days with higher $aName, $bName $shiftPhrase stayed flat across these $n paired days."
+    } else {
+        val diff = hiB.average() - loB.average()
+        val up = diff >= 0.0
+        val agreeCount = if (up) agree else hiB.size - agree
+        val rawUnit = metricB.displayUnit(unitSystem, tempUnit)
+        val unitWord = when (rawUnit) {
+            "/100", "of 3", "/5", "%" -> "points"
+            else -> rawUnit
+        }
+        val dTxt = if (metricB.unit == "kg" || metricB.unit == "°C") {
+            metricB.formatDelta(abs(diff), unitSystem, tempUnit)
+        } else {
+            val dec = max(1, metricB.decimals)
+            val num = java.lang.String.format(Locale.US, "%.${dec}f", abs(diff)).removeSuffix(".0")
+            if (unitWord.isEmpty()) num else "$num $unitWord"
+        }
+        "On days with higher $aName, $bName $shiftPhrase was about $dTxt ${if (up) "higher" else "lower"} ($agreeCount of ${hiB.size} times)."
+    }
+
+    val fitTitle = when {
+        ar >= 0.5 -> "A clear link"
+        ar >= 0.3 -> "A loose link"
+        else -> "No fit drawn"
+    }
+    val hasFit = ar >= 0.3
+    val rDisplay = (if (r < 0.0) "−" else "+") + java.lang.String.format(Locale.US, "%.2f", ar)
+    val fitBody = if (hasFit) {
+        "When $aName is higher, $bName $shiftPhrase tends to be ${if (r > 0.0) "higher" else "lower"} too. Each signal uses its own scale, so line height compares patterns, not equal units. A link is not proof that one causes the other."
+    } else {
+        "Each signal uses its own scale; line height compares patterns, not equal units. At this length and this shift the two do not track each other closely enough to draw a line through. Ridge leaves it off rather than drawing something faint and letting you read meaning into it."
+    }
+
+    return CompareShiftSummary(
+        pairedDays = n,
+        r = r,
+        headline = headline,
+        fitTitle = fitTitle,
+        rDisplay = rDisplay,
+        fitBody = fitBody,
+        hasFit = hasFit,
+    )
+}
+
+/** Dual A / B signal picker cards (`Insights.dc.html` lines 53–55 & 211). */
+@Composable
+internal fun RidgeSignalPickerRow(
+    metricA: CompareMetric,
+    colorA: Color,
+    metricB: CompareMetric,
+    colorB: Color,
+    unitSystem: UnitSystem,
+    tempUnit: TemperatureUnit,
+    onPickA: () -> Unit,
+    onPickB: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        RidgeSignalPickerCard(
+            slot = "A",
+            metric = metricA,
+            color = colorA,
+            unitLabel = metricA.displayUnit(unitSystem, tempUnit).ifEmpty { "count" },
+            onClick = onPickA,
+            modifier = Modifier.weight(1f),
+        )
+        RidgeSignalPickerCard(
+            slot = "B",
+            metric = metricB,
+            color = colorB,
+            unitLabel = metricB.displayUnit(unitSystem, tempUnit).ifEmpty { "count" },
+            onClick = onPickB,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+/** Compare keys that the Explore catalogue lists under another name. */
+private val compareIconKeys = mapOf(
+    "energy_kcal" to "active_kcal", "vo2max_est" to "vo2max", "resp_rate" to "resp", "sleep_performance" to "sleep",
+    "sleep_total_min" to "sleep", "sleep_efficiency" to "efficiency", "sleep_deep_min" to "deep_min",
+    "sleep_rem_min" to "rem_min", "sleep_light_min" to "light_min",
+)
+
+/** The icon Explore's metric picker shows for [metric], or its dot when the catalogue has none. */
+@Composable
+private fun RidgeSignalGlyph(metric: CompareMetric, tint: Color, size: androidx.compose.ui.unit.Dp) {
+    val icon = MetricCatalog.forKey(compareIconKeys[metric.key] ?: metric.key)?.icon
+    if (icon != null) Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(size))
+    else Box(Modifier.size(8.dp).clip(androidx.compose.foundation.shape.CircleShape).background(tint))
+}
+
+@Composable
+private fun RidgeSignalPickerCard(
+    slot: String,
+    metric: CompareMetric,
+    color: Color,
+    unitLabel: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val pickLabel = stringResource(R.string.compare_v2_signal, slot, metric.title)
+    val shape = RoundedCornerShape(Ridge.radiusMd)
+    Row(
+        modifier = modifier
+            .clip(shape)
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(color.copy(alpha = 0.10f), RidgeShade.cAACCDC_a0A),
+                ),
+            )
+            .border(1.dp, color.copy(alpha = 0.33f), shape)
+            .clickable(onClick = onClick)
+            .semantics { contentDescription = pickLabel }
+            .padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        // S12 board (`Insights.dc.html`): solid colour 30 dp rounded-square A / B badge.
+        Box(
+            modifier = Modifier
+                .size(30.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(color),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                slot,
+                style = RidgeType.body.copy(fontSize = 15.sp, lineHeight = 15.sp, fontWeight = FontWeight.Bold),
+                color = Ridge.inkOnLiquid,
+                maxLines = 1,
+            )
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            Text(
+                metric.title,
+                style = RidgeType.body.copy(fontSize = 15.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold),
+                color = Ridge.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                unitLabel,
+                style = RidgeType.bodySm.copy(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Normal),
+                color = Ridge.inkMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Icon(
+            Icons.Filled.KeyboardArrowDown,
+            contentDescription = null,
+            tint = Ridge.inkSubtle,
+            modifier = Modifier.size(14.dp),
+        )
+    }
+}
+
+/** Unified glass range pill bar (`W`, `M`, `3M`, `6M`, `1Y`, `ALL`) matching `Insights.dc.html` line 58. */
+@Composable
+internal fun RidgeCompareRangeRow(
+    selected: CompareRange,
+    onSelect: (CompareRange) -> Unit,
+) {
+    val barShape = RoundedCornerShape(Ridge.radiusPill)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(barShape)
+            .background(Ridge.glassFill)
+            .border(1.dp, Ridge.glassStroke, barShape)
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        CompareRange.entries.forEach { r ->
+            val on = r == selected
             val shape = RoundedCornerShape(Ridge.radiusPill)
             Box(
-                Modifier
-                    .height(34.dp)
+                modifier = Modifier
+                    .weight(1f)
+                    .height(32.dp)
                     .clip(shape)
-                    .border(1.dp, Ridge.brand.copy(alpha = if (full) 0.2f else 0.5f), shape)
-                    .clickable(enabled = !full, onClick = open)
-                    .padding(horizontal = 14.dp),
+                    .background(if (on) Ridge.brand else Color.Transparent)
+                    .clickable { onSelect(r) },
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    stringResource(if (full) R.string.compare_ridge_max else R.string.compare_ridge_add),
-                    style = TRN_LEGEND.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
-                    color = Ridge.brand.copy(alpha = if (full) 0.45f else 1f),
+                    r.label,
+                    style = RidgeType.label.copy(fontSize = 12.sp, lineHeight = 16.sp, letterSpacing = 0.sp),
+                    color = if (on) Ridge.inkOnLiquid else Ridge.inkMuted,
+                    maxLines = 1,
                 )
+            }
+        }
+    }
+}
+
+/** Bottom-sheet metric picker for Signal A or Signal B (`Insights.dc.html` lines 165–176). */
+@Composable
+private fun RidgeSignalPickerSheet(
+    slot: Int,
+    currentA: CompareMetric,
+    currentB: CompareMetric,
+    unitSystem: UnitSystem,
+    tempUnit: TemperatureUnit,
+    onPick: (CompareMetric) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val activeMetric = if (slot == 0) currentA else currentB
+    RidgeSheet(onDismiss = onDismiss) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            CompareCatalog.categories.forEach { category ->
+                val items = CompareCatalog.inCategory(category)
+                if (items.isNotEmpty()) {
+                    com.noop.ui.ridge.RidgeEyebrow(
+                        category,
+                        color = Ridge.brand,
+                        modifier = Modifier.padding(top = 10.dp, bottom = 2.dp),
+                    )
+                    items.forEach { metric ->
+                        val isCurrent = metric.id == activeMetric.id
+                        val shape = RoundedCornerShape(12.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(shape)
+                                .background(if (isCurrent) Ridge.brand.copy(alpha = 0.14f) else Color.Transparent)
+                                .clickable { onPick(metric) }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Box(Modifier.width(30.dp), contentAlignment = Alignment.CenterStart) {
+                                RidgeSignalGlyph(metric, ridgeSignalColor(metric), 20.dp)
+                            }
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    metric.title,
+                                    style = RidgeType.body.copy(fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
+                                    color = Ridge.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                metric.note?.let { note ->
+                                    Text(
+                                        note,
+                                        style = RidgeType.bodySm.copy(fontSize = 11.sp, lineHeight = 14.sp),
+                                        color = Ridge.inkSubtle,
+                                    )
+                                }
+                            }
+                            Text(
+                                metric.displayUnit(unitSystem, tempUnit),
+                                style = RidgeType.bodySm.copy(fontSize = 12.sp, lineHeight = 16.sp),
+                                color = Ridge.inkSubtle,
+                                modifier = Modifier.padding(start = 12.dp),
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -1527,43 +2049,433 @@ private fun RidgeCompareChips(
 
 @Composable
 private fun RidgeCompareNote(text: String) {
-    com.noop.ui.ridge.GlassCard(Modifier.fillMaxWidth(), contentPadding = androidx.compose.foundation.layout.PaddingValues(24.dp)) {
-        Text(text, style = RidgeType.bodySm, color = Ridge.inkMuted, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.fillMaxWidth())
+    com.noop.ui.ridge.GlassCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(24.dp)) {
+        Text(text, style = RidgeType.bodySm, color = Ridge.inkMuted, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
     }
 }
 
-/** "The last month / Normalised overlay · N series", the chart, and nothing else: the chips above are the legend. */
+/**
+ * Dual-axis comparison glass card (`Insights.dc.html` lines 106–118):
+ * plain-English headline, 170 dp dual-axis chart (left Y ticks for A, right Y ticks for B,
+ * 7-day rolling lines + gradient fill under A + single-day raw dots + scrub tooltip),
+ * X-axis date labels, 2-column scale legend, and honest footnote.
+ */
 @Composable
-private fun RidgeOverlayCard(series: List<CompareSeries>, range: CompareRange, anyWidened: Boolean) {
-    com.noop.ui.ridge.GlassCard(Modifier.fillMaxWidth(), contentPadding = androidx.compose.foundation.layout.PaddingValues(18.dp)) {
-        Column(verticalArrangement = Arrangement.spacedBy(Ridge.space3)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    com.noop.ui.ridge.RidgeEyebrow(range.phrase)
-                    Text(stringResource(R.string.compare_ridge_overlay), style = RidgeType.titleSm, color = Ridge.ink, modifier = Modifier.semantics { heading() })
-                }
-                Text(stringResource(R.string.compare_ridge_series, series.size), style = TRN_LEGEND, color = Ridge.inkMuted)
+internal fun RidgeDualAxisCompareCard(
+    seriesA: CompareSeries,
+    seriesB: CompareSeries,
+    summary: CompareShiftSummary,
+    range: CompareRange,
+    anyWidened: Boolean,
+    unitSystem: UnitSystem,
+    tempUnit: TemperatureUnit,
+) {
+    val rollA = remember(seriesA.rows) { rolling7DayAverage(seriesA.rows) }
+    val rollB = remember(seriesB.rows) { rolling7DayAverage(seriesB.rows) }
+    val domainA = remember(seriesA.rows) { paddedDomain(seriesA.rows.map { it.second }) }
+    val domainB = remember(seriesB.rows) { paddedDomain(seriesB.rows.map { it.second }) }
+
+    val dayIndex = remember(seriesA.rows, seriesB.rows) {
+        val map = linkedMapOf<String, Long>()
+        seriesA.rows.forEach { (d, _) -> dayOrdinal(d)?.let { map[d] = it } }
+        seriesB.rows.forEach { (d, _) -> dayOrdinal(d)?.let { map[d] = it } }
+        map.entries.map { it.key to it.value }.sortedBy { it.second }
+    }
+    val minOrd = dayIndex.firstOrNull()?.second
+    val maxOrd = dayIndex.lastOrNull()?.second
+    val rawMapA = remember(seriesA.rows) { seriesA.rows.toMap() }
+    val rawMapB = remember(seriesB.rows) { seriesB.rows.toMap() }
+
+    val xDateLabels = remember(minOrd, maxOrd) {
+        if (minOrd == null || maxOrd == null) return@remember emptyList<String>()
+        val span = (maxOrd - minOrd).coerceAtLeast(0L)
+        val fmt = DateTimeFormatter.ofPattern(if (span > 180L) "MMM ''yy" else "d MMM", Locale.getDefault())
+        if (span == 0L) {
+            listOf(LocalDate.ofEpochDay(minOrd).format(fmt))
+        } else {
+            listOf(0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0).map { frac ->
+                LocalDate.ofEpochDay(minOrd + Math.round(span * frac)).format(fmt)
             }
-            OverlayChart(series = series, modifier = Modifier.fillMaxWidth().height(150.dp))
-            if (anyWidened) Text(stringResource(R.string.compare_ridge_widened, range.phrase), style = TRN_LEGEND, color = Ridge.stateLow)
+        }
+    }
+
+    var scrubbedDay by remember(dayIndex) { mutableStateOf<String?>(null) }
+
+    fun formatTick(metric: CompareMetric, value: Double): String {
+        val v = when (metric.unit) {
+            "kg" -> if (unitSystem == UnitSystem.IMPERIAL) value * 2.2046226218 else value
+            "°C" -> if (tempUnit == TemperatureUnit.FAHRENHEIT) {
+                if (metric.key == "skin_temp") value * 9.0 / 5.0 else value * 9.0 / 5.0 + 32.0
+            } else value
+            else -> value
+        }
+        val sign = if (metric.key == "skin_temp" && v > 0.0) "+" else ""
+        return if (metric.decimals == 0) {
+            sign + Math.round(v).toString()
+        } else {
+            sign + java.lang.String.format(Locale.US, "%.${metric.decimals}f", v)
+        }
+    }
+
+    com.noop.ui.ridge.GlassCard(
+        Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(top = 18.dp, bottom = 14.dp, start = 14.dp, end = 14.dp),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Text(
+                summary.headline,
+                style = RidgeType.body.copy(fontSize = 17.sp, lineHeight = 25.sp, fontWeight = FontWeight.Medium),
+                color = Ridge.ink,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(170.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                // Left Y-axis ticks (Signal A)
+                Column(
+                    modifier = Modifier
+                        .width(34.dp)
+                        .fillMaxHeight()
+                        .padding(vertical = 6.dp),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                    horizontalAlignment = Alignment.End,
+                ) {
+                    val ticksA = listOf(domainA.second, (domainA.first + domainA.second) / 2.0, domainA.first)
+                    ticksA.forEach { v ->
+                        Text(
+                            if (seriesA.rows.isNotEmpty()) formatTick(seriesA.metric, v) else "—",
+                            style = RidgeType.bodySm.copy(fontSize = 11.sp, lineHeight = 14.sp),
+                            color = seriesA.color,
+                            maxLines = 1,
+                        )
+                    }
+                }
+
+                // Plot canvas + interactive scrub
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .pointerInput(dayIndex) {
+                            detectTapGestures(
+                                onTap = { offset ->
+                                    scrubbedDay = nearestCompareDayForX(dayIndex, minOrd, maxOrd, size.width.toFloat(), offset.x)
+                                },
+                            )
+                        }
+                        .pointerInput(dayIndex) {
+                            detectHorizontalDragGestures(
+                                onDragStart = { start ->
+                                    scrubbedDay = nearestCompareDayForX(dayIndex, minOrd, maxOrd, size.width.toFloat(), start.x)
+                                },
+                                onHorizontalDrag = { change, _ ->
+                                    scrubbedDay = nearestCompareDayForX(dayIndex, minOrd, maxOrd, size.width.toFloat(), change.position.x)
+                                    change.consume()
+                                },
+                                onDragEnd = { scrubbedDay = null },
+                                onDragCancel = { scrubbedDay = null },
+                            )
+                        },
+                ) {
+                    Canvas(modifier = Modifier.matchParentSize()) {
+                        val w = size.width
+                        val h = size.height
+                        if (w <= 0f || h <= 0f) return@Canvas
+                        val topY = 12.dp.toPx()
+                        val botY = (h - 12.dp.toPx()).coerceAtLeast(topY + 1f)
+                        val midY = (topY + botY) / 2f
+                        val gridColor = RidgeShade.cBEDCEB_a1F
+
+                        drawLine(gridColor, Offset(0f, topY), Offset(w, topY), 1.dp.toPx())
+                        drawLine(gridColor, Offset(0f, midY), Offset(w, midY), 1.dp.toPx())
+                        drawLine(gridColor, Offset(0f, botY), Offset(w, botY), 1.dp.toPx())
+
+                        if (minOrd == null || maxOrd == null) return@Canvas
+                        val span = (maxOrd - minOrd).coerceAtLeast(1L).toFloat()
+                        fun xForOrd(ord: Long): Float =
+                            if (maxOrd > minOrd) ((ord - minOrd).toFloat() / span) * w else w / 2f
+
+                        fun yForVal(v: Double, dom: Pair<Double, Double>): Float {
+                            val dSpan = (dom.second - dom.first).takeIf { it > 0.0 } ?: 1.0
+                            val frac = ((v - dom.first) / dSpan).coerceIn(0.0, 1.0).toFloat()
+                            return botY - frac * (botY - topY)
+                        }
+
+                        // Signal A 7-day rolling line + vertical gradient area fill
+                        val rollPtsA = rollA.mapNotNull { (day, v) ->
+                            dayOrdinal(day)?.let { Offset(xForOrd(it), yForVal(v, domainA)) }
+                        }
+                        if (rollPtsA.size >= 2) {
+                            val linePathA = Path().apply {
+                                moveTo(rollPtsA.first().x, rollPtsA.first().y)
+                                for (i in 1 until rollPtsA.size) lineTo(rollPtsA[i].x, rollPtsA[i].y)
+                            }
+                            val areaPathA = Path().apply {
+                                addPath(linePathA)
+                                lineTo(rollPtsA.last().x, botY)
+                                lineTo(rollPtsA.first().x, botY)
+                                close()
+                            }
+                            drawPath(
+                                path = areaPathA,
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(seriesA.color.copy(alpha = 0.28f), Color.Transparent),
+                                    startY = topY,
+                                    endY = botY,
+                                ),
+                            )
+                            drawPath(
+                                path = linePathA,
+                                color = seriesA.color,
+                                style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                            )
+                        }
+
+                        // Signal B 7-day rolling line
+                        val rollPtsB = rollB.mapNotNull { (day, v) ->
+                            dayOrdinal(day)?.let { Offset(xForOrd(it), yForVal(v, domainB)) }
+                        }
+                        if (rollPtsB.size >= 2) {
+                            val linePathB = Path().apply {
+                                moveTo(rollPtsB.first().x, rollPtsB.first().y)
+                                for (i in 1 until rollPtsB.size) lineTo(rollPtsB[i].x, rollPtsB[i].y)
+                            }
+                            drawPath(
+                                path = linePathB,
+                                color = seriesB.color,
+                                style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                            )
+                        }
+
+                        // Single-day raw reading dots (thinned for dense windows)
+                        val dotRadius = 2.5.dp.toPx()
+                        val stepA = max(1, ceil(seriesA.rows.size / 45.0).toInt())
+                        for (i in seriesA.rows.indices step stepA) {
+                            val (day, v) = seriesA.rows[i]
+                            dayOrdinal(day)?.let { ord ->
+                                drawCircle(
+                                    color = seriesA.color.copy(alpha = 0.50f),
+                                    radius = dotRadius,
+                                    center = Offset(xForOrd(ord), yForVal(v, domainA)),
+                                )
+                            }
+                        }
+                        val stepB = max(1, ceil(seriesB.rows.size / 45.0).toInt())
+                        for (i in seriesB.rows.indices step stepB) {
+                            val (day, v) = seriesB.rows[i]
+                            dayOrdinal(day)?.let { ord ->
+                                drawCircle(
+                                    color = seriesB.color.copy(alpha = 0.50f),
+                                    radius = dotRadius,
+                                    center = Offset(xForOrd(ord), yForVal(v, domainB)),
+                                )
+                            }
+                        }
+
+                        // Scrubbing vertical hairline
+                        scrubbedDay?.let { sDay ->
+                            dayOrdinal(sDay)?.let { ord ->
+                                val x = xForOrd(ord)
+                                drawLine(
+                                    color = Ridge.ink.copy(alpha = 0.55f),
+                                    start = Offset(x, 0f),
+                                    end = Offset(x, h),
+                                    strokeWidth = 1.5.dp.toPx(),
+                                )
+                            }
+                        }
+                    }
+
+                    // Floating scrub tooltip
+                    scrubbedDay?.let { sDay ->
+                        val sOrd = dayOrdinal(sDay)
+                        val frac = if (sOrd != null && minOrd != null && maxOrd != null && maxOrd > minOrd) {
+                            (sOrd - minOrd).toFloat() / (maxOrd - minOrd).toFloat()
+                        } else 0.5f
+                        val valAText = rawMapA[sDay]?.let { seriesA.metric.format(it, unitSystem, tempUnit) } ?: "—"
+                        val valBText = rawMapB[sDay]?.let { seriesB.metric.format(it, unitSystem, tempUnit) } ?: "—"
+                        val tipShape = RoundedCornerShape(10.dp)
+                        Column(
+                            modifier = Modifier
+                                .align(if (frac < 0.5f) Alignment.TopEnd else Alignment.TopStart)
+                                .padding(4.dp)
+                                .clip(tipShape)
+                                .background(RidgeShade.c0C161C_aF0)
+                                .border(1.dp, Ridge.glassStroke, tipShape)
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                "${seriesA.metric.title} $valAText · ${seriesB.metric.title} $valBText",
+                                style = RidgeType.titleSm.copy(fontSize = 13.sp, lineHeight = 16.sp),
+                                color = Ridge.ink,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                prettyCompareDay(sDay),
+                                style = RidgeType.bodySm.copy(fontSize = 11.sp, lineHeight = 14.sp),
+                                color = Ridge.inkSubtle,
+                            )
+                        }
+                    }
+                }
+
+                // Right Y-axis ticks (Signal B)
+                Column(
+                    modifier = Modifier
+                        .width(34.dp)
+                        .fillMaxHeight()
+                        .padding(vertical = 6.dp),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                    horizontalAlignment = Alignment.Start,
+                ) {
+                    val ticksB = listOf(domainB.second, (domainB.first + domainB.second) / 2.0, domainB.first)
+                    ticksB.forEach { v ->
+                        Text(
+                            if (seriesB.rows.isNotEmpty()) formatTick(seriesB.metric, v) else "—",
+                            style = RidgeType.bodySm.copy(fontSize = 11.sp, lineHeight = 14.sp),
+                            color = seriesB.color,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+
+            // X-axis date labels
+            if (xDateLabels.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 40.dp, end = 40.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    xDateLabels.forEach { label ->
+                        Text(
+                            label,
+                            style = RidgeType.bodySm.copy(fontSize = 11.sp, lineHeight = 14.sp),
+                            color = Ridge.inkSubtle,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+
+            // Two-signal legend with left/right scale cues
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(22.dp),
+            ) {
+                RidgeCompareLegendItem(
+                    name = seriesA.metric.title,
+                    scaleLabel = stringResource(R.string.compare_ridge_left_scale),
+                    color = seriesA.color,
+                    modifier = Modifier.weight(1f),
+                )
+                RidgeCompareLegendItem(
+                    name = seriesB.metric.title,
+                    scaleLabel = stringResource(R.string.compare_ridge_right_scale),
+                    color = seriesB.color,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            Text(
+                stringResource(R.string.compare_ridge_chart_footnote),
+                style = RidgeType.bodySm.copy(fontSize = 12.sp, lineHeight = 17.sp, fontWeight = FontWeight.Normal),
+                color = Ridge.inkSubtle,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+            if (anyWidened) {
+                Text(
+                    stringResource(R.string.compare_ridge_widened, range.phrase),
+                    style = TRN_LEGEND,
+                    color = Ridge.stateLow,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
+            }
         }
     }
 }
 
-/** One pair: "A ↔ B", the plain-language line, and r in the serif (green positive, orange negative). */
 @Composable
-private fun RidgePairCard(p: PairResult) {
-    val c = if (p.r >= 0) Ridge.brand else Ridge.stateLow
-    com.noop.ui.ridge.GlassCard(Modifier.fillMaxWidth(), radius = Ridge.radiusMd, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 14.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(uiString(R.string.l10n_compare_screen_p_a_metric_title_p_b_06c36e56, p.a.metric.title, p.b.metric.title), style = RidgeType.body.copy(fontWeight = FontWeight.SemiBold, fontSize = 15.sp), color = Ridge.ink)
+private fun RidgeCompareLegendItem(
+    name: String,
+    scaleLabel: String,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .padding(top = 7.dp)
+                .width(18.dp)
+                .height(4.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(color),
+        )
+        Column {
+            Text(
+                name,
+                style = RidgeType.body.copy(fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold),
+                color = Ridge.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                scaleLabel,
+                style = RidgeType.bodySm.copy(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Normal),
+                color = Ridge.inkMuted,
+            )
+        }
+    }
+}
+
+/** Correlation / relationship readout card (`Insights.dc.html` lines 105–109). */
+@Composable
+internal fun RidgeFitCard(summary: CompareShiftSummary) {
+    com.noop.ui.ridge.GlassCard(
+        Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Bottom,
+            ) {
                 Text(
-                    uiString(R.string.l10n_compare_screen_p_n_overlapping_days_strengthword_p_8a8f56c7, p.n, strengthWord(p.r), directionWord(p.r)).replace("  ", " "),
-                    style = TRN_LEGEND, color = Ridge.inkMuted,
+                    summary.fitTitle,
+                    style = RidgeType.titleSm.copy(fontSize = 20.sp, lineHeight = 24.sp),
+                    color = Ridge.ink,
+                    modifier = Modifier.semantics { heading() },
+                )
+                Text(
+                    stringResource(R.string.compare_ridge_days_with_both, summary.pairedDays),
+                    style = RidgeType.bodySm,
+                    color = Ridge.inkMuted,
                 )
             }
-            Text(stringResource(R.string.compare_ridge_r, signedR(p.r)), style = RidgeType.titleSm.copy(fontSize = 18.sp, lineHeight = 22.sp), color = c)
+            Text(
+                summary.rDisplay,
+                style = RidgeType.numeralLg.copy(fontSize = 44.sp, lineHeight = 48.sp, fontWeight = FontWeight.Normal),
+                color = if (summary.hasFit) Ridge.brand else Ridge.ink,
+            )
+            Text(
+                summary.fitBody,
+                style = RidgeType.body.copy(fontSize = 14.sp, lineHeight = 21.sp),
+                color = Ridge.inkMuted,
+            )
         }
     }
 }

@@ -1,5 +1,9 @@
 package com.noop.ui
 
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.background
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
@@ -339,6 +343,22 @@ private class BodyAgeArt(private val size: Size, density: Float) {
 /** The rings' opacity at [timeMs] on the pulse clock: 0.55 → 1 → 0.55 over [PULSE_MS], eased like the board. */
 private fun pulse(timeMs: Long): Float =
     0.775f - 0.225f * cos(TAU * (timeMs % PULSE_MS).toFloat() / PULSE_MS)
+
+/** The body-age card's backdrop: glass sat darker than usual, with faint ridges along its top. */
+@Composable
+internal fun BodyAgeBackdropCard(content: @Composable () -> Unit) {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .ridgeGlass(radius = Ridge.radiusLg)
+            .clip(RoundedCornerShape(Ridge.radiusLg))
+            // The board's card sits darker than plain glass, which is what lets the contours' mint read.
+            .background(Ridge.bg000.copy(alpha = 0.45f)),
+    ) {
+        BodyAgeCardRidges(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(120.dp))
+        content()
+    }
+}
 
 /**
  * The faint ridge silhouettes behind the card, so the hero sits on ground rather than on flat glass: three

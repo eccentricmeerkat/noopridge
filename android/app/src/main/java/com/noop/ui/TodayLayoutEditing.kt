@@ -54,7 +54,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.window.Dialog
+import com.noop.ui.haptic.Dialog
 import com.noop.R
 
 // MARK: - Shared Shown / Hidden editor rows

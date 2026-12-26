@@ -12,6 +12,8 @@ import androidx.health.connect.client.records.HeartRateRecord
 import androidx.health.connect.client.records.HeartRateVariabilityRmssdRecord
 import androidx.health.connect.client.records.HydrationRecord
 import androidx.health.connect.client.records.LeanBodyMassRecord
+import androidx.health.connect.client.records.MindfulnessSessionRecord
+import androidx.health.connect.client.records.NutritionRecord
 import androidx.health.connect.client.records.OxygenSaturationRecord
 import androidx.health.connect.client.records.Record
 import androidx.health.connect.client.records.RespiratoryRateRecord
@@ -135,6 +137,20 @@ object HealthConnectImporter {
                 LeanBodyMassRecord::class,
             ),
         ),
+        NUTRITION(
+            "nutrition",
+            setOf(
+                NutritionRecord::class,
+            ),
+        ),
+        // RS-11h (H1): its own switch on the card. Headspace and other mindfulness apps write these records; each
+        // one's source app is kept from the record's data origin. Needs connect-client 1.1.0+.
+        MINDFULNESS(
+            "mindfulness",
+            setOf(
+                MindfulnessSessionRecord::class,
+            ),
+        ),
     }
 
     internal val ALL_CATEGORIES: Set<ImportCategory> = ImportCategory.entries.toSet()
@@ -194,6 +210,7 @@ object HealthConnectImporter {
         require(categories.isNotEmpty()) { "At least one Health Connect category must be selected" }
         prefs(context).edit()
             .putStringSet(CATEGORY_SELECTION_KEY, categories.mapTo(linkedSetOf()) { it.storageKey })
+            .putBoolean(MINDFULNESS_SPLIT_MIGRATED_KEY, true)
             .apply()
     }
 
@@ -216,13 +233,47 @@ object HealthConnectImporter {
     /**
      * One-time backfill of the selection for a user who predates it, from what Android has granted.
      *
-     * Only ever writes when NOTHING is stored, so a user who deliberately narrows to Recovery is never
-     * re-broadened, and it is safe to call from every entry point that can be the first one reached.
+     * Also performs the one-time RS-11h split migration: `MindfulnessSessionRecord` previously lived
+     * inside [ImportCategory.RECOVERY], so installs that already saved a category selection before
+     * [ImportCategory.MINDFULNESS] existed (or granted `READ_MINDFULNESS` in Android Health
+     * Connect) would silently skip Headspace and other mindfulness sessions until migrated once.
      */
     fun migrateSelectionFromGrants(context: Context, granted: Set<String>) {
-        if (prefs(context).getStringSet(CATEGORY_SELECTION_KEY, null) != null) return
-        val inferred = categoriesFromGrantedPermissions(granted)
-        if (inferred.isNotEmpty()) setSelectedCategories(context, inferred)
+        val preferences = prefs(context)
+        val storedKeys = preferences.getStringSet(CATEGORY_SELECTION_KEY, null)
+        if (storedKeys == null) {
+            val inferred = categoriesFromGrantedPermissions(granted)
+            if (inferred.isNotEmpty()) setSelectedCategories(context, inferred)
+            return
+        }
+        val alreadyMigrated = preferences.getBoolean(MINDFULNESS_SPLIT_MIGRATED_KEY, false)
+        val restored = ImportCategory.entries.filterTo(linkedSetOf()) { it.storageKey in storedKeys }
+        val migrated = migrateMindfulnessSplit(restored, granted, alreadyMigrated)
+        if (migrated != restored) {
+            setSelectedCategories(context, migrated)
+        } else if (!alreadyMigrated) {
+            preferences.edit().putBoolean(MINDFULNESS_SPLIT_MIGRATED_KEY, true).apply()
+        }
+    }
+
+    /**
+     * Pure one-time migration for the RS-11h [ImportCategory.MINDFULNESS] split: adds [ImportCategory.MINDFULNESS]
+     * when not yet migrated and either `READ_MINDFULNESS` is already granted in Health Connect or
+     * [ImportCategory.RECOVERY] (which previously owned mindfulness) was selected. Respects any explicit opt-out
+     * once [alreadyMigrated] is true.
+     */
+    internal fun migrateMindfulnessSplit(
+        stored: Set<ImportCategory>,
+        granted: Set<String>,
+        alreadyMigrated: Boolean,
+    ): Set<ImportCategory> {
+        if (alreadyMigrated || ImportCategory.MINDFULNESS in stored) return stored
+        val hasMindfulnessGrant = permissionsFor(setOf(ImportCategory.MINDFULNESS)).any { it in granted }
+        return if (hasMindfulnessGrant || ImportCategory.RECOVERY in stored) {
+            stored + ImportCategory.MINDFULNESS
+        } else {
+            stored
+        }
     }
 
     internal fun categoriesFromStoredKeys(
@@ -251,6 +302,21 @@ object HealthConnectImporter {
         categories: Set<ImportCategory> = selectedCategories(context),
     ): Boolean = unaskedPermissions(askedPermissions(context), categories).isNotEmpty()
 
+    /**
+     * RS-5g / FBF-13: what an Import tap should ask for: every selected read permission not granted yet, plus the history
+     * permission until it has been asked once. Empty means import straight away. A decline used to be final (the set was
+     * asked once), so a category declined by mistake could never be granted from the app.
+     */
+    internal fun permissionsToRequest(categories: Set<ImportCategory>, granted: Set<String>, historyAsked: Boolean): Set<String> {
+        val missing = permissionsFor(categories) - granted
+        val history = if (HISTORY_PERMISSION !in granted && !historyAsked) setOf(HISTORY_PERMISSION) else emptySet()
+        return missing + history
+    }
+
+    /** RS-5g / FBF-13: the selected categories with no read permission granted at all, for the import log. */
+    internal fun categoriesWithoutGrant(categories: Set<ImportCategory>, granted: Set<String>): List<ImportCategory> =
+        categories.filter { c -> c.recordTypes.none { HealthPermission.getReadPermission(it) in granted } }
+
     /** Record that the user has now been asked about the selected categories' permissions. */
     fun markPermissionsAsked(
         context: Context,
@@ -273,6 +339,7 @@ object HealthConnectImporter {
 
     private const val PERMISSION_SIGNATURE_KEY = "noop.hc.permissionSignature"
     private const val CATEGORY_SELECTION_KEY = "noop.hc.importCategories"
+    private const val MINDFULNESS_SPLIT_MIGRATED_KEY = "noop.hc.mindfulnessSplitMigrated"
 
     private fun prefs(context: Context) =
         context.getSharedPreferences(NoopPrefs.NAME, Context.MODE_PRIVATE)
@@ -302,6 +369,86 @@ object HealthConnectImporter {
 
     /** The Health Connect client. Caller should gate on [sdkStatus] == SDK_AVAILABLE first. */
     fun client(context: Context): HealthConnectClient = HealthConnectClient.getOrCreate(context)
+
+    /** Read permission string for Health Connect nutrition records (Ridge-S4 / R2-S4-01). */
+    val NUTRITION_PERMISSION: String = HealthPermission.getReadPermission(NutritionRecord::class)
+
+    /** Current Health Connect availability + nutrition permission status for FoodScreen (R2-S4-06). */
+    enum class NutritionAccessState {
+        UNAVAILABLE,
+        NO_PERMISSION,
+        GRANTED,
+    }
+
+    suspend fun nutritionAccessState(context: Context): NutritionAccessState {
+        if (sdkStatus(context) != HealthConnectClient.SDK_AVAILABLE) {
+            return NutritionAccessState.UNAVAILABLE
+        }
+        val granted = runCatching {
+            client(context).permissionController.getGrantedPermissions()
+        }.getOrNull() ?: return NutritionAccessState.NO_PERMISSION
+        return if (NUTRITION_PERMISSION in granted) {
+            NutritionAccessState.GRANTED
+        } else {
+            NutritionAccessState.NO_PERMISSION
+        }
+    }
+
+    /**
+     * Foreground sync of Health Connect nutrition (and hydration if granted) into [repo] (Ridge-S4).
+     * Never writes to Health Connect and never touches any network.
+     */
+    suspend fun syncNutritionForeground(context: Context, repo: WhoopRepository): Int {
+        if (sdkStatus(context) != HealthConnectClient.SDK_AVAILABLE) return 0
+        val hc = client(context)
+        val granted = runCatching { hc.permissionController.getGrantedPermissions() }.getOrNull() ?: return 0
+        if (NUTRITION_PERMISSION !in granted) return 0
+
+        val zone = ZoneId.systemDefault()
+        val end = Instant.now()
+        val today = LocalDate.now(zone)
+        val fromDay = today.minusDays(NutritionImporter.NUTRITION_WINDOW_DAYS - 1).toString()
+        val toDay = today.toString()
+        val start = today.minusDays(NutritionImporter.NUTRITION_WINDOW_DAYS - 1).atStartOfDay(zone).toInstant()
+
+        val raw = ArrayList<NutritionImporter.RawNutritionRecord>()
+        var pageToken: String? = null
+        var failedRecords = 0
+        try {
+            do {
+                val response = hc.readRecords(
+                    ReadRecordsRequest(
+                        recordType = NutritionRecord::class,
+                        timeRangeFilter = TimeRangeFilter.between(start, NutritionImporter.readWindowEnd(today, zone)),
+                        pageSize = PAGE_SIZE,
+                        pageToken = pageToken,
+                    ),
+                )
+                // One record that cannot be mapped must not discard the rest of the pull.
+                for (r in response.records) {
+                    runCatching { NutritionImporter.fromHealthConnect(r, fallbackUpdatedAt = end.epochSecond) }
+                        .onSuccess { raw.add(it) }
+                        .onFailure { failedRecords++ }
+                }
+                pageToken = response.pageToken
+            } while (pageToken != null)
+        } catch (_: Exception) {
+            NutritionImporter.lastPull = NutritionImporter.PullStats(raw.size, 0, failedRecords + 1)
+            return 0
+        }
+
+        val entries = NutritionImporter.toFoodEntries(
+            records = raw,
+            deviceZone = zone,
+            fromDay = fromDay,
+            toDay = toDay,
+            nowSec = end.epochSecond,
+        )
+        val days = NutritionImporter.aggregateDays(entries, updatedAt = end.epochSecond)
+        repo.replaceFoodWindow(fromDay, toDay, entries, days)
+        NutritionImporter.lastPull = NutritionImporter.PullStats(raw.size, entries.size, failedRecords)
+        return entries.size
+    }
 
     /**
      * Read all configured record types, aggregate per local day, and upsert into [repo].
@@ -402,7 +549,14 @@ object HealthConnectImporter {
         // zero and wipe 30 days of imported water.
         var hydrationReadOk: Boolean
 
+        // Ridge-S4 (R2-S4-03): raw nutrition records imported from Health Connect.
+        val rawNutrition = ArrayList<NutritionImporter.RawNutritionRecord>()
+        val rawMindfulness = ArrayList<MindfulnessHealthConnectBridge.ExternalMindfulnessRecord>()
+        var nutritionReadOk = false
+
         val workouts = ArrayList<WorkoutRow>()
+        // RS-5g / FBF-12: (startTs, old sport) of rows an older import saved under the session title.
+        val legacyTitleKeys = ArrayList<Pair<Long, String>>()
         // #1002: each workout's day key, computed at READ time while the record's own zone offset is
         // still in hand. WorkoutRow carries only epoch seconds, so re-deriving the key later would
         // silently fall back to the phone's zone and undo the fix for exactly the travelled sessions
@@ -481,6 +635,8 @@ object HealthConnectImporter {
                 // Wake-day keyed, so the END offset is the right one — but a writer that sets only the
                 // start offset is common, and the start is far better evidence of the sleeper's zone than
                 // the phone's zone at import time. Fall through start before giving up.
+                r.startZoneOffset?.let { zoneObservations += r.startTime.epochSecond to it.totalSeconds }
+                r.endZoneOffset?.let { zoneObservations += r.endTime.epochSecond to it.totalSeconds }
                 val day = dayOf(r.endTime, r.endZoneOffset ?: r.startZoneOffset)
                 val b = bucket(day)
                 // Prefer summed asleep-stage minutes; fall back to session span when no stages.
@@ -498,6 +654,7 @@ object HealthConnectImporter {
                     startTs = r.startTime.epochSecond,
                     endTs = r.endTime.epochSecond,
                     stagesJSON = hcStagesJson(r),
+                    zoneId = hcSleepZoneId(r.startTime, r.endTime, r.startZoneOffset, r.endZoneOffset, zone),
                 ))
             }
             // --- SpO2 (%) -> per-day average ---
@@ -566,12 +723,15 @@ object HealthConnectImporter {
                     }
                     else -> null
                 }
+                // RS-5g / FBF-12: older imports stored the provider's title as the sport. Remember that row's key
+                // so the re-import replaces it rather than leaving the session twice.
+                legacyTitleSport(r.exerciseType, r.title)?.let { legacyTitleKeys += startS to it }
                 workouts.add(
                     WorkoutRow(
                         deviceId = HC_DEVICE,
                         startTs = startS,
                         endTs = endS,
-                        sport = exerciseName(r),
+                        sport = exerciseName(r.exerciseType, r.title),
                         source = HC_WORKOUT_SOURCE,
                         durationS = (endS - startS).toDouble().coerceAtLeast(0.0),
                         // Filled by the #835 post-pass below, which needs the day aggregate (basal = total −
@@ -626,13 +786,16 @@ object HealthConnectImporter {
             // with its HeartRateRecord samples — a targeted per-session read, bounded by workout count
             // (the day-aggregate HeartRateRecord pass above streams the full range and must not be
             // buffered). readAll swallows a per-session failure, so one bad session can't fail the
-            // import. ≥60 samples (~1 min) required so a few strays can't fabricate an average.
+            // import. RS-5g / FBF-12: enough samples is ≥60, or ≥10 spread over half the session, so a provider writing
+            // one sample a minute still gets an HR; a few strays still cannot fabricate an average.
             for (i in workouts.indices) {
                 val w = workouts[i]
                 if (w.endTs <= w.startTs) continue
                 var sum = 0L
                 var n = 0L
                 var max = 0L
+                var firstTs = Long.MAX_VALUE
+                var lastTs = Long.MIN_VALUE
                 readSelected(
                     HeartRateRecord::class,
                     TimeRangeFilter.between(
@@ -643,9 +806,12 @@ object HealthConnectImporter {
                         sum += s.beatsPerMinute
                         n += 1
                         if (s.beatsPerMinute > max) max = s.beatsPerMinute
+                        val t = s.time.epochSecond
+                        if (t < firstTs) firstTs = t
+                        if (t > lastTs) lastTs = t
                     }
                 }
-                if (n >= 60) {
+                if (enoughWorkoutHr(n, firstTs, lastTs, w.startTs, w.endTs)) {
                     workouts[i] = w.copy(
                         avgHr = round(sum.toDouble() / n).toInt(),
                         maxHr = max.toInt(),
@@ -716,6 +882,30 @@ object HealthConnectImporter {
                 val day = dayOf(r.startTime, null)
                 hydrationMl[day] = (hydrationMl[day] ?: 0.0) + r.volume.inMilliliters
             }
+            // --- Food & nutrition (Ridge-S4 / R2-S4-03) ---
+            val nutritionStart = LocalDate.now(zone).minusDays(NutritionImporter.NUTRITION_WINDOW_DAYS - 1)
+                .atStartOfDay(zone).toInstant()
+            nutritionReadOk = readSelected(
+                NutritionRecord::class,
+                TimeRangeFilter.between(nutritionStart, NutritionImporter.readWindowEnd(LocalDate.now(zone), zone)),
+            ) { r ->
+                rawNutrition.add(NutritionImporter.fromHealthConnect(r, fallbackUpdatedAt = end.epochSecond))
+            }
+            // --- Mindfulness sessions (RS-11a A1: Headspace etc.) ---
+            readSelected(MindfulnessSessionRecord::class) { r ->
+                rawMindfulness.add(
+                    MindfulnessHealthConnectBridge.ExternalMindfulnessRecord(
+                        hcRecordId = r.metadata.id,
+                        clientRecordId = r.metadata.clientRecordId,
+                        startedAtSec = r.startTime.epochSecond,
+                        endedAtSec = r.endTime.epochSecond,
+                        title = r.title,
+                        sourcePackage = r.metadata.dataOrigin.packageName,
+                        startZoneOffset = r.startZoneOffset,
+                        sessionType = r.mindfulnessSessionType,
+                    ),
+                )
+            }
         } catch (e: Exception) {
             return ImportSummary.failure(SOURCE, "Health Connect read failed: ${e.message}")
         }
@@ -744,7 +934,41 @@ object HealthConnectImporter {
             }
         }
 
-        if (acc.isEmpty() && workouts.isEmpty()) {
+        // Ridge-S4 (R2-S4-03): persist de-duplicated Health Connect nutrition entries and daily totals.
+        var importedFoodEntries = emptyList<com.noop.data.FoodEntry>()
+        var importedFoodDays = emptyList<com.noop.data.FoodDay>()
+        if (nutritionReadOk && HealthPermission.getReadPermission(NutritionRecord::class) in granted) {
+            val today = LocalDate.now(zone)
+            val fromDay = today.minusDays(NutritionImporter.NUTRITION_WINDOW_DAYS - 1).toString()
+            val toDay = today.toString()
+            val nowSec = end.epochSecond
+            importedFoodEntries = NutritionImporter.toFoodEntries(
+                records = rawNutrition,
+                deviceZone = zone,
+                fromDay = fromDay,
+                toDay = toDay,
+                nowSec = nowSec,
+            )
+            importedFoodDays = NutritionImporter.aggregateDays(importedFoodEntries, updatedAt = nowSec)
+            try {
+                repo.replaceFoodWindow(fromDay, toDay, importedFoodEntries, importedFoodDays)
+            } catch (_: Exception) {
+                // Best-effort: a food write failure must not sink an otherwise good import.
+            }
+        }
+
+        // RS-11a (A1): persist external mindfulness sessions (deduplicated against local rows). Lives in the
+        // local DB, so the backup carries it. Best-effort: must not sink an otherwise good import.
+        var importedMindSessions = emptyList<com.noop.data.MindSessionRow>()
+        if (rawMindfulness.isNotEmpty()) {
+            try {
+                importedMindSessions = MindfulnessHealthConnectBridge.applyImport(repo, rawMindfulness, zone).toInsert
+            } catch (e: Exception) {
+                android.util.Log.w("HealthConnect", "saving mindfulness sessions failed: ${e.message}")
+            }
+        }
+
+        if (acc.isEmpty() && workouts.isEmpty() && importedFoodEntries.isEmpty() && importedMindSessions.isEmpty()) {
         // #1735: record that an import RAN and what it brought. "Hours after a ride it still is not
         // there" cannot be told from "Health Connect never imported it" without this: the log had per-source
         // row counts but nothing about WHEN they last moved. Mirrors the sync.lastWriteOkAt pattern the
@@ -835,6 +1059,11 @@ object HealthConnectImporter {
             // import: body_fat as a 0-100 percent, lean_mass in kg.
             a.bodyFatPct?.let { metricSeriesRows += MetricSeriesRow(HC_DEVICE, day, "body_fat", round2(it)) }
             a.leanMassKg?.let { metricSeriesRows += MetricSeriesRow(HC_DEVICE, day, "lean_mass", round2(it)) }
+            // RS-5d: keep every day's SpO₂ as a series too. The strap's daily row below only takes it on days the strap
+            // missed, so on a worn night the reading was dropped; the merged dashboards fill a blank SpO₂ from this.
+            if (a.spo2Count > 0) {
+                metricSeriesRows += MetricSeriesRow(HC_DEVICE, day, WhoopRepository.SPO2_SERIES_KEY, round1(a.spo2Sum / a.spo2Count))
+            }
 
             // DailyMetric (my-whoop): resting-HR / HRV / sleep-minutes / SpO2 / respiration,
             // ONLY for days the strap does not already cover (raw OR computed).
@@ -885,6 +1114,10 @@ object HealthConnectImporter {
                 repo.upsertSleepSessions(sleepRows)
             }
             if (workouts.isNotEmpty()) {
+                // RS-5g / FBF-12: drop the title-as-sport row an older import left for a session now saved under its type.
+                for ((startTs, oldSport) in legacyTitleKeys) {
+                    repo.deleteWorkout(WorkoutRow(deviceId = HC_DEVICE, startTs = startTs, endTs = startTs, sport = oldSport, source = HC_WORKOUT_SOURCE))
+                }
                 repo.upsertWorkouts(workouts)
             }
         } catch (e: Exception) {
@@ -895,13 +1128,17 @@ object HealthConnectImporter {
             if (appleRows.isNotEmpty()) put("appleDaily", appleRows.size)
             if (dailyRows.isNotEmpty()) put("dailyMetric", dailyRows.size)
             if (workouts.isNotEmpty()) put("workout", workouts.size)
+            if (importedFoodEntries.isNotEmpty()) put("foodEntry", importedFoodEntries.size)
+            if (importedMindSessions.isNotEmpty()) put("mindSession", importedMindSessions.size)
         }
 
-        // Day range across everything we touched (aggregates + workout start days).
+        // Day range across everything we touched (aggregates + workout start days + food days + mind days).
         val touchedDays = sortedSetOf<String>().apply {
             addAll(appleRows.map { it.day })
             addAll(dailyRows.map { it.day })
             addAll(workoutDays)   // #1002: same keys the workouts were bucketed under
+            addAll(importedFoodDays.map { it.day })
+            addAll(importedMindSessions.map { it.day })
         }
         val firstDay = touchedDays.firstOrNull()
         val lastDay = touchedDays.lastOrNull()
@@ -1164,7 +1401,7 @@ object HealthConnectImporter {
      *
      * What this does NOT fix, because it was never broken: DST. [zone] is a REGION id
      * (`ZoneId.systemDefault()` returns e.g. `Europe/London`, not a fixed `+01:00`), and
-     * `LocalDate.ofInstant` applies that region's rules AT THE GIVEN INSTANT — so a January instant
+     * `instant.atZone(zone)` applies that region's rules AT THE GIVEN INSTANT — so a January instant
      * is already keyed with the January offset even when the import runs in July. Pinning a fixed
      * current offset is what would break DST, and the importer never did that.
      *
@@ -1180,7 +1417,30 @@ object HealthConnectImporter {
      * differ only in which rules resolve the instant.
      */
     internal fun localDayKey(instant: Instant, offset: ZoneOffset?, zone: ZoneId): String =
-        LocalDate.ofInstant(instant, offset ?: zone).toString()
+        // RS-5e / FBF-02: not `LocalDate.ofInstant`, which is API 34+ and threw NoSuchMethodError on Android 8 to 13.
+        instant.atZone(offset ?: zone).toLocalDate().toString()
+
+    /**
+     * RS-8-06: resolve the ZoneId string to persist on a Health Connect sleep session. If both offsets
+     * exist and differ (e.g. a DST transition night) and [fallbackZone] matches both ends, persist that
+     * IANA zone id so onset and wake both keep their local wall-clock time; otherwise persist the Health
+     * Connect end-or-start offset id (e.g. "+01:00"), or null when Health Connect carried no offset.
+     */
+    internal fun hcSleepZoneId(
+        startTime: Instant,
+        endTime: Instant,
+        startOffset: ZoneOffset?,
+        endOffset: ZoneOffset?,
+        fallbackZone: ZoneId,
+    ): String? {
+        if (startOffset != null && endOffset != null && startOffset != endOffset) {
+            val rules = fallbackZone.rules
+            if (rules.getOffset(startTime) == startOffset && rules.getOffset(endTime) == endOffset) {
+                return fallbackZone.id
+            }
+        }
+        return (endOffset ?: startOffset)?.id
+    }
 
     /**
      * #589 de-overlap for a per-source step map: SUM is already folded WITHIN each source by the read
@@ -1426,13 +1686,27 @@ object HealthConnectImporter {
     }
 
     /**
-     * A short, human sport name for a Health Connect exercise session. Uses the user's title
-     * if present, else maps the EXERCISE_TYPE_* int to a readable label, else "Workout".
+     * A short sport name for a Health Connect exercise session. RS-5g / FBF-12: the exercise type comes first, then the
+     * provider's title, then "Workout". The title ("Morning Run") used to win, so the sport icon, cardio or strength
+     * classification and Effort recognised nothing; the title is still kept as the workout's notes.
      */
-    private fun exerciseName(r: ExerciseSessionRecord): String {
-        val title = r.title?.trim()
-        if (!title.isNullOrEmpty()) return title
-        return EXERCISE_TYPE_NAMES[r.exerciseType] ?: "Workout"
+    internal fun exerciseName(exerciseType: Int, title: String?): String =
+        EXERCISE_TYPE_NAMES[exerciseType] ?: title?.trim()?.takeIf { it.isNotEmpty() } ?: "Workout"
+
+    /** RS-5g / FBF-12: the sport an older import stored for this session (its title), when that differs from today's. */
+    internal fun legacyTitleSport(exerciseType: Int, title: String?): String? {
+        val old = title?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return old.takeIf { it != exerciseName(exerciseType, title) }
+    }
+
+    /**
+     * RS-5g / FBF-12: whether [n] heart-rate samples, the first at [firstTs] and the last at [lastTs], are enough for a
+     * workout's average and peak: 60 or more, or 10 or more spread over at least half of [startTs]..[endTs].
+     */
+    internal fun enoughWorkoutHr(n: Long, firstTs: Long, lastTs: Long, startTs: Long, endTs: Long): Boolean {
+        if (n >= 60) return true
+        if (n < 10 || lastTs < firstTs) return false
+        return (lastTs - firstTs) * 2 >= (endTs - startTs)
     }
 
     /**

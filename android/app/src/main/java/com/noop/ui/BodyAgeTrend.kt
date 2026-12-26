@@ -187,6 +187,40 @@ internal enum class TrendFactor(val lo: Double, val hi: Double) {
 /** One Trend View row: today's value (the 30-day average), the two averages for the markers, and its age impact. */
 internal data class TrendRow(val factor: TrendFactor, val now: Double, val avg6: Double, val avg30: Double, val years: Double?)
 
+/** R2-S7-07: Comparison toggle inside Baseline's Trend View sheet (6-month vs 30-day). */
+internal enum class TrendComparisonWindow(val label: String) {
+    COMPARE("Compare"),
+    SIX_MONTH("6 month"),
+    THIRTY_DAY("30 day"),
+}
+
+/** Pure 30-day vs 6-month delta helpers for Trend View rows (`R2-S7-07`). */
+internal object TrendRowComparison {
+    fun delta30vs6m(row: TrendRow): Double = row.avg30 - row.avg6
+
+    /** True when the 30-day average is in a better direction than the 6-month average for [row.factor]. */
+    fun isImproving(row: TrendRow): Boolean = when (row.factor) {
+        TrendFactor.RESTING_HR -> row.avg30 < row.avg6
+        TrendFactor.SLEEP_DURATION -> abs(row.avg30 - 7.5) < abs(row.avg6 - 7.5)
+        else -> row.avg30 > row.avg6
+    }
+
+    /** True when the 30-day and 6-month averages are effectively flat. */
+    fun isSteady(row: TrendRow): Boolean {
+        val tol = when (row.factor) {
+            TrendFactor.VO2_MAX, TrendFactor.SLEEP_DURATION -> 0.05
+            TrendFactor.STEPS -> 50.0
+            else -> 0.5
+        }
+        return abs(delta30vs6m(row)) < tol
+    }
+
+    fun headlineValue(row: TrendRow, window: TrendComparisonWindow): Double = when (window) {
+        TrendComparisonWindow.SIX_MONTH -> row.avg6
+        TrendComparisonWindow.THIRTY_DAY, TrendComparisonWindow.COMPARE -> row.avg30
+    }
+}
+
 internal data class BodyAgeTrend(
     val pace: Double?,
     val paceLastMonth: Double?,

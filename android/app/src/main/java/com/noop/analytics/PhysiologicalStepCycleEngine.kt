@@ -22,7 +22,6 @@ internal object PhysiologicalStepCycleEngine {
         /** RS-4c: the resting part of [cycleCaloriesByWakeDay] (resting burn over the whole cycle). */
         val cycleRestingKcalByWakeDay: Map<String, Double> = emptyMap(),
         /** RS-4c: the phone's own Active Energy per day (Health Connect), for [Calories.dayTotal]. */
-        val phoneActiveKcalByDay: Map<String, Double> = emptyMap(),
     )
 
     private data class CachedCycleSteps(

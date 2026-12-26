@@ -395,13 +395,14 @@ class WhoopConnectionService : Service() {
                 // Evaluated only when (SoC, charging) actually MOVES — see [lastBatteryAlertKey]. Both policies
                 // are once-per-crossing and persisted, so re-running them on an unchanged pair can only repeat
                 // work that already decided nothing.
-                val batteryKey = state.batteryPct?.roundToInt() to state.charging
+                val effectiveBatteryPct = if (state.connected) state.batteryPct?.roundToInt() else null
+                val batteryKey = effectiveBatteryPct to state.charging
                 if (batteryKey != lastBatteryAlertKey) {
-                    // Battery alerts — low (≤15%) and charge-complete (100%). The once-per-crossing
+                    // Battery alerts — low (<15%) and charge-complete (100%). The once-per-crossing
                     // dedupe is persisted in NoopPrefs (BatteryAlertPolicy), so no in-memory pct tracking.
                     BatteryAlertNotifier.onBatteryUpdate(
                         this@WhoopConnectionService,
-                        currPct = state.batteryPct?.roundToInt(),
+                        currPct = effectiveBatteryPct,
                         charging = state.charging,
                     )
                     // ESCALATION 1 — critical SoC (iOS/macOS twin: BatteryNotifier.onCriticalBattery). A
@@ -412,7 +413,7 @@ class WhoopConnectionService : Service() {
                     // is the same kind of pure SoC policy — no Room read, no slope fit.
                     BatteryAlertNotifier.onCriticalBattery(
                         this@WhoopConnectionService,
-                        currPct = state.batteryPct?.roundToInt(),
+                        currPct = effectiveBatteryPct,
                         charging = state.charging,
                     )
                 }

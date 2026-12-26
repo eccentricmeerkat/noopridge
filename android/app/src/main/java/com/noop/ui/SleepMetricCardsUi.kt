@@ -40,11 +40,13 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.noop.analytics.LocalClock
 import com.noop.analytics.SleepDebtLedger
 import com.noop.data.SleepSession
-import java.text.SimpleDateFormat
-import java.util.Calendar
-import java.util.Date
+import com.noop.data.ZoneHistoryStore
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
@@ -928,22 +930,20 @@ internal fun SleepConsistencyCard(
     // honours the imported-consistency preference). Passed in so the card headline matches iOS + the tile
     // instead of the old local "share of nights within 45 min" count (a third, divergent value).
     consistencyScore: Double? = null,
+    sourceClock: LocalClock = ZoneHistoryStore.clock(LocalContext.current),
 ) {
-    // #perf: building the per-night fold allocates 2 Calendars + a SimpleDateFormat per session (~28
-    // objects for 14 nights). It's a pure derivation of `sleeps` (no wall-clock input), so memoize it on
-    // `sleeps` — scrolling the Sleep screen then reuses it instead of rebuilding it every recompose frame.
-    val timings = remember(sleeps, habitualMidsleepSec) {
-        val sdf = SimpleDateFormat("EEE", Locale.US)
-        // #699: bridged bed→wake spans (one per day, night-tail fragments folded in), not raw sessions —
-        // see consistencyNightSpans.
-        consistencyNightSpans(sleeps, habitualMidsleepSec).map { (onsetTs, wakeTs) ->
-            val bedCal = Calendar.getInstance().apply { timeInMillis = onsetTs * 1000L } // edited bedtime (PR #395)
-            val wakeCal = Calendar.getInstance().apply { timeInMillis = wakeTs * 1000L }
-            val bedH = bedCal.get(Calendar.HOUR_OF_DAY) + bedCal.get(Calendar.MINUTE) / 60f
+    // RS-8-06: each night's bed/wake hour and weekday label are evaluated in that night's own resolved ZoneId
+    // (stored zoneId -> source/Health Connect clock -> device timezone), so travel never shifts past nights.
+    val timings = remember(sleeps, habitualMidsleepSec, sourceClock) {
+        val weekdayFmt = DateTimeFormatter.ofPattern("EEE", Locale.US)
+        consistencyNightSpanRecords(sleeps, habitualMidsleepSec, sourceClock = sourceClock).map { span ->
+            val bedLocal = Instant.ofEpochSecond(span.onsetTs).atZone(span.zone)
+            val wakeLocal = Instant.ofEpochSecond(span.wakeTs).atZone(span.zone)
+            val bedH = bedLocal.hour + bedLocal.minute / 60f
             // Fold an evening bedtime to a negative hour so it sorts ABOVE the next-day wake on the axis.
             val bedNorm = if (bedH > 12f) bedH - 24f else bedH
-            val wakeH = wakeCal.get(Calendar.HOUR_OF_DAY) + wakeCal.get(Calendar.MINUTE) / 60f
-            SleepNightTiming(sdf.format(Date(wakeTs * 1000L)), bedNorm, wakeH)
+            val wakeH = wakeLocal.hour + wakeLocal.minute / 60f
+            SleepNightTiming(wakeLocal.format(weekdayFmt), bedNorm, wakeH)
         }
     }
     if (timings.size < 3) return

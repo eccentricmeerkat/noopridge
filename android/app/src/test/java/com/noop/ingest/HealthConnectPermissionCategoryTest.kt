@@ -25,6 +25,14 @@ class HealthConnectPermissionCategoryTest {
     }
 
     @Test
+    fun mindfulnessIsItsOwnSwitchAndRecoveryDoesNotRequestIt() {
+        // RS-11h (H1): the mindfulness read has its own category, so the card can switch it and ask for it alone.
+        val mindful = HealthPermission.getReadPermission(androidx.health.connect.client.records.MindfulnessSessionRecord::class)
+        assertEquals(setOf(mindful), HealthConnectImporter.permissionsFor(setOf(ImportCategory.MINDFULNESS)))
+        assertFalse(mindful in HealthConnectImporter.permissionsFor(recovery))
+    }
+
+    @Test
     fun recoveryDoesNotRequestActivityOrBodyComposition() {
         val permissions = HealthConnectImporter.permissionsFor(recovery)
 

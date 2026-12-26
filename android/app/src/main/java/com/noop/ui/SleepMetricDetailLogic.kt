@@ -45,26 +45,23 @@ internal fun buildSleepMetricPoints(
     oneNeedAge: Int? = null,
     // R9c (#54): with V2-9 on, Consistency's page plots the tile's per-night bedtime score, not a duration spread.
     consistencyByNight: List<Pair<String, Double>>? = null,
+    // RS-8-04: optional manual base sleep need override (minutes; null/<=0 = automatic).
+    manualSleepNeedMin: Int? = null,
 ): List<Pair<String, Double>> {
     if (key == "consistency" && consistencyByNight != null && MetricsV2.on(V2Change.CONSISTENCY_PER_NIGHT)) {
         return consistencyByNight
     }
     val asleepByDay = if (oneNeed) days.associate { it.day to it.totalSleepMin } else emptyMap()
-    fun oneNeedMin(day: String): Double = oneSleepNeedHours(asleepByDay, LocalDate.parse(day), oneNeedAge) * 60.0
+    val effectiveManualNeedMin = manualSleepNeedMin?.takeIf { it > 0 && MetricsV2.on(V2Change.SLEEP_NEED_OVERRIDE) }
+    fun oneNeedMin(day: String): Double =
+        oneSleepNeedHours(asleepByDay, LocalDate.parse(day), oneNeedAge, effectiveManualNeedMin) * 60.0
     val needMin = max(450.0, days.mapNotNull { it.totalSleepMin?.takeIf { m -> m > 0.0 } }.average().let { if (it.isNaN()) 480.0 else it })
     if (key == "sleep_debt") {
-        val debtNeedMin = if (oneNeed && days.isNotEmpty()) oneNeedMin(days.last().day) else RestScorer.personalizedNeedHours(
-            days.mapNotNull { it.totalSleepMin?.let { minutes -> minutes / 60.0 } }, null,
-        ) * 60.0
         return SleepDebt.debtSeries(
-            series = days.map { day ->
-                day.day to SleepDebt.creditedSleepMin(
-                    day.totalSleepMin,
-                    napSleepMinByDay[day.day] ?: 0.0,
-                )
-            },
-            needHours = debtNeedMin / 60.0,
+            series = days.map { it.day to it.totalSleepMin },
+            napMinByDay = napSleepMinByDay,
             importedDebtMin = imported.debtMin,
+            manualNeedMin = effectiveManualNeedMin,
         )
     }
     return days.mapNotNull { d ->

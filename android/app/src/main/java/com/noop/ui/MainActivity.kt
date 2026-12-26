@@ -1,5 +1,7 @@
 package com.noop.ui
 
+import com.noop.ui.haptic.tapHaptics
+import androidx.compose.foundation.layout.Box
 import android.Manifest
 import android.content.Context
 import android.content.Intent
@@ -31,7 +33,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.window.Dialog
+import com.noop.ui.haptic.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.lifecycleScope
@@ -137,6 +139,26 @@ class MainActivity : ComponentActivity() {
         // K5: self-heal the scheduled Coach morning-brief job (no-op when off / already scheduled).
         runCatching { CoachBriefScheduler.reschedule(applicationContext) }
 
+        // RS-12f: recover cleanly if a previous restore was killed mid-copy before opening Room.
+        runCatching {
+            when (com.noop.data.DataBackup.recoverInterruptedRestoreIfNeeded(applicationContext)) {
+                com.noop.data.InterruptedRestoreOutcome.ROLLED_BACK -> BackupSyncPrefs.setInterruptedRestoreNotice(
+                    applicationContext,
+                    getString(R.string.rs12f_restore_interrupted_rolled_back),
+                )
+                com.noop.data.InterruptedRestoreOutcome.FAILED -> BackupSyncPrefs.setInterruptedRestoreNotice(
+                    applicationContext,
+                    getString(R.string.rs12f_restore_interrupted_failed),
+                )
+                else -> Unit
+            }
+        }
+        // RS-12f: clear the post-restore flag and trigger achievement sync alongside the rescheduled workers below.
+        if (launchPrefs.getBoolean("backup.postRestorePending", false)) {
+            launchPrefs.edit().putBoolean("backup.postRestorePending", false).apply()
+            runCatching { com.noop.analytics.AchievementSyncWorker.enqueue(applicationContext) }
+        }
+
         // Backup & Sync (#791): self-heal the daily auto-backup schedule (no-op when off / no folder),
         // and run a DEFERRED on-launch catch-up backup. Must-fix #4: the catch-up is gated on the toggle
         // being ON, runs fully off the main thread on Dispatchers.IO, and is launched AFTER the
@@ -171,7 +193,7 @@ class MainActivity : ComponentActivity() {
         if (ridgeShell) RidgeDeepLinks.offer(intent?.dataString)
         setContent {
             NoopTheme {
-                NoopRoot()
+                Box(Modifier.tapHaptics(), propagateMinConstraints = true) { NoopRoot() }
             }
         }
     }
@@ -754,6 +776,16 @@ object NoopPrefs {
         of(context).edit().putBoolean(KEY_APP_ICON_NAVY, navy).apply()
     }
 
+    /** RS-12g: "Count steps with this phone" — device-specific gap filler when the strap is off. */
+    const val KEY_PHONE_STEPS = "noop.phoneSteps"
+
+    fun phoneSteps(context: Context): Boolean =
+        of(context).getBoolean(KEY_PHONE_STEPS, false)
+
+    fun setPhoneSteps(context: Context, enabled: Boolean) {
+        of(context).edit().putBoolean(KEY_PHONE_STEPS, enabled).apply()
+    }
+
     /** #1839: hide the overlay bottom bar while scrolling down, restore it on scrolling up. Default
      *  ON (#1841). Only meaningful with the overlay layout, where the bar sits over content. */
     const val KEY_BOTTOM_BAR_AUTO_HIDE = "noop.bottomBarAutoHide"
@@ -1216,13 +1248,13 @@ object NoopPrefs {
 
     /** "Auto-detect workouts" (MVP, opt-in, on-device, NON-DESTRUCTIVE). When ON, NOOP scans the last
      *  day or two of strap HR for a sustained-elevated bout and surfaces ONE dismissible Today card
-     *  suggesting you save it, it NEVER creates a workout on its own (the user taps Save). Default OFF;
+     *  suggesting you save it, it NEVER creates a workout on its own (the user taps Save). On by default under the Ridge shell;
      *  when off no detection runs and no card shows, while existing workout history is retained. Mirrors
      *  macOS/iOS @AppStorage("autoDetectWorkouts"). */
     const val KEY_AUTO_DETECT_WORKOUTS = "noop.autoDetectWorkouts"
 
     fun autoDetectWorkouts(context: Context): Boolean =
-        of(context).getBoolean(KEY_AUTO_DETECT_WORKOUTS, false)
+        of(context).getBoolean(KEY_AUTO_DETECT_WORKOUTS, com.noop.BuildConfig.RIDGE_SHELL)
 
     fun setAutoDetectWorkouts(context: Context, enabled: Boolean) {
         of(context).edit().putBoolean(KEY_AUTO_DETECT_WORKOUTS, enabled).apply()

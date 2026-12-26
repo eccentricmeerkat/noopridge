@@ -4,6 +4,7 @@ import com.noop.R
 import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -97,6 +98,7 @@ fun InsightsHubScreen(vm: AppViewModel, onOpenJournal: () -> Unit = {}, onOpenIn
 
     var outcome by remember { mutableStateOf(InsightsOutcome.Recovery) }
     val ranked = remember(state, outcome) { hub.rankFor(state, outcome) }
+    val progress = remember(state, outcome) { hub.progressFor(state, outcome) }
     var view by remember { mutableStateOf(WmyView.MOVERS) }
     var doseId by remember { mutableStateOf<String?>(null) }
     val viewLabels = WmyView.entries.associateWith { stringResource(it.labelRes) }
@@ -135,11 +137,14 @@ fun InsightsHubScreen(vm: AppViewModel, onOpenJournal: () -> Unit = {}, onOpenIn
                     }
                     if (ranked.isEmpty()) {
                         item {
-                            com.noop.ui.RidgeAboutCard(
-                                stringResource(R.string.wmy_ridge_none_title),
-                                uiString(R.string.l10n_insights_hub_screen_not_enough_overlap_between_your_journal_0ebdd7a2) +
-                                    " ${outcome.outcomeName.lowercase(Locale.US)} yet. Keep logging. Each behaviour needs days both with and without it before NOOP can read its effect.",
-                            )
+                            if (progress.isNotEmpty()) {
+                                RidgeWmyProgressEmptyCard(progress, outcome)
+                            } else {
+                                com.noop.ui.RidgeAboutCard(
+                                    stringResource(R.string.wmy_ridge_none_title),
+                                    stringResource(R.string.wmy_ridge_none_body, outcome.outcomeName.lowercase(Locale.US), EffectRanker.minGroupForSignificance),
+                                )
+                            }
                         }
                     } else {
                         ranked.forEach { r -> item(key = r.behavior + outcome.name) { RidgeMoverCard(r, outcome) } }
@@ -163,7 +168,7 @@ fun InsightsHubScreen(vm: AppViewModel, onOpenJournal: () -> Unit = {}, onOpenIn
                                 label = { it.title }, fill = true,
                             )
                         }
-                        item(key = chosen.id) { DoseResponseCard(chosen) }
+                        item(key = chosen.id) { RidgeDoseResponseCard(chosen) }
                     }
                 }
                 WmyView.CORRELATION -> item { RidgeCorrelationView(vm) }
@@ -184,7 +189,7 @@ fun InsightsHubScreen(vm: AppViewModel, onOpenJournal: () -> Unit = {}, onOpenIn
         }
 
         // --- What moves your Charge -------------------------------------------
-        item { MoversSection(outcome = outcome, onOutcome = { outcome = it }, ranked = ranked) }
+        item { MoversSection(outcome = outcome, onOutcome = { outcome = it }, ranked = ranked, progress = progress) }
 
         item { Spacer(Modifier.height(Metrics.sectionGap - 20.dp)) }
 
@@ -197,12 +202,9 @@ fun InsightsHubScreen(vm: AppViewModel, onOpenJournal: () -> Unit = {}, onOpenIn
         item {
         NoopCard {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Overline("How to read this", color = Palette.textTertiary)
+                Overline(stringResource(R.string.wmy_ridge_how), color = Palette.textTertiary)
                 Text(
-                    uiString(R.string.l10n_insights_hub_screen_everything_here_is_a_pattern_in_ed2162a6) +
-                        " effect size and confidence, never a cause or a diagnosis. Population patterns " +
-                        "are shown as “typical” and are always overridden by your own data once " +
-                        "you have enough of it. Approximations, not WHOOP’s scores; not a medical device.",
+                    stringResource(R.string.wmy_ridge_how_body),
                     style = NoopType.footnote,
                     color = Palette.textTertiary,
                 )
@@ -219,6 +221,7 @@ private fun MoversSection(
     outcome: InsightsOutcome,
     onOutcome: (InsightsOutcome) -> Unit,
     ranked: List<RankedEffect>,
+    progress: List<BehaviourProgress> = emptyList(),
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(Metrics.gap)) {
         // Header then the outcome selector on its own row below it — on a ~360dp phone the pill
@@ -246,14 +249,19 @@ private fun MoversSection(
         }
 
         if (ranked.isEmpty()) {
-            NoopCard {
-                Text(
-                    uiString(R.string.l10n_insights_hub_screen_not_enough_overlap_between_your_journal_0ebdd7a2) +
-                        " ${outcome.outcomeName.lowercase(Locale.US)} yet. Keep logging. Each behaviour " +
-                        "needs days both with and without it before NOOP can read its effect.",
-                    style = NoopType.subhead,
-                    color = Palette.textTertiary,
-                )
+            if (progress.isNotEmpty()) {
+                WmyProgressEmptyCard(progress)
+            } else {
+                NoopCard {
+                    Text(
+                        uiString(R.string.l10n_insights_hub_screen_not_enough_overlap_between_your_journal_0ebdd7a2) +
+                            " ${outcome.outcomeName.lowercase(Locale.US)} yet. Keep logging. Each behaviour " +
+                            "needs at least ${EffectRanker.minGroupForSignificance} days with and " +
+                            "${EffectRanker.minGroupForSignificance} days without it before NOOP can compare.",
+                        style = NoopType.subhead,
+                        color = Palette.textTertiary,
+                    )
+                }
             }
         } else {
             // Fade + rise the ranked mover cards in sequence (mirrors iOS .staggeredAppear(index:)).
@@ -618,13 +626,14 @@ internal enum class InsightsOutcome(
     val key: String,
     val higherIsBetter: Boolean,
     val domain: DomainTheme,
+    val ridgeColor: Color,
     val pick: (DailyMetric) -> Double?,
     val format: (Double) -> String,
 ) {
-    Recovery("Charge", "Charge", "recovery", true, DomainTheme.Charge, { it.recovery }, { "${it.roundToInt()}%" }),
-    Hrv("HRV", "HRV", "hrv", true, DomainTheme.Rest, { it.avgHrv }, { "${it.roundToInt()} ms" }),
-    Sleep("Rest", "Rest", "sleep_performance", true, DomainTheme.Rest, { efficiencyPercent(it.efficiency) }, { "${it.roundToInt()}%" }),
-    Rhr("RHR", "Resting HR", "rhr", false, DomainTheme.Stress, { it.restingHr?.toDouble() }, { "${it.roundToInt()} bpm" });
+    Recovery("Charge", "Charge", "recovery", true, DomainTheme.Charge, Ridge.charge, { it.recovery }, { "${it.roundToInt()}%" }),
+    Hrv("HRV", "HRV", "hrv", true, DomainTheme.Rest, Ridge.dataHrv, { it.avgHrv }, { "${it.roundToInt()} ms" }),
+    Sleep("Rest", "Rest", "sleep_performance", true, DomainTheme.Rest, Ridge.rest, { efficiencyPercent(it.efficiency) }, { "${it.roundToInt()}%" }),
+    Rhr("RHR", "Resting HR", "rhr", false, DomainTheme.Stress, Ridge.dataHeart, { it.restingHr?.toDouble() }, { "${it.roundToInt()} bpm" });
 
     companion object {
         /** The order the Hub board lists the outcomes in (Charge, Rest, HRV, RHR). */
@@ -772,6 +781,215 @@ internal class InsightsHubViewModel {
         val outcomeDays = snapshot.outcomeByKey[outcome.key] ?: emptyMap()
         return EffectRanker.rank(snapshot.behaviours, snapshot.controls, outcomeDays, outcome.outcomeName)
     }
+
+    /** Per-behaviour progress toward the 5+5 minimum for behaviours not yet eligible for [outcome]. */
+    fun progressFor(snapshot: Snapshot, outcome: InsightsOutcome): List<BehaviourProgress> {
+        if (!snapshot.loaded) return emptyList()
+        val outcomeDays = snapshot.outcomeByKey[outcome.key] ?: emptyMap()
+        return computeBehaviourProgress(snapshot.behaviours, snapshot.controls, outcomeDays)
+    }
+}
+
+// MARK: - RS-8-05: Per-behaviour progress toward the 5+5 comparison gate
+
+/** How close one logged behaviour is to meeting [EffectRanker.minGroupForSignificance] on both arms. */
+internal data class BehaviourProgress(
+    val question: String,
+    val label: String,
+    val nWith: Int,
+    val nWithout: Int,
+    val minRequired: Int = EffectRanker.minGroupForSignificance,
+) {
+    val totalLogged: Int get() = nWith + nWithout
+    val needWith: Int get() = max(0, minRequired - nWith)
+    val needWithout: Int get() = max(0, minRequired - nWithout)
+    val remainingTotal: Int get() = needWith + needWithout
+    val isReady: Boolean get() = nWith >= minRequired && nWithout >= minRequired
+    val fraction: Float
+        get() = if (minRequired <= 0) 1f else {
+            (min(nWith, minRequired) + min(nWithout, minRequired)).toFloat() / (minRequired * 2f)
+        }
+}
+
+/** Human-friendly short label for a journal question (e.g. "Did you have caffeine late in the day?" -> "Caffeine"). */
+internal fun shortBehaviourLabel(question: String): String {
+    val q = question.lowercase(Locale.US)
+    return when {
+        q.contains("caffeine") || q.contains("coffee") -> "Caffeine"
+        q.contains("alcohol") || q.contains("drink") -> "Alcohol"
+        else -> question.trim().removeSuffix("?")
+    }
+}
+
+/** Plain-language progress line showing logged counts and how many more Yes / No days are needed. */
+internal fun behaviourProgressSummary(p: BehaviourProgress): String {
+    val daysWord = if (p.totalLogged == 1) "day" else "days"
+    val remaining = when {
+        p.isReady -> "Ready to compare."
+        p.needWith > 0 && p.needWithout > 0 ->
+            "${p.needWith} more ‘Yes’ ${if (p.needWith == 1) "day" else "days"} and " +
+                "${p.needWithout} more ‘No’ ${if (p.needWithout == 1) "day" else "days"} to go."
+        p.needWith > 0 ->
+            "${p.needWith} more ‘Yes’ ${if (p.needWith == 1) "day" else "days"} to go."
+        else ->
+            "${p.needWithout} more ‘No’ ${if (p.needWithout == 1) "day" else "days"} to go."
+    }
+    return "${p.label}: ${p.totalLogged} $daysWord logged (${p.nWith} Yes, ${p.nWithout} No). " +
+        "We need at least ${p.minRequired} days with and ${p.minRequired} days without to compare. $remaining"
+}
+
+/**
+ * Compute per-behaviour progress for every behaviour with at least 1 logged day that has not yet
+ * reached [minRequired] days on both arms across [EffectRanker.lagSet].
+ */
+internal fun computeBehaviourProgress(
+    behaviours: Map<String, Set<String>>,
+    controls: Map<String, Set<String>>,
+    outcomeDays: Map<String, Double>,
+    minRequired: Int = EffectRanker.minGroupForSignificance,
+): List<BehaviourProgress> {
+    val allQuestions = (behaviours.keys + controls.keys).sorted()
+    val out = ArrayList<BehaviourProgress>()
+    for (q in allQuestions) {
+        val withDays = behaviours[q].orEmpty()
+        val withoutDays = controls[q].orEmpty()
+        if (withDays.isEmpty() && withoutDays.isEmpty()) continue
+
+        var bestWith = 0
+        var bestWithout = 0
+        if (outcomeDays.isEmpty()) {
+            bestWith = withDays.size
+            bestWithout = withoutDays.size
+        } else {
+            var bestScore = -1
+            for (lag in EffectRanker.lagSet) {
+                val shifted = EffectRanker.shiftedOutcome(outcomeDays, lag)
+                val w = withDays.count { it in shifted }
+                val wo = withoutDays.count { it in shifted }
+                val score = min(w, wo) * 10_000 + (w + wo)
+                if (score > bestScore) {
+                    bestScore = score
+                    bestWith = w
+                    bestWithout = wo
+                }
+            }
+            // If logged days haven't paired with an outcome yet, fall back to raw logged counts so
+            // the user still sees their logged progress rather than 0/0.
+            if (bestWith == 0 && bestWithout == 0) {
+                bestWith = withDays.size
+                bestWithout = withoutDays.size
+            }
+        }
+
+        val item = BehaviourProgress(
+            question = q,
+            label = shortBehaviourLabel(q),
+            nWith = bestWith,
+            nWithout = bestWithout,
+            minRequired = minRequired,
+        )
+        if (!item.isReady) out.add(item)
+    }
+    return out.sortedWith(
+        compareByDescending<BehaviourProgress> { it.fraction }
+            .thenByDescending { it.totalLogged }
+            .thenBy { it.label },
+    )
+}
+
+@Composable
+internal fun RidgeWmyProgressEmptyCard(
+    progress: List<BehaviourProgress>,
+    outcome: InsightsOutcome,
+) {
+    com.noop.ui.ridge.GlassCard(
+        Modifier.fillMaxWidth(),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(18.dp),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(Ridge.space3)) {
+            com.noop.ui.ridge.RidgeEyebrow(stringResource(R.string.wmy_ridge_progress_eyebrow))
+            Text(
+                stringResource(R.string.wmy_ridge_progress_title, outcome.outcomeName.lowercase(Locale.US)),
+                style = RidgeType.titleSm.copy(fontSize = 18.sp, lineHeight = 22.sp),
+                color = Ridge.ink,
+            )
+            progress.take(6).forEachIndexed { idx, item ->
+                if (idx > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(Ridge.glassStroke))
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            item.label,
+                            style = RidgeType.body.copy(fontWeight = FontWeight.SemiBold, fontSize = 15.sp),
+                            color = Ridge.ink,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            stringResource(R.string.wmy_ridge_progress_counts, item.nWith, item.minRequired, item.nWithout),
+                            style = TRN_LEGEND,
+                            color = Ridge.inkMuted,
+                        )
+                    }
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(Ridge.radiusPill))
+                            .background(Ridge.glassFillStrong),
+                    ) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth(item.fraction.coerceIn(0f, 1f))
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(Ridge.radiusPill))
+                                .background(Ridge.brand),
+                        )
+                    }
+                    Text(
+                        behaviourProgressSummary(item),
+                        style = TRN_LEGEND.copy(lineHeight = 18.sp),
+                        color = Ridge.inkMuted,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WmyProgressEmptyCard(progress: List<BehaviourProgress>) {
+    NoopCard {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Overline("Building your comparisons", color = Palette.textTertiary)
+            progress.take(6).forEach { item ->
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(item.label, style = NoopType.headline, color = Palette.textPrimary, modifier = Modifier.weight(1f))
+                        Text(
+                            stringResource(R.string.wmy_ridge_progress_counts, item.nWith, item.minRequired, item.nWithout),
+                            style = NoopType.caption,
+                            color = Palette.textTertiary,
+                        )
+                    }
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(Palette.surfaceInset),
+                    ) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth(item.fraction.coerceIn(0f, 1f))
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(Palette.accent),
+                        )
+                    }
+                    Text(behaviourProgressSummary(item), style = NoopType.footnote, color = Palette.textTertiary)
+                }
+            }
+        }
+    }
 }
 
 // MARK: - Copy helpers
@@ -816,49 +1034,343 @@ private fun effectMagnitudeWord(d: Double): String = when {
 
 /** The page's three views (WhatMovesYou.dc.html): the ranked movers, the personal dose curves, and the pair correlations. */
 private enum class WmyView(val labelRes: Int) {
-    MOVERS(R.string.wmy_ridge_movers), DOSE(R.string.wmy_ridge_dose_pill), CORRELATION(R.string.wmy_ridge_corr_pill),
+    MOVERS(R.string.wmy_ridge_movers), DOSE(R.string.rs12p2_wmy_dose_tab), CORRELATION(R.string.wmy_ridge_corr_pill),
 }
 
 /** An eyebrow over a 24 dp serif heading, the board's section head on this page. */
 @Composable
-private fun RidgeWmyHeader(eyebrow: String, title: String) {
+internal fun RidgeWmyHeader(eyebrow: String, title: String) {
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         com.noop.ui.ridge.RidgeEyebrow(eyebrow)
         Text(title, style = RidgeType.titleSm.copy(fontSize = 24.sp, lineHeight = 28.sp), color = Ridge.ink)
     }
 }
 
+/** Dark inset stat tile matching `WhatMovesYou.dc.html` (`rgba(12, 22, 28, 0.4)`, 12 dp radius). */
+@Composable
+private fun RidgeWmyInsetTile(
+    modifier: Modifier,
+    label: String,
+    value: String,
+    caption: String,
+    valueColor: Color = Ridge.ink,
+    largeValue: Boolean = false,
+) {
+    Column(
+        modifier
+            .background(Ridge.bg000.copy(alpha = 0.40f), RoundedCornerShape(12.dp))
+            .padding(if (largeValue) 12.dp else 10.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            label.uppercase(Locale.getDefault()),
+            style = RidgeType.eyebrow.copy(fontSize = 9.sp, lineHeight = 12.sp, letterSpacing = 0.14.sp),
+            color = Ridge.inkSubtle,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            value,
+            style = if (largeValue) RidgeType.titleSm.copy(fontSize = 22.sp, lineHeight = 26.sp)
+            else RidgeType.titleSm.copy(fontSize = 18.sp, lineHeight = 22.sp),
+            color = valueColor,
+            maxLines = 1,
+        )
+        Text(
+            caption,
+            style = RidgeType.bodySm.copy(fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.Normal),
+            color = Ridge.inkSubtle,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
 /**
- * One mover on the board: the behaviour with its change chip and "next morning" chip, the sentence, and the three
- * tiles With, Without and Effect (d). The confidence word (Solid, Building, Calibrating) rides in the lag chip.
+ * One mover on the S12 board (`WhatMovesYou.dc.html`): outcome-tinted glass card, single-row header with
+ * behaviour name + inline serif delta and trailing lag chip, plain-English sentence, and three dark inset
+ * tiles (With, Without, Effect).
  */
 @Composable
-private fun RidgeMoverCard(r: RankedEffect, outcome: InsightsOutcome) {
+internal fun RidgeMoverCard(r: RankedEffect, outcome: InsightsOutcome) {
     val e = r.effect
     val good: Boolean? = if (e.delta == 0.0) null else (e.delta > 0) == outcome.higherIsBetter
-    val tone = when (good) { true -> Ridge.brand; false -> Ridge.stateLow; null -> Ridge.inkMuted }
-    val change = e.pctChange?.let { (if (e.delta >= 0) "+" else "−") + abs(it).roundToInt() + "%" }
-        ?: ((if (e.delta >= 0) "+" else "−") + String.format(Locale.US, "%.1f", abs(e.delta)))
-    val confidence = when (r.confidence) { ScoreConfidence.SOLID -> "Solid"; ScoreConfidence.BUILDING -> "Building"; ScoreConfidence.CALIBRATING -> "Calibrating" }
-    com.noop.ui.ridge.GlassCard(Modifier.fillMaxWidth(), contentPadding = androidx.compose.foundation.layout.PaddingValues(18.dp)) {
-        Column(verticalArrangement = Arrangement.spacedBy(Ridge.space3)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(r.behavior, style = RidgeType.body.copy(fontWeight = FontWeight.SemiBold, fontSize = 16.sp), color = Ridge.ink, modifier = Modifier.weight(1f))
-                Text(
-                    change, style = TRN_LEGEND.copy(fontWeight = FontWeight.SemiBold), color = tone, maxLines = 1,
-                    modifier = Modifier.clip(RoundedCornerShape(Ridge.radiusPill)).background(tone.copy(alpha = 0.14f)).padding(horizontal = 8.dp, vertical = 3.dp),
-                )
+    val exploratory = r.confidence == ScoreConfidence.CALIBRATING
+    val deltaColor = when {
+        good == false -> Ridge.stateDepleted
+        exploratory -> Ridge.stateModerate
+        good == true -> Ridge.brand
+        else -> Ridge.inkMuted
+    }
+    val arrow = if (e.delta > 0) "↑" else if (e.delta < 0) "↓" else "→"
+    val sign = if (e.delta >= 0) "+" else "−"
+    val change = e.pctChange?.let { "$arrow $sign${abs(it).roundToInt()}%" }
+        ?: "$arrow $sign${String.format(Locale.US, "%.1f", abs(e.delta)).removeSuffix(".0")}"
+    val withDays = if (e.nWith == 1) stringResource(R.string.rs12p2_wmy_day_one) else stringResource(R.string.rs12p2_wmy_days, e.nWith)
+    val withoutDays = if (e.nWithout == 1) stringResource(R.string.rs12p2_wmy_day_one) else stringResource(R.string.rs12p2_wmy_days, e.nWithout)
+    val magWord = effectMagnitudeWord(e.cohensD)
+    val magCaption = if (exploratory) stringResource(R.string.rs12p2_wmy_exploratory_suffix, magWord) else magWord
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .ridgeGlass(radius = Ridge.radiusLg, tint = outcome.ridgeColor, tintWash = 0.12f, tintBorder = 0.30f)
+            .padding(16.dp),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        r.behavior,
+                        style = RidgeType.body.copy(fontWeight = FontWeight.SemiBold, fontSize = 16.sp, lineHeight = 20.sp),
+                        color = Ridge.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Text(
+                        change,
+                        style = RidgeType.titleSm.copy(fontSize = 16.sp, lineHeight = 20.sp),
+                        color = deltaColor,
+                        maxLines = 1,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .height(26.dp)
+                        .clip(RoundedCornerShape(Ridge.radiusPill))
+                        .background(Ridge.glassFillStrong)
+                        .border(1.dp, Ridge.glassStroke, RoundedCornerShape(Ridge.radiusPill))
+                        .padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        r.leadLagText,
+                        style = TRN_LEGEND.copy(fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.SemiBold),
+                        color = Ridge.ink,
+                        maxLines = 1,
+                    )
+                }
             }
             Text(
-                stringResource(R.string.wmy_ridge_lag_conf, r.leadLagText, confidence), style = TRN_LEGEND.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold), color = Ridge.ink, maxLines = 1,
-                modifier = Modifier.clip(RoundedCornerShape(Ridge.radiusPill)).background(Ridge.glassFillStrong).padding(horizontal = 10.dp, vertical = 5.dp),
+                r.sentence(),
+                style = RidgeType.bodySm.copy(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Normal),
+                color = Ridge.inkMuted,
             )
-            Text(r.sentence(), style = RidgeType.bodySm.copy(fontSize = 14.sp, lineHeight = 20.sp), color = Ridge.inkMuted)
             Row(horizontalArrangement = Arrangement.spacedBy(Ridge.space2)) {
-                RidgeMoverTile(Modifier.weight(1f), uiString(R.string.l10n_insights_hub_screen_with_564f8c6e), outcome.format(e.meanWith), "n = ${e.nWith}", Ridge.ink)
-                RidgeMoverTile(Modifier.weight(1f), uiString(R.string.l10n_insights_hub_screen_without_cb735356), outcome.format(e.meanWithout), "n = ${e.nWithout}", Ridge.ink)
-                RidgeMoverTile(Modifier.weight(1f), stringResource(R.string.insights_effect_label), String.format(Locale.US, "d %.2f", e.cohensD), effectMagnitudeWord(e.cohensD), tone)
+                RidgeWmyInsetTile(
+                    Modifier.weight(1f),
+                    uiString(R.string.l10n_insights_hub_screen_with_564f8c6e),
+                    outcome.format(e.meanWith),
+                    withDays,
+                )
+                RidgeWmyInsetTile(
+                    Modifier.weight(1f),
+                    uiString(R.string.l10n_insights_hub_screen_without_cb735356),
+                    outcome.format(e.meanWithout),
+                    withoutDays,
+                )
+                RidgeWmyInsetTile(
+                    Modifier.weight(1f),
+                    stringResource(R.string.insights_effect_label),
+                    String.format(Locale.US, "d %.2f", e.cohensD),
+                    magCaption,
+                )
             }
+        }
+    }
+}
+
+/**
+ * S12 Ridge Dose-Response card (`WhatMovesYou.dc.html`): Playfair title + optional outlined confidence pill,
+ * plain-English summary, orange dose curve with selected-dose ring marker, gold-bordered prior banner when
+ * prior-dominated, segmented forecast stepper, and two dark inset projection tiles.
+ */
+@Composable
+internal fun RidgeDoseResponseCard(card: DoseCardData) {
+    val r = card.response
+    var previewDose by remember(card.id) { mutableStateOf(2.coerceAtMost(card.doseChoices.lastOrNull() ?: 0)) }
+    val fromDose = 1
+    val delta = r.delta(fromDose, previewDose)
+    val projected = card.latestOutcome?.let { max(0.0, min(card.outcomeCeiling, it + delta)) }
+    val stepLabel = if (previewDose <= 1) card.doseChoiceLabel(previewDose)
+    else "${card.doseChoiceLabel(previewDose)}${if (card.behavior == DosedBehavior.ALCOHOL) " drinks" else ""}"
+    val confLabel = when (r.confidence) {
+        ScoreConfidence.CALIBRATING -> stringResource(R.string.rs12p2_wmy_conf_calibrating)
+        ScoreConfidence.BUILDING -> stringResource(R.string.rs12p2_wmy_conf_building)
+        ScoreConfidence.SOLID -> stringResource(R.string.rs12p2_wmy_conf_solid)
+    }
+    val confColor = if (r.confidence == ScoreConfidence.CALIBRATING) Ridge.stateModerate else Ridge.brand
+    val displayTitle = if (card.behavior == DosedBehavior.CAFFEINE) stringResource(R.string.rs12p2_wmy_late_caffeine) else card.title
+    val loLabel = stringResource(if (card.behavior == DosedBehavior.ALCOHOL) R.string.rs12p2_wmy_dose_lo_alc else R.string.rs12p2_wmy_dose_lo_caf)
+    val hiLabel = stringResource(if (card.behavior == DosedBehavior.ALCOHOL) R.string.rs12p2_wmy_dose_hi_alc else R.string.rs12p2_wmy_dose_hi_caf)
+
+    com.noop.ui.ridge.GlassCard(
+        Modifier.fillMaxWidth(),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(18.dp),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(
+                    displayTitle,
+                    style = RidgeType.titleSm.copy(fontSize = 20.sp, lineHeight = 24.sp),
+                    color = Ridge.ink,
+                )
+                Box(
+                    modifier = Modifier
+                        .height(26.dp)
+                        .clip(RoundedCornerShape(Ridge.radiusPill))
+                        .border(1.dp, confColor.copy(alpha = 0.40f), RoundedCornerShape(Ridge.radiusPill))
+                        .padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        confLabel,
+                        style = TRN_LEGEND.copy(fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.SemiBold),
+                        color = confColor,
+                    )
+                }
+            }
+
+            Text(
+                r.sentence(),
+                style = RidgeType.bodySm.copy(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Normal),
+                color = Ridge.inkMuted,
+            )
+
+            RidgeDoseCurveChart(
+                points = r.curve,
+                selectedIndex = card.doseChoices.indexOf(previewDose).coerceAtLeast(0),
+                loLabel = loLabel,
+                hiLabel = hiLabel,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clearAndSetSemantics { contentDescription = curveDescription(card, r) },
+            )
+
+            if (r.priorDominated) {
+                val bannerShape = RoundedCornerShape(12.dp)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(bannerShape)
+                        .background(Ridge.stateModerate.copy(alpha = 0.08f))
+                        .border(1.dp, Ridge.stateModerate.copy(alpha = 0.35f), bannerShape)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    Text(
+                        stringResource(R.string.rs12p2_wmy_prior_banner),
+                        style = RidgeType.bodySm.copy(fontSize = 12.sp, lineHeight = 17.sp, fontWeight = FontWeight.Normal),
+                        color = Ridge.inkMuted,
+                    )
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                com.noop.ui.ridge.RidgeEyebrow(card.forecastOverline)
+                com.noop.ui.ridge.RidgeSegmentedPills(
+                    items = card.doseChoices,
+                    selected = previewDose,
+                    onSelect = { previewDose = it },
+                    label = { card.doseChoiceLabel(it) },
+                    fill = true,
+                )
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(Ridge.space2)) {
+                RidgeWmyInsetTile(
+                    modifier = Modifier.weight(1f),
+                    label = uiString(R.string.l10n_insights_hub_screen_per_extra_card_unitnoun_a92a5e91, card.unitNoun),
+                    value = signed(r.perUnit, card.outcomeSuffix),
+                    caption = stringResource(if (r.priorDominated) R.string.rs12p2_wmy_typical else R.string.rs12p2_wmy_your_data),
+                    valueColor = if (r.perUnit < 0) Ridge.stateLow else Ridge.brand,
+                    largeValue = true,
+                )
+                RidgeWmyInsetTile(
+                    modifier = Modifier.weight(1f),
+                    label = uiString(R.string.l10n_insights_hub_screen_tomorrow_s_card_outcomename_ad70b7f9, card.outcomeName),
+                    value = projected?.let { "${it.roundToInt()}${card.outcomeSuffix}" } ?: "—",
+                    caption = if (projected != null) stringResource(R.string.rs12p2_wmy_projected, stepLabel)
+                    else stringResource(R.string.rs12p2_wmy_needs_day),
+                    valueColor = Ridge.charge,
+                    largeValue = true,
+                )
+            }
+
+            if (card.timingProxy) {
+                Text(
+                    uiString(R.string.l10n_insights_hub_screen_dose_here_is_timing_later_in_1b1e9326),
+                    style = RidgeType.bodySm.copy(fontSize = 12.sp, lineHeight = 17.sp, fontWeight = FontWeight.Normal),
+                    color = Ridge.inkSubtle,
+                )
+            }
+        }
+    }
+}
+
+/** S12 dose curve plot (`WhatMovesYou.dc.html`): 100 dp plot + baseline, 2 dashed guides, orange curve, selected ring dot, and end labels. */
+@Composable
+private fun RidgeDoseCurveChart(
+    points: List<DoseCurvePoint>,
+    selectedIndex: Int,
+    loLabel: String,
+    hiLabel: String,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Canvas(modifier = Modifier.fillMaxWidth().height(104.dp)) {
+            if (points.isEmpty()) return@Canvas
+            val w = size.width
+            val h = size.height
+            val padX = 10.dp.toPx()
+            val topY = 16.dp.toPx()
+            val botY = h - 8.dp.toPx()
+            val midY = (topY + botY) / 2f
+
+            val dash = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 5.dp.toPx()))
+            drawLine(RidgeChart.band, Offset(0f, topY), Offset(w, topY), 1.dp.toPx(), pathEffect = dash)
+            drawLine(RidgeChart.band, Offset(0f, midY), Offset(w, midY), 1.dp.toPx(), pathEffect = dash)
+            drawLine(RidgeChart.axis, Offset(0f, botY), Offset(w, botY), 1.dp.toPx())
+
+            val minVal = min(0.0, points.minOf { it.outcomeDelta })
+            val maxVal = max(0.0, points.maxOf { it.outcomeDelta })
+            val span = (maxVal - minVal).takeIf { it > 1e-6 } ?: 1.0
+            val n = max(1, points.size - 1)
+            fun xFor(i: Int): Float = padX + (i.toFloat() / n) * (w - 2f * padX)
+            fun yFor(v: Double): Float {
+                val frac = ((v - minVal) / span).coerceIn(0.0, 1.0).toFloat()
+                return botY - frac * (botY - topY)
+            }
+
+            val path = Path().apply {
+                points.forEachIndexed { i, pt ->
+                    val x = xFor(i)
+                    val y = yFor(pt.outcomeDelta)
+                    if (i == 0) moveTo(x, y) else lineTo(x, y)
+                }
+            }
+            drawPath(
+                path = path,
+                color = Ridge.stateLow,
+                style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round),
+            )
+            val sel = selectedIndex.coerceIn(0, points.lastIndex)
+            val cx = xFor(sel)
+            val cy = yFor(points[sel].outcomeDelta)
+            drawCircle(Ridge.bg100, radius = 6.dp.toPx(), center = Offset(cx, cy))
+            drawCircle(Ridge.ink, radius = 6.dp.toPx(), center = Offset(cx, cy), style = Stroke(width = 2.5.dp.toPx()))
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(loLabel, style = RidgeType.bodySm.copy(fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.Normal), color = Ridge.inkSubtle)
+            Text(hiLabel, style = RidgeType.bodySm.copy(fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.Normal), color = Ridge.inkSubtle)
         }
     }
 }

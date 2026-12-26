@@ -1,6 +1,6 @@
 {
   "_readme": "SHARED Room<->GRDB SCHEMA ORACLE (#775). Two byte-identical copies: Packages/WhoopStore/Tests/WhoopStoreTests/Resources/schema_oracle.json and android/app/src/test/resources/schema_oracle.json. SchemaOracleTests.swift compares GRDB's PRAGMA table_info/index_list against it; SchemaOracleTest.kt compares Room's exported schema JSON against it. `columns` is the iOS/GRDB shape in GRDB column order (macOS is the reference implementation); every way Android differs is spelled out in an `android` / `iosAbsent` / `androidColumnOrder` override naming a key in `divergenceReasons`. Adding a column, reordering one, or changing a type/nullability on one platform only fails both suites until it is either fixed or written down here.",
-  "roomVersion": 41,
+  "roomVersion": 47,
   "grdbMigrations": [
     "v1",
     "v2",
@@ -51,16 +51,88 @@
     "v47-rr-whoop5-fill"
   ],
   "divergenceReasons": {
+    "achievement-table-android-only": "RIDGE-S12 ANDROID-ONLY TABLE (R2-S12-02): `achievement` was added in Room MIGRATION_45_46 for earned badges, progress, best value, and silent-backfill notification state; GRDB has no twin yet.",
     "android-orphan-synced-column": "REAL COLUMN DRIFT: `synced` exists on Android only. GRDB's v10 note is explicit that stepSample gets no `synced` column ('unused; see StreamStore'), and v12's ppgHrSample never had one either; the Room entities copied the flag from the older per-second entities. Nothing reads it on Android \u2014 the per-row upload flag belongs to an upload path that does not exist there \u2014 so it is dead width, not divergent data. Removing it needs a Room table rebuild.",
     "battery-alter-append-order": "REAL COLUMN-ORDER DRIFT (CLAUDE.md: 'column order in a Room CREATE TABLE must match the entity field order'). GRDB appended `synced` (v5) then `charging` (v6) with ALTER TABLE, which can only append; the Room entity declares `charging` before `synced`. Same columns, same types, different positions \u2014 so any positional copy (INSERT INTO battery SELECT * FROM \u2026) swaps them. Fixing it means reordering the Room entity's fields, which changes Room's identity hash and therefore needs a version bump plus a no-op migration.",
+    "food-tables-android-only": "RIDGE-S4 ANDROID-ONLY TABLES (R2-S4-02): `foodEntry` and `foodDay` were added in Room MIGRATION_42_43 to cache Health Connect nutrition records locally; GRDB has no twin yet.",
+    "goal-tables-android-only": "RIDGE-S8 ANDROID-ONLY TABLES (R2-S8-01): `goal`, `goalPeriod`, and `goalEvent` were added in Room MIGRATION_44_45 for Goals core; GRDB has no twin yet.",
     "grdb-boolean-affinity": "GRDB's .boolean column type is declared BOOLEAN, which SQLite gives NUMERIC affinity; Room maps Kotlin Boolean to INTEGER. For the 0/1 values both sides write, NUMERIC and INTEGER affinity store bit-identical INTEGERs, so a .noopbak round-trips. Closing it means a GRDB table rebuild.",
+    "lift-set-rs12d-columns-android-only": "RS-12d ANDROID-ONLY COLUMNS: `setType`, `supersetId`, `targetReps`, `targetWeightKg`, and `equipment` were added to `liftSet` in Room MIGRATION_46_47 for Strength workout detail; GRDB has no twin yet.",
     "paired-device-alter-append-order": "REAL COLUMN-ORDER DRIFT, same shape as battery. GRDB's v16-paired-device-peripheral appended `peripheralId` at the end; the Room entity declares it fifth, between `nickname` and `sourceKind`.",
     "ppg-hr-bpm-integer-on-android": "AFFINITY DRIFT, and NOT a data consequence: ppgHrSample.bpm is declared REAL on iOS and INTEGER on Android \u2014 but only the SQLITE COLUMN differs. The ROW type is `Int` on both sides: Swift's `PpgHrSample.bpm` is `Int`, carrying the comment 'the same Int domain as the measured HRSample.bpm and the Android PpgHr.Estimate.bpm, so the stored value and type match across platforms (#219)'. Both platforms also round to whole bpm before that \u2014 Swift `(fsD * 60 / refinedLag).rounded()` then `Int(est.bpm)`, Kotlin `Math.round(fsD * 60 / refinedLag).toInt()` \u2014 and the read path (`CAST(ROUND(p.bpm) AS INTEGER)`) rounds again, a no-op on a whole number. There is one writer and one construction site on each side. So REAL holds the same whole numbers INTEGER does and NO value differs. Recorded because the DECLARED affinity genuinely diverges, and a bpm that ever became fractional would then diverge silently; closing it means a GRDB table rebuild. Deliberately NOT the decoder-oracle (#869) class \u2014 that caught a real value divergence.",
     "room-omits-sql-default": "GRDB declares these columns NOT NULL DEFAULT 0; Room emits NOT NULL with no SQL DEFAULT, because a Kotlin constructor default never reaches the schema (only @ColumnInfo(defaultValue=) does). Both sides are NOT NULL and both always name the column on insert, so no row differs; an INSERT that omitted the column would fail on Android and get 0 on iOS. Closing it means adding @ColumnInfo(defaultValue = \"0\") plus a Room version bump, since the generated CREATE TABLE \u2014 and therefore Room's identity hash \u2014 changes.",
+    "sleep-zone-id-android-only": "REAL COLUMN DRIFT (RS-8-06): `sleepSession.zoneId` (nullable TEXT storing the sleeper's ZoneId for that night) was added in Room MIGRATION_41_42 and has no GRDB twin yet. GrdbBackupMerge copies only shared columns and leaves `zoneId` null on imported GRDB rows, which fall back to source/device timezone.",
     "sqlite-text-pk-nullable": "GRDB writes `id TEXT PRIMARY KEY`; SQLite's legacy quirk leaves a non-INTEGER PRIMARY KEY column NULLable, so PRAGMA reports notnull=0. Room writes `id TEXT NOT NULL, PRIMARY KEY(id)`. Every writer on both platforms supplies a non-null id, so no stored row differs. Closing it means a GRDB table rebuild.",
     "workout-route-polyline-android-only": "REAL COLUMN DRIFT \u2014 literally the case #775 was filed about: `workout.routePolyline` (encoded GPS route) was added by Room MIGRATION_3_4 and has no GRDB twin. A .noopbak exported from Android carries a column iOS's `workout` table cannot receive."
   },
   "tables": {
+    "achievement": {
+      "platform": "android_only",
+      "reason": "Ridge-S12 achievements (Room MIGRATION_45_46). Android-only until iOS adds its GRDB twin.",
+      "columns": [
+        {
+          "name": "id",
+          "affinity": "TEXT",
+          "notNull": true,
+          "default": null
+        },
+        {
+          "name": "tier",
+          "affinity": "TEXT",
+          "notNull": true,
+          "default": null
+        },
+        {
+          "name": "unlockedAt",
+          "affinity": "INTEGER",
+          "notNull": false,
+          "default": null
+        },
+        {
+          "name": "progress",
+          "affinity": "REAL",
+          "notNull": true,
+          "default": null
+        },
+        {
+          "name": "bestValue",
+          "affinity": "REAL",
+          "notNull": false,
+          "default": null
+        },
+        {
+          "name": "notified",
+          "affinity": "INTEGER",
+          "notNull": true,
+          "default": null
+        },
+        {
+          "name": "updatedAt",
+          "affinity": "INTEGER",
+          "notNull": true,
+          "default": null
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "indices": [
+        {
+          "name": "idx_achievement_tier",
+          "unique": false,
+          "columns": [
+            "tier"
+          ]
+        },
+        {
+          "name": "idx_achievement_unlockedAt",
+          "unique": false,
+          "columns": [
+            "unlockedAt"
+          ]
+        }
+      ]
+    },
     "appleDaily": {
       "platform": "both",
       "columns": [
@@ -625,6 +697,482 @@
         "deviceId",
         "ts",
         "kind"
+      ],
+      "indices": []
+    },
+    "foodDay": {
+      "platform": "android_only",
+      "columns": [
+        {
+          "name": "day",
+          "affinity": "TEXT",
+          "notNull": true,
+          "default": null,
+          "iosAbsent": true,
+          "divergence": "food-tables-android-only"
+        },
+        {
+          "name": "energyKcal",
+          "affinity": "REAL",
+          "notNull": true,
+          "default": null,
+          "iosAbsent": true,
+          "divergence": "food-tables-android-only"
+        },
+        {
+          "name": "proteinG",
+          "affinity": "REAL",
+          "notNull": true,
+          "default": null,
+          "iosAbsent": true,
+          "divergence": "food-tables-android-only"
+        },
+        {
+          "name": "carbsG",
+          "affinity": "REAL",
+          "notNull": true,
+          "default": null,
+          "iosAbsent": true,
+          "divergence": "food-tables-android-only"
+        },
+        {
+          "name": "fatG",
+          "affinity": "REAL",
+          "notNull": true,
+          "default": null,
+          "iosAbsent": true,
+          "divergence": "food-tables-android-only"
+        },
+        {
+          "name": "fibreG",
+          "affinity": "REAL",
+          "notNull": true,
+          "default": null,
+          "iosAbsent": true,
+          "divergence": "food-tables-android-only"
+        },
+        {
+          "name": "sugarG",
+          "affinity": "REAL",
+          "notNull": true,
+          "default": null,
+          "iosAbsent": true,
+          "divergence": "food-tables-android-only"
+        },
+        {
+          "name": "sodiumMg",
+          "affinity": "REAL",
+          "notNull": true,
+          "default": null,
+          "iosAbsent": true,
+          "divergence": "food-tables-android-only"
+        },
+        {
+          "name": "caffeineMg",
+          "affinity": "REAL",
+          "notNull": true,
+          "default": null,
+          "iosAbsent": true,
+          "divergence": "food-tables-android-only"
+        },
+        {
+          "name": "mealCount",
+          "affinity": "INTEGER",
+          "notNull": true,
+          "default": null,
+          "iosAbsent": true,
+          "divergence": "food-tables-android-only"
+        },
+        {
+          "name": "sourcePackages",
+          "affinity": "TEXT",
+          "notNull": true,
+          "default": null,
+          "iosAbsent": true,
+          "divergence": "food-tables-android-only"
+        },
+        {
+          "name": "updatedAt",
+          "affinity": "INTEGER",
+          "notNull": true,
+          "default": null,
+          "iosAbsent": true,
+          "divergence": "food-tables-android-only"
+        }
+      ],
+      "primaryKey": [
+        "day"
+      ],
+      "indices": []
+    },
+    "foodEntry": {
+      "platform": "android_only",
+      "columns": [
+        {
+          "name": "hcRecordId",
+          "affinity": "TEXT",
+          "notNull": true,
+          "default": null,
+          "iosAbsent": true,
+          "divergence": "food-tables-android-only"
+        },
+        {
+          "name": "day",
+          "affinity": "TEXT",
+          "notNull": true,
+          "default": null,
+          "iosAbsent": true,
+          "divergence": "food-tables-android-only"
+        },
+        {
+          "name": "startTs",
+          "affinity": "INTEGER",
+          "notNull": true,
+          "default": null,
+          "iosAbsent": true,
+          "divergence": "food-tables-android-only"
+        },
+        {
+          "name": "endTs",
+          "affinity": "INTEGER",
+          "notNull": true,
+          "default": null,
+          "iosAbsent": true,
+          "divergence": "food-tables-android-only"
+        },
+        {
+          "name": "mealType",
+          "affinity": "INTEGER",
+          "notNull": true,
+          "default": null,
+          "iosAbsent": true,
+          "divergence": "food-tables-android-only"
+        },
+        {
+          "name": "name",
+          "affinity": "TEXT",
+          "notNull": false,
+          "default": null,
+          "iosAbsent": true,
+          "divergence": "food-tables-android-only"
+        },
+        {
+          "name": "energyKcal",
+          "affinity": "REAL",
+          "notNull": false,
+          "default": null,
+          "iosAbsent": true,
+          "divergence": "food-tables-android-only"
+        },
+        {
+          "name": "proteinG",
+          "affinity": "REAL",
+          "notNull": false,
+          "default": null,
+          "iosAbsent": true,
+          "divergence": "food-tables-android-only"
+        },
+        {
+          "name": "carbsG",
+          "affinity": "REAL",
+          "notNull": false,
+          "default": null,
+          "iosAbsent": true,
+          "divergence": "food-tables-android-only"
+        },
+        {
+          "name": "fatG",
+          "affinity": "REAL",
+          "notNull": false,
+          "default": null,
+          "iosAbsent": true,
+          "divergence": "food-tables-android-only"
+        },
+        {
+          "name": "fibreG",
+          "affinity": "REAL",
+          "notNull": false,
+          "default": null,
+          "iosAbsent": true,
+          "divergence": "food-tables-android-only"
+        },
+        {
+          "name": "sugarG",
+          "affinity": "REAL",
+          "notNull": false,
+          "default": null,
+          "iosAbsent": true,
+          "divergence": "food-tables-android-only"
+        },
+        {
+          "name": "sodiumMg",
+          "affinity": "REAL",
+          "notNull": false,
+          "default": null,
+          "iosAbsent": true,
+          "divergence": "food-tables-android-only"
+        },
+        {
+          "name": "caffeineMg",
+          "affinity": "REAL",
+          "notNull": false,
+          "default": null,
+          "iosAbsent": true,
+          "divergence": "food-tables-android-only"
+        },
+        {
+          "name": "micronutrientsJson",
+          "affinity": "TEXT",
+          "notNull": false,
+          "default": null,
+          "iosAbsent": true,
+          "divergence": "food-tables-android-only"
+        },
+        {
+          "name": "sourcePackage",
+          "affinity": "TEXT",
+          "notNull": true,
+          "default": null,
+          "iosAbsent": true,
+          "divergence": "food-tables-android-only"
+        },
+        {
+          "name": "updatedAt",
+          "affinity": "INTEGER",
+          "notNull": true,
+          "default": null,
+          "iosAbsent": true,
+          "divergence": "food-tables-android-only"
+        }
+      ],
+      "primaryKey": [
+        "hcRecordId"
+      ],
+      "indices": [
+        {
+          "name": "idx_foodEntry_day",
+          "unique": false,
+          "columns": [
+            "day"
+          ]
+        }
+      ]
+    },
+    "goal": {
+      "platform": "android_only",
+      "reason": "Ridge-S8 goals core (Room MIGRATION_44_45). Android-only until iOS adds its GRDB twin.",
+      "columns": [
+        {
+          "name": "id",
+          "affinity": "TEXT",
+          "notNull": true,
+          "default": null
+        },
+        {
+          "name": "kind",
+          "affinity": "TEXT",
+          "notNull": true,
+          "default": null
+        },
+        {
+          "name": "parentGoalId",
+          "affinity": "TEXT",
+          "notNull": false,
+          "default": null
+        },
+        {
+          "name": "title",
+          "affinity": "TEXT",
+          "notNull": true,
+          "default": null
+        },
+        {
+          "name": "metricKey",
+          "affinity": "TEXT",
+          "notNull": true,
+          "default": null
+        },
+        {
+          "name": "comparator",
+          "affinity": "TEXT",
+          "notNull": true,
+          "default": null
+        },
+        {
+          "name": "target",
+          "affinity": "REAL",
+          "notNull": true,
+          "default": null
+        },
+        {
+          "name": "unit",
+          "affinity": "TEXT",
+          "notNull": true,
+          "default": null
+        },
+        {
+          "name": "cadence",
+          "affinity": "TEXT",
+          "notNull": true,
+          "default": null
+        },
+        {
+          "name": "mode",
+          "affinity": "TEXT",
+          "notNull": false,
+          "default": null
+        },
+        {
+          "name": "startDate",
+          "affinity": "TEXT",
+          "notNull": true,
+          "default": null
+        },
+        {
+          "name": "endDate",
+          "affinity": "TEXT",
+          "notNull": false,
+          "default": null
+        },
+        {
+          "name": "status",
+          "affinity": "TEXT",
+          "notNull": true,
+          "default": null
+        },
+        {
+          "name": "sortOrder",
+          "affinity": "INTEGER",
+          "notNull": true,
+          "default": null
+        },
+        {
+          "name": "createdAt",
+          "affinity": "INTEGER",
+          "notNull": true,
+          "default": null
+        },
+        {
+          "name": "updatedAt",
+          "affinity": "INTEGER",
+          "notNull": true,
+          "default": null
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "indices": [
+        {
+          "name": "idx_goal_kind_status",
+          "unique": false,
+          "columns": [
+            "kind",
+            "status"
+          ]
+        },
+        {
+          "name": "idx_goal_parentGoalId",
+          "unique": false,
+          "columns": [
+            "parentGoalId"
+          ]
+        }
+      ]
+    },
+    "goalEvent": {
+      "platform": "android_only",
+      "reason": "Ridge-S8 goals core (Room MIGRATION_44_45). Android-only until iOS adds its GRDB twin.",
+      "columns": [
+        {
+          "name": "id",
+          "affinity": "TEXT",
+          "notNull": true,
+          "default": null
+        },
+        {
+          "name": "goalId",
+          "affinity": "TEXT",
+          "notNull": true,
+          "default": null
+        },
+        {
+          "name": "type",
+          "affinity": "TEXT",
+          "notNull": true,
+          "default": null
+        },
+        {
+          "name": "at",
+          "affinity": "INTEGER",
+          "notNull": true,
+          "default": null
+        },
+        {
+          "name": "metaJson",
+          "affinity": "TEXT",
+          "notNull": false,
+          "default": null
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "indices": [
+        {
+          "name": "idx_goalEvent_goalId_at",
+          "unique": false,
+          "columns": [
+            "goalId",
+            "at"
+          ]
+        }
+      ]
+    },
+    "goalPeriod": {
+      "platform": "android_only",
+      "reason": "Ridge-S8 goals core (Room MIGRATION_44_45). Android-only until iOS adds its GRDB twin.",
+      "columns": [
+        {
+          "name": "goalId",
+          "affinity": "TEXT",
+          "notNull": true,
+          "default": null
+        },
+        {
+          "name": "periodStart",
+          "affinity": "TEXT",
+          "notNull": true,
+          "default": null
+        },
+        {
+          "name": "periodEnd",
+          "affinity": "TEXT",
+          "notNull": true,
+          "default": null
+        },
+        {
+          "name": "value",
+          "affinity": "REAL",
+          "notNull": false,
+          "default": null
+        },
+        {
+          "name": "met",
+          "affinity": "INTEGER",
+          "notNull": true,
+          "default": null
+        },
+        {
+          "name": "updatedAt",
+          "affinity": "INTEGER",
+          "notNull": true,
+          "default": null
+        }
+      ],
+      "primaryKey": [
+        "goalId",
+        "periodStart"
       ],
       "indices": []
     },
@@ -1290,6 +1838,46 @@
           "affinity": "TEXT",
           "notNull": false,
           "default": null
+        },
+        {
+          "name": "setType",
+          "affinity": "TEXT",
+          "notNull": false,
+          "default": null,
+          "iosAbsent": true,
+          "divergence": "lift-set-rs12d-columns-android-only"
+        },
+        {
+          "name": "supersetId",
+          "affinity": "TEXT",
+          "notNull": false,
+          "default": null,
+          "iosAbsent": true,
+          "divergence": "lift-set-rs12d-columns-android-only"
+        },
+        {
+          "name": "targetReps",
+          "affinity": "INTEGER",
+          "notNull": false,
+          "default": null,
+          "iosAbsent": true,
+          "divergence": "lift-set-rs12d-columns-android-only"
+        },
+        {
+          "name": "targetWeightKg",
+          "affinity": "REAL",
+          "notNull": false,
+          "default": null,
+          "iosAbsent": true,
+          "divergence": "lift-set-rs12d-columns-android-only"
+        },
+        {
+          "name": "equipment",
+          "affinity": "TEXT",
+          "notNull": false,
+          "default": null,
+          "iosAbsent": true,
+          "divergence": "lift-set-rs12d-columns-android-only"
         }
       ],
       "primaryKey": [
@@ -1457,6 +2045,97 @@
             "deviceId",
             "key",
             "day"
+          ]
+        }
+      ]
+    },
+    "mindSession": {
+      "platform": "android_only",
+      "reason": "Ridge-S5 mindfulness and breathing sessions (Room MIGRATION_42_43). Android-only until iOS adds its GRDB twin.",
+      "columns": [
+        {
+          "name": "id",
+          "affinity": "TEXT",
+          "notNull": true,
+          "default": null
+        },
+        {
+          "name": "day",
+          "affinity": "TEXT",
+          "notNull": true,
+          "default": null
+        },
+        {
+          "name": "startedAt",
+          "affinity": "INTEGER",
+          "notNull": true,
+          "default": null
+        },
+        {
+          "name": "endedAt",
+          "affinity": "INTEGER",
+          "notNull": true,
+          "default": null
+        },
+        {
+          "name": "durationSec",
+          "affinity": "INTEGER",
+          "notNull": true,
+          "default": null
+        },
+        {
+          "name": "kind",
+          "affinity": "TEXT",
+          "notNull": true,
+          "default": null
+        },
+        {
+          "name": "protocolId",
+          "affinity": "TEXT",
+          "notNull": false,
+          "default": null
+        },
+        {
+          "name": "source",
+          "affinity": "TEXT",
+          "notNull": true,
+          "default": null
+        },
+        {
+          "name": "hcRecordId",
+          "affinity": "TEXT",
+          "notNull": false,
+          "default": null
+        },
+        {
+          "name": "clientRecordId",
+          "affinity": "TEXT",
+          "notNull": false,
+          "default": null
+        },
+        {
+          "name": "createdAt",
+          "affinity": "INTEGER",
+          "notNull": true,
+          "default": null
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "indices": [
+        {
+          "name": "idx_mindSession_day",
+          "unique": false,
+          "columns": [
+            "day"
+          ]
+        },
+        {
+          "name": "idx_mindSession_hcRecordId",
+          "unique": false,
+          "columns": [
+            "hcRecordId"
           ]
         }
       ]
@@ -2053,6 +2732,14 @@
           "affinity": "INTEGER",
           "notNull": false,
           "default": null
+        },
+        {
+          "name": "zoneId",
+          "affinity": "TEXT",
+          "notNull": false,
+          "default": null,
+          "iosAbsent": true,
+          "divergence": "sleep-zone-id-android-only"
         }
       ],
       "primaryKey": [

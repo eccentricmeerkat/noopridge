@@ -907,9 +907,4 @@ object Calories {
         )
         return e.copy(restingKcal = rate * windowSeconds.coerceAtLeast(0.0))
     }
-
-    /** RS-4c: the day's Calories: resting energy plus the LARGER of the heart-rate activity estimate and the phone's
-     *  own Active Energy (Health Connect), so a walking day the heart rate barely shows still counts. */
-    fun dayTotal(e: DayEnergyEstimate, phoneActiveKcal: Double?): Double =
-        e.restingKcal + maxOf(e.activeKcal, phoneActiveKcal?.takeIf { it > 0.0 } ?: 0.0)
 }

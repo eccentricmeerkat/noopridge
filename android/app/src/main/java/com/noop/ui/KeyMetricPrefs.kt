@@ -41,7 +41,7 @@ enum class KeyMetric(val raw: String, @StringRes val titleRes: Int, val catalogK
     // B2-X: one opt-in tile per further chartable metric in [MetricCatalog] (never in [defaultOrder], so no saved layout
     // and no fresh install changes). The tile's value, trend and tap come from the catalogue entry named by catalogKey.
     SDNN("sdnn", R.string.cat_ridge_sdnn, "sdnn"),
-    AVG_HR("avgHr", R.string.explore_metric_average_heart_rate, "avg_hr"),
+    AVG_HR("avgHr", R.string.today_metric_avg_hr, "avg_hr"),
     MAX_HR_DAY("maxHrDay", R.string.explore_metric_max_heart_rate, "max_hr"),
     STRESS("stress", R.string.cat_ridge_stress, "stress"),
     SLEEP_HOURS("sleepHours", R.string.l10n_trends_explore_screen_sleep_3cac34e6, "sleep"),

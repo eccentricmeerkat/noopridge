@@ -1,5 +1,8 @@
 package com.noop.ui
 
+import androidx.compose.ui.Alignment
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -28,7 +31,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
+import com.noop.ui.haptic.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.noop.R
 import com.noop.data.ImportProgress
@@ -90,11 +93,15 @@ internal fun BackupImportProgressCard(p: ImportProgress, stageStartedAtMs: Long,
             .padding(Ridge.space6),
         verticalArrangement = Arrangement.spacedBy(Ridge.space3),
     ) {
-        Text(
-            stringResource(R.string.import_progress_title),
-            style = RidgeType.titleSm, color = Ridge.ink,
-            modifier = Modifier.semantics { heading() },
-        )
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                stringResource(R.string.import_progress_title),
+                style = RidgeType.titleSm, color = Ridge.ink,
+                modifier = Modifier.weight(1f).semantics { heading() },
+            )
+            // Some steps have no byte count and the bar holds still; the spinner shows the import is still running.
+            CircularProgressIndicator(Modifier.padding(start = Ridge.space3).size(22.dp), color = Ridge.brand, strokeWidth = 2.5.dp)
+        }
         Text(stepLine, style = RidgeType.listTitle, color = Ridge.ink)
         SegmentedBar(p, Modifier.semantics { contentDescription = stepLine })
 

@@ -28,26 +28,60 @@ class RidgeHubTest {
 
     @Test
     fun bodyMoreIsTheBoardsBodyToolsPage() {
-        // BodyMore.dc.html: "Body" over "More", then one "Body tools" card whose rows carry the board's icon, hue and
-        // one-line subtitle. Cycle awareness is the board's fourth row; the app has no Cycle surface yet, so the page
-        // carries the three tools it can open.
+        // BodyMore.dc.html: "Body" over "More", then one "Body tools" card with Lab book, Hydration, Cycle, Rhythm, Interval timer.
         assertEquals(R.string.more_group_body, HubSection.BODY_MORE.eyebrowRes)
         assertEquals(R.string.nav_hub, HubSection.ABOUT.eyebrowRes)
 
-        val groups = hubSection(HubSection.BODY_MORE, hydrationSub = "1,250 ml today")
+        val groups = hubSection(
+            HubSection.BODY_MORE,
+            hydrationSub = "1,250 ml today",
+            cycleSub = "Off · private, on-device",
+        )
         assertEquals(listOf(R.string.hub_body_tools), groups.map { it.headerRes })
         val rows = groups.single().rows
         assertEquals(
-            listOf(Destination.LabBook, Destination.Hydration, Destination.Rhythm),
+            listOf(Destination.LabBook, Destination.Hydration, Destination.Cycle, Destination.Rhythm, Destination.Intervals),
             rows.mapNotNull { (it.target as? HubTarget.Screen)?.dest },
         )
         assertTrue("Every Body tools row takes the board's menu icon", rows.all { it.icon != null })
         assertEquals(R.string.hub_lab_book_sub, rows[0].subtitleRes)
-        assertEquals(R.string.hub_rhythm_sub, rows[2].subtitleRes)
-        // The Hydration row's subtitle is supplied per composition — today's total when tracking is on, the board's off
-        // line when it is not — and none until the first read lands.
         assertEquals("1,250 ml today", rows[1].subtitle)
+        assertEquals("Off · private, on-device", rows[2].subtitle)
+        assertEquals(R.string.hub_rhythm_sub, rows[3].subtitleRes)
         assertNull(hubSection(HubSection.BODY_MORE).single().rows[1].subtitle)
+    }
+
+    @Test
+    fun hub2LayoutMatchesBoardAndDecisions() {
+        val groups = ridgeHubGroups(devicesSub = "WHOOP 4.0", profileSub = "Alex · body details, units")
+        val insights = groups[0].rows.mapNotNull { (it.target as? HubTarget.Screen)?.dest }
+        assertEquals(
+            listOf(Destination.Insights, Destination.InsightsHub, Destination.Explore, Destination.Peers),
+            insights,
+        )
+
+        val bodyScreens = groups[1].rows.mapNotNull { (it.target as? HubTarget.Screen)?.dest }
+        assertEquals(
+            listOf(Destination.Food, Destination.Mind, Destination.MuscleMap, Destination.Live, Destination.Workouts),
+            bodyScreens,
+        )
+        val bodySections = groups[1].rows.mapNotNull { (it.target as? HubTarget.Section)?.key }
+        assertEquals(listOf(HubSection.BODY_MONITOR, HubSection.BODY_MORE), bodySections)
+        assertTrue("Standalone BREATHE section is removed from Hub 2.0", HubSection.entries.none { it.key == "breathe" })
+
+        val appRows = groups[3].rows
+        assertEquals(HubTarget.Screen(Destination.Profile), appRows.first().target)
+        assertEquals("Alex · body details, units", appRows.first().subtitle)
+        assertTrue(
+            "How your numbers work is replaced on Hub by Ridge Metrics",
+            appRows.none { it.target == HubTarget.Sheet(HubSheet.SCORING_GUIDE) },
+        )
+        assertTrue(
+            "Ridge Metrics sits in the App group on Hub",
+            appRows.any { it.target == HubTarget.Screen(Destination.RidgeMetrics) },
+        )
+        // D2-05: About Noop Ridge is the last row on Hub 2.0.
+        assertEquals(HubTarget.Screen(Destination.AboutRidge), appRows.last().target)
     }
 
     @Test
@@ -63,9 +97,10 @@ class RidgeHubTest {
     @Test
     fun sheetsAreHubPagesNotPopups() {
         // SQ9 S1: each sheet row navigates to its own route, which keeps the Hub lit and never collides with a sub-list.
+        // SCORING_GUIDE is now reached through Ridge Metrics rather than its own Hub row.
         val sheetRows = ridgeHubGroups().flatMap { it.rows } + HubSection.entries.flatMap { hubSection(it).flatMap { g -> g.rows } }
         val sheets = sheetRows.mapNotNull { (it.target as? HubTarget.Sheet)?.kind }.toSet()
-        assertEquals(HubSheet.entries.toSet(), sheets)
+        assertEquals(HubSheet.entries.toSet() - HubSheet.SCORING_GUIDE, sheets)
         assertEquals(HubSheet.entries.size, HubSheet.entries.map { it.route }.toSet().size)
         for (k in HubSheet.entries) {
             assertTrue(k.route.startsWith("hub/sheet/"))

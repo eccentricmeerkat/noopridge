@@ -320,11 +320,4 @@ class DayCaloriesTest {
         assertTrue("a whole day's resting burn is a BMR-sized number", day.restingKcal in 1_500.0..2_200.0)
     }
 
-    @Test
-    fun dayTotalTakesTheLargerActivityFigure() {
-        val e = Calories.DayEnergyEstimate(restingKcal = 1_800.0, activeKcal = 150.0, observedSeconds = 0.0)
-        assertEquals(2_720.0, Calories.dayTotal(e, 920.0), 1e-9)   // the phone saw the walking
-        assertEquals(1_950.0, Calories.dayTotal(e, 100.0), 1e-9)   // heart rate saw more
-        assertEquals(1_950.0, Calories.dayTotal(e, null), 1e-9)    // no phone figure
-    }
 }

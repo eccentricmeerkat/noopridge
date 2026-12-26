@@ -1,9 +1,12 @@
 package com.noop.ui
 
 import com.noop.analytics.AnalyticsEngine
+import com.noop.analytics.LocalClock
 import com.noop.analytics.SleepStageTotals
 import com.noop.data.DailyMetric
 import com.noop.data.SleepSession
+import java.time.Instant
+import java.time.ZoneId
 import java.util.TimeZone
 
 /**
@@ -37,18 +40,21 @@ internal fun selectNight(
     // #1821: the reader's chosen clock, for the hero's onset-wake label. Defaults to the 24h the label
     // was hardcoded to, so existing callers and tests are unchanged until they opt in.
     is24h: Boolean = true,
+    sourceClock: LocalClock? = null,
+    deviceZone: ZoneId = ZoneId.systemDefault(),
 ): HeroNight? {
     if (navDays.isEmpty()) return null
     val dayIdx = offset.coerceIn(0, navDays.size - 1)
     val blocks = navDays[dayIdx]
-    val session = mainSleepBlock(blocks, habitualMidsleepSec) ?: return null
+    val session = mainSleepBlock(blocks, habitualMidsleepSec, sourceClock, deviceZone) ?: return null
+    val nightZone = resolveSleepZone(session, sourceClock, deviceZone)
     // The day's MAIN sleep is the bridged main-night GROUP (#561): a briefly-interrupted / biphasic night's
     // sibling fragments belong to the night, NOT the naps card — only blocks OUTSIDE the group are naps.
     // `session` stays the single WINNING block (the durable-edit anchor at SleepTimeEditor), but the group
     // drives the naps split, the hero's summed stage minutes, and the full-night hypnogram, so the tab
     // matches AnalyticsEngine.analyzeDay instead of rendering phantom naps (#555). A single-block day is
     // byte-identical to the prior behaviour. (#518/#555/#561)
-    val group = mainSleepGroup(blocks, habitualMidsleepSec)
+    val group = mainSleepGroup(blocks, habitualMidsleepSec, sourceClock, deviceZone)
     val groupStarts = group.map { it.startTs }.toHashSet()
     val napBlocks = blocks.filter { it.startTs !in groupStarts }
         .sortedBy { it.effectiveStartTs }
@@ -71,7 +77,7 @@ internal fun selectNight(
         it.effectiveStartTs < onsetTsForHero && isPreOnsetAwakeStub(it, groupRefAsleepMin)
     }
     val utcKey = AnalyticsEngine.dayString(session.endTs)
-    val localKey = localDayString(session.endTs)
+    val localKey = localDayString(session.endTs, nightZone)
     val dayKey = listOf(utcKey, localKey).firstOrNull { key ->
         days.any { it.day == key && (it.deepMin ?: 0.0) + (it.remMin ?: 0.0) + (it.lightMin ?: 0.0) > 0.0 }
     } ?: utcKey
@@ -117,7 +123,7 @@ internal fun selectNight(
     val groupInBedMin = if (heroGroup.size > 1) {
         heroGroup.sumOf { (it.endTs - it.effectiveStartTs).coerceAtLeast(0L) } / 60.0
     } else null
-    return HeroNight(session, dayKey, segments, clockLabelFor(heroOnsetTs, heroWakeTs, is24h), napBlocks, groupStages,
+    return HeroNight(session, dayKey, segments, clockLabelFor(heroOnsetTs, heroWakeTs, is24h, nightZone), napBlocks, groupStages,
         groupSegments, groupMotion, groupInBedMin, heroOnsetTs, heroWakeTs, heroGroup)
 }
 
@@ -135,11 +141,16 @@ internal fun selectNight(
  * total resolve to the identical block; null keeps the cold-start overnight-band bonus, which matches a
  * cold-start engine run. Mirrors iOS SleepView.mainNightSession. (#518/#547)
  */
-internal fun mainSleepBlock(blocks: List<SleepSession>, habitualMidsleepSec: Long? = null): SleepSession? {
+internal fun mainSleepBlock(
+    blocks: List<SleepSession>,
+    habitualMidsleepSec: Long? = null,
+    sourceClock: LocalClock? = null,
+    deviceZone: ZoneId = ZoneId.systemDefault(),
+): SleepSession? {
     if (blocks.isEmpty()) return null
     val idx = SleepStageTotals.mainNightIndex(
         blocks.map { SleepStageTotals.NightBlock(it.effectiveStartTs, it.endTs) },
-        uiTzOffsetSec(),
+        blockOffsetSec(blocks, sourceClock, deviceZone),
         habitualMidsleepSec,
     ) ?: return null
     return blocks[idx]
@@ -154,13 +165,28 @@ internal fun mainSleepBlock(blocks: List<SleepSession>, habitualMidsleepSec: Lon
  * bridgeable gap collapses to the single block [mainSleepBlock] picks. Returns ascending by effective
  * onset. Mirrors iOS SleepView.mainNightGroup. (#561/#555)
  */
-internal fun mainSleepGroup(blocks: List<SleepSession>, habitualMidsleepSec: Long? = null): List<SleepSession> {
+internal fun mainSleepGroup(
+    blocks: List<SleepSession>,
+    habitualMidsleepSec: Long? = null,
+    sourceClock: LocalClock? = null,
+    deviceZone: ZoneId = ZoneId.systemDefault(),
+): List<SleepSession> {
     val idx = SleepStageTotals.mainNightGroupIndices(
         blocks.map { SleepStageTotals.NightBlock(it.effectiveStartTs, it.endTs) },
-        uiTzOffsetSec(),
+        blockOffsetSec(blocks, sourceClock, deviceZone),
         habitualMidsleepSec,
     ) ?: return emptyList()
     return idx.map { blocks[it] }.sortedBy { it.effectiveStartTs }
+}
+
+private fun blockOffsetSec(
+    blocks: List<SleepSession>,
+    sourceClock: LocalClock?,
+    deviceZone: ZoneId,
+): Long {
+    val anchor = blocks.maxByOrNull { it.endTs } ?: return uiTzOffsetSec(deviceZone)
+    val z = resolveSleepZone(anchor, sourceClock, deviceZone)
+    return z.rules.getOffset(Instant.ofEpochSecond(anchor.endTs)).totalSeconds.toLong()
 }
 
 /**
@@ -172,19 +198,34 @@ internal fun mainSleepGroup(blocks: List<SleepSession>, habitualMidsleepSec: Lon
 internal fun napSleepMinutesByDay(
     sleeps: List<SleepSession>,
     habitualMidsleepSec: Long? = null,
+    sourceClock: LocalClock? = null,
+    deviceZone: ZoneId = ZoneId.systemDefault(),
 ): Map<String, Double> = sleeps
-    .groupBy { localDayString(it.endTs) }
+    .groupBy { localDayString(it.endTs, resolveSleepZone(it, sourceClock, deviceZone)) }
     .mapValues { (_, blocks) ->
-        val mainStarts = mainSleepGroup(blocks, habitualMidsleepSec).mapTo(hashSetOf()) { it.startTs }
+        val mainStarts = mainSleepGroup(blocks, habitualMidsleepSec, sourceClock, deviceZone)
+            .mapTo(hashSetOf()) { it.startTs }
         blocks.asSequence()
             .filter { it.startTs !in mainStarts }
             .sumOf { decodedAsleepMinutes(it.stagesJSON, it.effectiveStartTs) }
     }
 
 /** RS-3c: each local wake day's main-night bed and wake clock times ([mainSleepSpan]), for the Sleep score's consistency. */
-internal fun bedWakeByWakeDay(sleeps: List<SleepSession>, habitualMidsleepSec: Long?, zone: java.time.ZoneId): Map<String, SleepScore.BedWake> =
-    sleeps.groupBy { localDayString(it.endTs) }
-        .mapNotNull { (day, blocks) -> mainSleepSpan(blocks, habitualMidsleepSec)?.let { (bed, wake) -> day to SleepScore.bedWake(bed, wake, zone) } }
+internal fun bedWakeByWakeDay(
+    sleeps: List<SleepSession>,
+    habitualMidsleepSec: Long?,
+    zone: ZoneId = ZoneId.systemDefault(),
+    sourceClock: LocalClock? = null,
+): Map<String, SleepScore.BedWake> =
+    sleeps.groupBy { localDayString(it.endTs, resolveSleepZone(it, sourceClock, zone)) }
+        .mapNotNull { (day, blocks) ->
+            val sorted = blocks.sortedBy { it.effectiveStartTs }
+            val group = mainSleepGroup(sorted, habitualMidsleepSec, sourceClock, zone)
+            val first = group.firstOrNull() ?: return@mapNotNull null
+            val last = group.lastOrNull() ?: return@mapNotNull null
+            val nightZone = resolveSleepZone(last, sourceClock, zone)
+            day to SleepScore.bedWake(first.effectiveStartTs, last.endTs, nightZone)
+        }
         .toMap()
 
 /**
@@ -194,33 +235,74 @@ internal fun bedWakeByWakeDay(sleeps: List<SleepSession>, habitualMidsleepSec: L
  * with each other and with the Sleep tab hero on a night stored as more than one block (#294). null only
  * when `blocks` has nothing bridgeable. Mirrors iOS SleepView.mainNightSpan.
  */
-internal fun mainSleepSpan(blocks: List<SleepSession>, habitualMidsleepSec: Long? = null): Pair<Long, Long>? {
-    val group = mainSleepGroup(blocks, habitualMidsleepSec)
+internal fun mainSleepSpan(
+    blocks: List<SleepSession>,
+    habitualMidsleepSec: Long? = null,
+    sourceClock: LocalClock? = null,
+    deviceZone: ZoneId = ZoneId.systemDefault(),
+): Pair<Long, Long>? {
+    val group = mainSleepGroup(blocks, habitualMidsleepSec, sourceClock, deviceZone)
     val first = group.firstOrNull() ?: return null
     val last = group.lastOrNull() ?: return null
     return first.effectiveStartTs to last.endTs
 }
 
+/** One bridged main-night window paired with the local [ZoneId] where the sleeper slept that night. */
+internal data class NightSpan(
+    val onsetTs: Long,
+    val wakeTs: Long,
+    val zone: ZoneId,
+    val isTravelNight: Boolean = false,
+)
+
+/**
+ * RS-8-06: the trailing [limit] nights' bridged bed→wake [NightSpan]s, each carrying the night's own
+ * resolved [ZoneId] (stored `zoneId` -> source/Health Connect clock -> [deviceZone]) so travel never shifts
+ * past nights' clock times. [NightSpan.isTravelNight] flags nights whose UTC offset shifted from the
+ * previous night across distinct zones (non-DST travel).
+ */
+internal fun consistencyNightSpanRecords(
+    sleeps: List<SleepSession>,
+    habitualMidsleepSec: Long? = null,
+    limit: Int = 14,
+    sourceClock: LocalClock? = null,
+    deviceZone: ZoneId = ZoneId.systemDefault(),
+): List<NightSpan> {
+    val raw = sleeps.groupBy { localDayString(it.endTs, resolveSleepZone(it, sourceClock, deviceZone)) }
+        .toSortedMap()
+        .values
+        .mapNotNull { blocks ->
+            val group = mainSleepGroup(blocks.sortedBy { it.effectiveStartTs }, habitualMidsleepSec, sourceClock, deviceZone)
+            val first = group.firstOrNull() ?: return@mapNotNull null
+            val last = group.lastOrNull() ?: return@mapNotNull null
+            Triple(first.effectiveStartTs, last.endTs, resolveSleepZone(last, sourceClock, deviceZone))
+        }
+        .takeLast(limit)
+    var prevZone: ZoneId? = null
+    var prevOffsetSec: Int? = null
+    return raw.map { (onset, wake, z) ->
+        val offsetSec = z.rules.getOffset(Instant.ofEpochSecond(wake)).totalSeconds
+        val travel = prevZone != null && prevOffsetSec != null && z != prevZone && offsetSec != prevOffsetSec
+        prevZone = z
+        prevOffsetSec = offsetSec
+        NightSpan(onset, wake, z, travel)
+    }
+}
+
 /**
  * The trailing [limit] nights' bridged bed→wake SPANS — one per local calendar day of wake, grouped the
- * SAME way [navDays] groups the browsable day list (`localDayString(it.endTs)`), then resolved through
- * the SAME bridged selector ([mainSleepSpan]) the hero uses. Before this, [SleepConsistencyCard] iterated
- * raw sessions directly: a briefly-interrupted / biphasic night's night-tail fragment (bridged into the
- * hero's ONE night) still drew as its OWN low bar, got counted as an extra "night", and skewed the bed/wake
- * SD and consistency score (#699). A day whose only blocks are naps (no bridgeable main sleep) drops out via
- * `mapNotNull`, matching [mainSleepSpan]'s null. Ascending by day, oldest first (matches the prior
- * `sleeps.takeLast(limit)` ordering assumption).
+ * SAME way [navDays] groups the browsable day list (`localDayString(it.endTs, nightZone)`), then resolved
+ * through the SAME bridged selector ([mainSleepSpan]) the hero uses.
  */
 internal fun consistencyNightSpans(
     sleeps: List<SleepSession>,
     habitualMidsleepSec: Long? = null,
     limit: Int = 14,
+    sourceClock: LocalClock? = null,
+    deviceZone: ZoneId = ZoneId.systemDefault(),
 ): List<Pair<Long, Long>> =
-    sleeps.groupBy { localDayString(it.endTs) }
-        .toSortedMap()
-        .values
-        .mapNotNull { blocks -> mainSleepSpan(blocks.sortedBy { it.effectiveStartTs }, habitualMidsleepSec) }
-        .takeLast(limit)
+    consistencyNightSpanRecords(sleeps, habitualMidsleepSec, limit, sourceClock, deviceZone)
+        .map { it.onsetTs to it.wakeTs }
 
 /** Longest a leading block can be and still be treated as a spurious pre-sleep awake stub (lying in bed
  *  before sleep). Generous (a few hours) because the reporter's stub ran 21:41 → 00:27 — ~2h45m of pre-sleep
@@ -301,5 +383,5 @@ private fun sumGroupStages(group: List<SleepSession>): StageMins? {
  *  so the timing test reads the user's clock via the SAME `offsetSec` math the engine uses
  *  ([SleepStageTotals.localSecOfDay]) instead of `Calendar.get(HOUR_OF_DAY)` — the duplicated, DST-fragile
  *  gate the audit flagged. Mirrors the engine's `TimeZone.getDefault().getOffset(...)`. (#547) */
-internal fun uiTzOffsetSec(): Long =
-    TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 1000L
+internal fun uiTzOffsetSec(zone: ZoneId = ZoneId.systemDefault()): Long =
+    zone.rules.getOffset(Instant.now()).totalSeconds.toLong()

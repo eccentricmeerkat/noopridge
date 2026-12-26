@@ -20,7 +20,7 @@ val requestedReleaseBuild = gradle.startParameter.taskNames.any {
 
 android {
     namespace = "com.noop"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         // Noop Ridge installs as its own app (owner, 2026-11-13), so it runs beside v10 NOOP (com.noop.whoop…) on one
@@ -29,8 +29,8 @@ android {
         applicationId = "com.noop.app.ridge"
         minSdk = 26
         targetSdk = 34
-        versionCode = 532
-        versionName = "12.2.4"
+        versionCode = 538
+        versionName = "12.3.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Noop Ridge shell (A-01 / B-01): the Ridge tokens app-wide (dark only, D-10) and, from A-01, the
@@ -134,6 +134,8 @@ android {
 
     kotlinOptions {
         jvmTarget = "17"
+        // Health Connect still marks MindfulnessSessionRecord experimental.
+        freeCompilerArgs += "-opt-in=androidx.health.connect.client.feature.ExperimentalMindfulnessSessionApi"
     }
 
     testOptions {
@@ -168,6 +170,12 @@ android {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
+    }
+
+    // RS-5e / FBF-02: an API-34-only call (`LocalDate.ofInstant`) shipped and crashed Android 8 to 13, because only the
+    // release build's lint check runs and NewApi is merely an error there. Fatal makes that check stop a release build.
+    lint {
+        fatal += "NewApi"
     }
 }
 
@@ -361,8 +369,9 @@ dependencies {
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
 
     // --- Health Connect (optional native Android import of steps/HR/HRV/sleep/etc.) ---
-    // Pinned to alpha07: alpha11+ require compileSdk 35; this module is compileSdk 34.
-    implementation("androidx.health.connect:connect-client:1.1.0-alpha07")
+    // Do not go below 1.1.0: earlier releases (rc01 included) request READ_MINDFULNESS_SESSION, a permission
+    // Android never shipped, so the phone drops it. 1.1.0 needs compileSdk 36 and AGP 8.9.1.
+    implementation("androidx.health.connect:connect-client:1.1.0")
 
     // --- Unit / instrumentation tests ---
     testImplementation("junit:junit:4.13.2")

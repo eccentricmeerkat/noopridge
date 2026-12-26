@@ -331,6 +331,8 @@ object RecoveryScorer {
         recoveryIndexSlope: Double? = null,
         effortBaseline: DriverBaseline? = null,
         priorDayEffort: Double? = null,
+        sleepDelta: Int? = null,
+        hrvGuard: Int = 0,
     ): Double? {
         // Cold-start gate: HRV is the dominant driver; if its baseline isn't
         // usable, refuse to score (more honest than a fabricated value).
@@ -360,7 +362,8 @@ object RecoveryScorer {
             terms.add(zScore(respBaseline.mean, resp, respBaseline.spread) to wResp)
         }
         // Sleep-performance term: no baseline needed; centered at SLEEP_PERF_CENTER.
-        if (sleepPerf != null) {
+        // RS-10b: with a sleep delta, sleep is applied to the finished score in points and not also as a term.
+        if (sleepPerf != null && sleepDelta == null) {
             terms.add(((sleepPerf - sleepPerfCenter) / sleepPerfScale) to wSleep)
         }
         // Skin-temp term: SYMMETRIC penalty, no baseline arg (skinTempDev is already a
@@ -388,7 +391,7 @@ object RecoveryScorer {
         if (totalWeight <= 0.0) return null
 
         val z = terms.sumOf { it.first * it.second } / totalWeight
-        return logisticScore(z)
+        return (logisticScore(z) + (sleepDelta ?: 0) + hrvGuard).coerceIn(0.0, 100.0)
     }
 
     /**
@@ -419,6 +422,8 @@ object RecoveryScorer {
         recoveryIndexSlope: Double? = null,
         effortBaseline: BaselineState? = null,
         priorDayEffort: Double? = null,
+        sleepDelta: Int? = null,
+        hrvGuard: Int = 0,
     ): Double? = recovery(
         hrv = hrv,
         rhr = rhr,
@@ -438,5 +443,7 @@ object RecoveryScorer {
         recoveryIndexSlope = recoveryIndexSlope,
         effortBaseline = effortBaseline?.let { DriverBaseline(it) },
         priorDayEffort = priorDayEffort,
+        sleepDelta = sleepDelta,
+        hrvGuard = hrvGuard,
     )
 }

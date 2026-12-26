@@ -153,7 +153,7 @@ private fun Modifier.SceneHeroBackgroundModifier(
                 Brush.verticalGradient(
                     colors = listOf(
                         Color.Transparent,
-                        Color(0xFF0D1014).copy(alpha = 0.28f),
+                        RidgeShade.c0D1014.copy(alpha = 0.28f),
                     ),
                     startY = h * 0.55f,
                     endY = h,
@@ -258,7 +258,7 @@ fun Modifier.sceneScreenBackground(
             val scrimBrush = if (dark) {
                 Brush.verticalGradient(
                     colors = listOf(
-                        Color(0xFF0D1014).copy(alpha = 0.12f),
+                        RidgeShade.c0D1014.copy(alpha = 0.12f),
                         Color.Transparent,
                     ),
                     startY = 0f,
